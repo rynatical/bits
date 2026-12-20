@@ -107,6 +107,10 @@ describe('voiceover', () => {
 
     it.each([
       ['was unplugged', () => track().end()],
+      ['was unplugged and the recorder runs on', () => {
+        FakeRecorder.stopsWithItsTracks = false;
+        track().end();
+      }],
       ['was given to a call', () => track().silence()],
       ['could not be recorded any longer', () => FakeRecorder.all[0].fail()],
     ])('says so soon after it %s, and keeps what was said before', async (_what, lose) => {

@@ -203,6 +203,8 @@ export class FakeRecorder extends EventTarget {
   static isTypeSupported = (type: string) => type.includes('mp4');
   /** What goes wrong while a file is written. */
   static spoil = (content: { frames: number[]; soundSec: number }) => content;
+  /** The standard has it stop when its tracks have ended. Not every browser may keep to that. */
+  static stopsWithItsTracks = true;
   state = 'inactive';
   ondataavailable: ((e: { data: Blob }) => void) | null = null;
   onstop: (() => void) | null = null;
@@ -258,7 +260,7 @@ export class FakeRecorder extends EventTarget {
   }
   /** What it was recording is gone. */
   sourceEnded() {
-    if (this.state === 'recording' && this.stream.getTracks().every((t) => t.readyState === 'ended')) this.finish();
+    if (FakeRecorder.stopsWithItsTracks && this.state === 'recording' && this.stream.getTracks().every((t) => t.readyState === 'ended')) this.finish();
   }
   /** The encoder gives up, for lack of memory for one. What it had is handed over, as the standard says. */
   fail() {
@@ -593,6 +595,7 @@ export function installStudioFakes() {
   files = new Map();
   reportsFrames = true;
   FakeRecorder.spoil = (content) => content;
+  FakeRecorder.stopsWithItsTracks = true;
   vi.stubGlobal('AudioContext', FakeAudioContext);
   vi.stubGlobal('MediaRecorder', FakeRecorder);
   vi.stubGlobal('MediaStream', FakeStream);
