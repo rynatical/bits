@@ -132,7 +132,7 @@ describe('AccountSheet', () => {
     it('signs out one, or all the others, after asking', async () => {
       vi.spyOn(bitsApi, 'getDevices').mockResolvedValue({ sessions });
       const one = vi.spyOn(bitsApi, 'signOutDevice').mockResolvedValue({ ok: true });
-      const rest = vi.spyOn(bitsApi, 'signOutOtherDevices').mockResolvedValue({ ok: true, signedOut: 1 });
+      const rest = vi.spyOn(bitsApi, 'signOutOtherDevices').mockResolvedValue({ ok: true, signedOut: 1, invitesCancelled: 0, waitingCancelled: 0 });
       open('Signed-in devices');
       fireEvent.click(await screen.findByRole('button', { name: 'Sign out iPad' }));
       expect(one).not.toHaveBeenCalled();

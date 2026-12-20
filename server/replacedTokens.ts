@@ -38,11 +38,18 @@ export function stillOpens(hash: string): StillOpens {
   return opens;
 }
 
-/** The device has its new token, so the ones before it are of no use to it any more. */
-export function newTokenArrived(hash: string) {
+/**
+ * The device has its new token, so the ones before it are of no use to it any more. Returns since when
+ * somebody with a copy of the one before could still do everything with it.
+ */
+export function newTokenArrived(hash: string): number | undefined {
+  let since: number | undefined;
   for (const r of replaced.values()) {
-    if (!r.arrived && latestOf(r.next) === hash) Object.assign(r, { opens: 'nothing', arrived: true });
+    if (r.arrived || latestOf(r.next) !== hash) continue;
+    if (r.next === hash && r.opens === 'everything') since = r.at;
+    Object.assign(r, { opens: 'nothing', arrived: true });
   }
+  return since;
 }
 
 /** Whether a device has the newest token that anybody used. Its answers can have got lost since. */

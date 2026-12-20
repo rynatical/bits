@@ -5,7 +5,7 @@ import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createBitsServer } from '../../server/app.ts';
 import { jpeg } from './helpers.ts';
-import { PASSWORD, Person, World } from './world.ts';
+import { cookiesOf, PASSWORD, Person, World } from './world.ts';
 
 describe('When a profile picture has to go', () => {
   let w: World;
@@ -127,6 +127,47 @@ describe('When a profile picture has to go', () => {
       const res = await put(w.ben);
       expect([res.status, res.body]).toEqual([401, { error: 'Authentication required' }]);
       expect([inMedia(), w.count('media_objects'), w.count('media_removals')]).toEqual([[], 0, 0]);
+    });
+  });
+
+  describe('when the password changes, because somebody may have a copy of the cookie', () => {
+    const NEXT = 'A new one 1';
+    const oneMoment = [409, { error: 'One moment. Please try again.', code: 'answer-outstanding' }];
+    const change = (who: Person) =>
+      w
+        .call(who, 'post', '/api/auth/password')
+        .send({ currentPassword: PASSWORD, newPassword: NEXT, attemptId: crypto.randomUUID() })
+        .expect(200);
+
+    it('one that is being saved with the old cookie is not saved, and this phone can send it again', async () => {
+      const old = await setPicture(w.ben, 'mine');
+      const save = w.srv.storage.saveVerifiedMedia.bind(w.srv.storage);
+      let phone = w.ben;
+      vi.spyOn(w.srv.storage, 'saveVerifiedMedia').mockImplementationOnce(async (...file) => {
+        const saved = await save(...file);
+        phone = { ...w.ben, cookies: cookiesOf(await change(w.ben)) };
+        return saved;
+      });
+      const res = await put({ ...w.ben }, 'from a copy');
+      expect([res.status, res.body]).toEqual(oneMoment);
+      expect([inMedia(), w.count('media_objects'), w.count('media_removals')]).toEqual([[old], 1, 0]);
+
+      const sentAgain = await setPicture(phone, 'from this phone');
+      expect(inMedia()).toEqual([sentAgain]);
+    });
+
+    it('the old cookie changes nothing any more, and a link made with it shows no picture', async () => {
+      const key = await setPicture(w.ben);
+      const copy = { ...w.ben };
+      const link = await w.invite(copy);
+      const phone = { ...w.ben, cookies: cookiesOf(await change(w.ben)) };
+      const all = async () =>
+        Promise.all([put(copy), w.call(copy, 'delete', '/api/profile/avatar'), w.call(copy, 'get', '/api/profile/avatar'), w.call(copy, 'get', `/media/${key}`)]);
+      for (const res of await all()) expect([res.status, res.body]).toEqual(oneMoment);
+      expect(await pictureOf(phone)).toBe(`/media/${key}`); // the new cookie is in use, so the old one is nothing
+      for (const res of await all()) expect([res.status, res.body]).toEqual([401, { error: 'Authentication required' }]);
+      await request(w.srv.app).get(`/api/nfc/invites/${link}/avatar`).expect(404);
+      expect(inMedia()).toEqual([key]);
     });
   });
 

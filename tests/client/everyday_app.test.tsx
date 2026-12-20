@@ -3,6 +3,7 @@ import React from 'react';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MotionGlobalConfig } from 'framer-motion';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { bitsApi } from '../../src/api/client.ts';
 import { App } from '../../src/App.tsx';
 import { clearDrafts } from '../../src/utils/drafts.ts';
 import * as pushLink from '../../src/utils/pushLink.ts';
@@ -338,6 +339,15 @@ describe('your account', () => {
     await tap('Sign Out');
     expect(before).toBe(0);
     expect(remember).toHaveBeenCalledWith('sam');
+  });
+
+  it('asks for its notifications again after a new password, which can have ended them, without being opened anew', async () => {
+    await start();
+    link.mockClear();
+    await bitsApi.changePassword('not it', 'A new one 1').catch(() => {});
+    expect(link).not.toHaveBeenCalled();
+    await bitsApi.changePassword(server.password, 'A new one 1');
+    expect(link.mock.calls).toEqual([['sam']]);
   });
 
   it('turns new-post notifications off for everybody', async () => {

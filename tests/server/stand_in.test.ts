@@ -175,9 +175,10 @@ async function kimInvites() {
   standIn.ids.kimsInvite = 'link1';
 }
 
-async function quarterOfAnHourLater() {
-  vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 16 * 60_000 });
-}
+const later = (minutes: number) => async () => {
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + minutes * 60_000 + 1 });
+};
+const aMinuteLater = later(1); // so many passwords and codes in one minute look like guessing
 
 /** `keep` remembers an id from the answer under a name, for the questions after it. */
 interface Question {
@@ -390,7 +391,40 @@ const script: Array<Question | (() => Promise<void>)> = [
   q('POST /api/auth/logout'),
   q('GET /api/auth/me'),
 
+  // A new recovery code, and the one before until it is saved
+  aMinuteLater,
+  q('POST /api/auth/login', { handle: 'sam', password: PASSWORD }),
+  q('POST /api/auth/recovery-code', { password: 'not mine' }),
+  lost('POST /api/auth/recovery-code', { password: PASSWORD, attemptId: 'the-sixth-attempt' }, ['lostNewCode', code]),
+  q('POST /api/auth/recovery-code', { password: PASSWORD, attemptId: 'the-sixth-attempt' }, ['newCode', code]),
+  q('POST /api/auth/recovery-code/saved', (ids) => ({ recoveryCode: ids.lostNewCode })),
+  q('POST /api/auth/recovery-code/saved', (ids) => ({ recoveryCode: ids.code })),
+  q('POST /api/auth/recovery-code/saved', (ids) => ({ recoveryCode: ids.newCode })),
+  q('POST /api/auth/recovery-code/saved', (ids) => ({ recoveryCode: ids.newCode })),
+  q('POST /api/auth/recovery-code/saved', (ids) => ({ recoveryCode: ids.code })),
+  q('POST /api/auth/recovery-code', { password: PASSWORD }, ['notSaved', code]),
+  q('POST /api/auth/logout'),
+  q('POST /api/auth/recover', (ids) => recovery({ recoveryCode: ids.code, attemptId: undefined })(ids)),
+  q('POST /api/auth/recover', (ids) => recovery({ recoveryCode: ids.newCode, attemptId: undefined })(ids)),
+  q('POST /api/auth/recovery-code', { password: PASSWORD }, ['newCode', code]),
+  q('POST /api/auth/logout'),
+  q('POST /api/auth/recover', (ids) => recovery({ recoveryCode: ids.notSaved, attemptId: undefined })(ids)),
+  q('POST /api/auth/recover', (ids) => recovery({ recoveryCode: ids.newCode, attemptId: undefined })(ids), ['code', code]),
+
+  // All other devices are signed out
+  q('POST /api/nfc/invites', { reuse: true }, ['secondInvite', (b) => b.invite.code]),
+  async () => {
+    await world.signInAgain(sam);
+    server.otherPhones = 1;
+  },
+  lost('DELETE /api/auth/sessions', { pushEndpoint: null }),
+  q('GET /api/nfc/invites'),
+  q('DELETE /api/auth/sessions', { pushEndpoint: 'https://push.example/nothing' }),
+  q('GET /api/circle'),
+  q('POST /api/auth/logout'),
+
   // A recovery whose answer gets lost
+  aMinuteLater,
   q('POST /api/auth/recover', recovery({ newPassword: 'short' })),
   q('POST /api/auth/recover', (ids) => recovery({ recoveryCode: ids.lostCode })(ids)),
   lost('POST /api/auth/recover', recovery()),
@@ -432,7 +466,7 @@ const script: Array<Question | (() => Promise<void>)> = [
   q('POST /api/auth/password', { currentPassword: NEXT, newPassword: PASSWORD }),
   q('POST /api/auth/password', newPassword), // too late: the password has changed again since
   lost('POST /api/auth/password', { ...newPassword, attemptId: 'the-fifth-attempt' }),
-  quarterOfAnHourLater,
+  later(16),
   q('GET /api/live'),
   q('POST /api/auth/password', { ...newPassword, attemptId: 'the-fifth-attempt' }),
 ];

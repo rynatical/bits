@@ -21,12 +21,14 @@ describe('Your account', () => {
   const canSignIn = async (handle: string, password: string) =>
     (await request(w.srv.app).post('/api/auth/login').send({ handle, password })).status === 200;
 
+  const addressOf = (device: string) => `https://web.push.apple.com/${device}-0123456789`;
+  const PHONE = { pushEndpoint: addressOf('phone') }; // the app says which device it is on
   /** Turns on notifications for the device this person is signed in on. */
   const turnOnPush = (who: Person, name: string) =>
     w
       .call(who, 'post', '/api/push/subscribe')
       .send({
-        endpoint: `https://web.push.apple.com/${name}-0123456789`,
+        endpoint: addressOf(name),
         keys: {
           p256dh: 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM',
           auth: 'tBHItJI5svbpez7KI4CCXg',
@@ -72,7 +74,7 @@ describe('Your account', () => {
 
   describe('password', () => {
     const change = (who: Person | null, currentPassword: unknown, newPassword: unknown) =>
-      w.call(who, 'post', '/api/auth/password').send({ currentPassword, newPassword });
+      w.call(who, 'post', '/api/auth/password').send({ currentPassword, newPassword, ...PHONE });
 
     it('needs the current one, signs out the other devices and keeps this one', async () => {
       const tablet = await w.signInAgain(w.ben);
@@ -138,7 +140,7 @@ describe('Your account', () => {
       const after = (await w.call(w.ben, 'get', '/api/auth/sessions').expect(200)).body.sessions;
       expect(after).toEqual([{ ...before[0], id: expect.any(String), lastSeenAt: expect.any(Number) }]);
       expect(after[0].id).not.toBe(before[0].id);
-      await w.call(w.ben, 'delete', '/api/auth/sessions').expect(200);
+      await w.call(w.ben, 'delete', '/api/auth/sessions').send(PHONE).expect(200);
       expect(pushDevices()).toEqual(['phone']);
     });
 
@@ -148,7 +150,7 @@ describe('Your account', () => {
       vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
       // 401 means signed out to the app. This one gets nothing either, but is asked to try again.
       const early = await w.call(copy, 'get', '/api/live');
-      expect([early.status, early.body]).toEqual([409, { error: 'One moment. Please try again.' }]);
+      expect([early.status, early.body]).toEqual([409, { error: 'One moment. Please try again.', code: 'answer-outstanding' }]);
       await w.call(w.ben, 'get', '/api/live').expect(200);
       vi.advanceTimersByTime(61_000);
       await w.call(copy, 'get', '/api/live').expect(401);
@@ -222,15 +224,17 @@ describe('Your account', () => {
       expect((await signUp('iris', { inviteCode: code })).body.connectedWith.handle).toBe('ben');
     });
 
-    it('stay when only a device is signed out', async () => {
+    it('stay when only one device is signed out', async () => {
+      await w.signInAgain(w.ben);
       const code = await w.invite(w.ben);
-      await w.call(w.ben, 'delete', '/api/auth/sessions').expect(200);
+      const { sessions } = (await w.call(w.ben, 'get', '/api/auth/sessions').expect(200)).body;
+      await w.call(w.ben, 'delete', `/api/auth/sessions/${sessions[1].id}`).expect(200);
       await w.call(null, 'get', `/api/nfc/invites/${code}`).expect(200);
     });
   });
 
   describe('recovery code', () => {
-    it('makes a new one for the right password, and the old one stops working', async () => {
+    it('makes a new one for the right password, and the old one stops working once the new one is saved', async () => {
       const reg = await request(w.srv.app)
         .post('/api/auth/register')
         .send({ handle: 'eva', displayName: 'Eva', password: PASSWORD, inviteCode: await w.invite(w.ana) })
@@ -246,6 +250,7 @@ describe('Your account', () => {
       expect(res.headers['cache-control']).toContain('no-store');
       expect(await isSignedIn(eva)).toBe(true);
 
+      await w.call(eva, 'post', '/api/auth/recovery-code/saved').send({ recoveryCode: res.body.recoveryCode }).expect(200);
       await recover(reg.body.recoveryCode).expect(401);
       await recover(res.body.recoveryCode).expect(200);
     });
@@ -312,7 +317,7 @@ describe('Your account', () => {
       await turnOnPush(tablet, 'tablet');
       w.srv.db.prepare("UPDATE push_subscriptions SET session_hash = NULL WHERE label = 'tablet'").run();
 
-      await w.call(w.ben, 'delete', '/api/auth/sessions').expect(200, { ok: true, signedOut: 2 });
+      await w.call(w.ben, 'delete', '/api/auth/sessions').send(PHONE).expect(200, { ok: true, signedOut: 2, invitesCancelled: 2, waitingCancelled: 0 });
 
       expect([await isSignedIn(w.ben), await isSignedIn(tablet), await isSignedIn(laptop)]).toEqual([true, false, false]);
       expect(await isSignedIn(copy)).toBe(false);

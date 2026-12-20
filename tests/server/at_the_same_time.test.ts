@@ -3,6 +3,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cookiesOf, holdNext, PASSWORD, Person, tinyPhoto, World } from './world.ts';
 
+const ENDPOINT = 'https://web.push.apple.com/mine';
 const PUSH_KEYS = {
   p256dh: 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM',
   auth: 'tBHItJI5svbpez7KI4CCXg',
@@ -21,7 +22,7 @@ describe('Two things at the same time', () => {
   const isSignedIn = async (who: Person) => (await w.call(who, 'get', '/api/auth/me')).status === 200;
   const logIn = (password: string) => w.call(null, 'post', '/api/auth/login').send({ handle: 'ben', password });
   const change = (who: Person, newPassword: string, currentPassword = PASSWORD) =>
-    w.call(who, 'post', '/api/auth/password').send({ currentPassword, newPassword });
+    w.call(who, 'post', '/api/auth/password').send({ currentPassword, newPassword, pushEndpoint: ENDPOINT });
   const newCode = async () =>
     (await w.call(w.ben, 'post', '/api/auth/recovery-code').send({ password: PASSWORD }).expect(200)).body
       .recoveryCode as string;
@@ -82,12 +83,12 @@ describe('Two things at the same time', () => {
     });
 
     it('changes for good while the same phone signs out all others, and that phone stays signed in', async () => {
-      await w.call(w.ben, 'post', '/api/push/subscribe').send({ endpoint: 'https://web.push.apple.com/mine', keys: PUSH_KEYS }).expect(200);
+      await w.call(w.ben, 'post', '/api/push/subscribe').send({ endpoint: ENDPOINT, keys: PUSH_KEYS }).expect(200);
       const tablet = await w.signInAgain(w.ben);
       const slow = holdNext('A new one 1');
       const changing = change(w.ben, 'A new one 1').then((res) => res);
       await slow.reached;
-      await w.call(w.ben, 'delete', '/api/auth/sessions').expect(200);
+      await w.call(w.ben, 'delete', '/api/auth/sessions').send({ pushEndpoint: ENDPOINT }).expect(200);
       slow.goOn();
 
       expect((await changing).body).toMatchObject({ ok: true, signedOut: 0 });

@@ -68,6 +68,24 @@ export function normalizeRecoveryCode(raw: string): string {
   return raw.trim().toUpperCase().replace(/\s+/g, '');
 }
 
+/** Hashes of what gets somebody back in: the code in use, and a new one until they say that they saved it. */
+export function recoveryCodesOf(db: DatabaseSync, userId: string | undefined): string[] {
+  const rows = db
+    .prepare(
+      `SELECT recovery_code_hash AS hash FROM users WHERE id = ?1 AND recovery_code_hash <> ''
+       UNION ALL SELECT code_hash FROM unsaved_recovery_codes WHERE user_id = ?1`
+    )
+    .all(userId ?? '') as Array<{ hash: string }>;
+  return rows.map((r) => r.hash);
+}
+
+/** Which of these hashes a code belongs to. Takes as long when there is none, so nobody learns who has an account. */
+export async function findRecoveryCode(raw: unknown, hashes: string[]): Promise<string | undefined> {
+  const code = normalizeRecoveryCode(typeof raw === 'string' ? raw : '');
+  const fits = await Promise.all([0, 1].map((i) => verifySecretAsync(code, hashes[i])));
+  return hashes[fits.indexOf(true)];
+}
+
 export function hashSessionToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
 }
@@ -173,7 +191,11 @@ export function getAuthenticatedUser(db: DatabaseSync, req: Request, forRetry = 
     return null;
   }
 
-  newTokenArrived(hashSessionToken(token));
+  const since = newTokenArrived(hashSessionToken(token));
+  if (since !== undefined) {
+    dropPush(db, 'session_hash = ? AND updated_at >= ?', tokenHash, since);
+    cancelAllInvites(db, row.id);
+  }
   if (opens === 'everything' && req.headers['x-bits-background'] !== '1') {
     db.prepare('UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?').run(now, tokenHash);
   }
@@ -223,7 +245,7 @@ export function isStillSignedIn(db: DatabaseSync, req: Request): boolean {
 const NOTE_KEPT_MS = 90 * 24 * 60 * 60 * 1000;
 
 /** Ends notifications that nobody turned off, and leaves a note so that they come back with the next sign-in there. */
-function dropPush(db: DatabaseSync, where: string, ...params: string[]) {
+function dropPush(db: DatabaseSync, where: string, ...params: Array<string | number>) {
   db.prepare(
     `INSERT OR REPLACE INTO push_dropped (endpoint_key, user_id, label, dropped_at)
      SELECT endpoint_key, user_id, label, ? FROM push_subscriptions WHERE ${where}`
@@ -274,20 +296,26 @@ export function endUnheardSession(db: DatabaseSync, req: Request) {
   if (session) endSession(db, session.user_id, current);
 }
 
-/** Signs out every device but `keepHash`, or all of them when it is null. Returns how many. */
-export function endOtherSessions(db: DatabaseSync, userId: string, keepHash: string | null): number {
-  dropPush(db, "user_id = ? AND COALESCE(session_hash, '') <> ?", userId, keepHash ?? '-');
+/**
+ * Signs out every device but `keepHash`, or all of them when it is null. Returns how many. Somebody with a copy
+ * of the cookie that stays can have turned on notifications for a phone of their own. So only those that the app
+ * says are its own stay, and without that none do: the app gets them back with the note.
+ */
+function endOtherSessions(db: DatabaseSync, userId: string, keepHash: string | null, pushEndpoint?: unknown): number {
+  const here = keepHash && typeof pushEndpoint === 'string' ? pushEndpoint : '';
+  dropPush(db, 'user_id = ? AND endpoint <> ?', userId, here);
+  db.prepare('UPDATE push_subscriptions SET session_hash = ? WHERE user_id = ?').run(keepHash, userId);
   const info = db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash IS NOT ?').run(userId, keepHash);
   return Number(info.changes);
 }
 
 /**
- * For when the password was changed or the recovery code used, because somebody else may have had
- * the account: signs out every device but `keepHash` and ends every open invite, so that nobody
- * gets into this circle with one from before.
+ * For when somebody else may have had the account: a new password, the recovery code, signing out all others.
+ * Signs out every device but `keepHash` and ends every open invite, so that nobody gets into this circle
+ * with one from before.
  */
-export function lockOthersOut(db: DatabaseSync, userId: string, keepHash: string | null) {
-  const signedOut = endOtherSessions(db, userId, keepHash);
+export function lockOthersOut(db: DatabaseSync, userId: string, keepHash: string | null, pushEndpoint?: unknown) {
+  const signedOut = endOtherSessions(db, userId, keepHash, pushEndpoint);
   const { invites, waiting } = cancelAllInvites(db, userId);
   return { signedOut, invitesCancelled: invites, waitingCancelled: waiting };
 }

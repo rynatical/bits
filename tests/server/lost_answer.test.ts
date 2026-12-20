@@ -6,6 +6,7 @@ import { cookiesOf, holdNext, PASSWORD, Person, World } from './world.ts';
 
 const NEXT = 'A new one 1';
 const MINUTE = 60_000;
+const ENDPOINT = 'https://web.push.apple.com/mine';
 const PUSH_KEYS = {
   p256dh: 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM',
   auth: 'tBHItJI5svbpez7KI4CCXg',
@@ -35,12 +36,14 @@ describe('When the answer gets lost on its way and the app sends the same again'
 
   describe('a password change', () => {
     const change = (who: Person, more: object = {}) =>
-      w.call(who, 'post', '/api/auth/password').send({ currentPassword: PASSWORD, newPassword: NEXT, attemptId, ...more });
+      w
+        .call(who, 'post', '/api/auth/password')
+        .send({ currentPassword: PASSWORD, newPassword: NEXT, attemptId, pushEndpoint: ENDPOINT, ...more });
     const wrong = { error: 'That password is not right', code: 'WRONG_PASSWORD' };
-    const oneMoment = { error: 'One moment. Please try again.' };
+    const oneMoment = { error: 'One moment. Please try again.', code: 'answer-outstanding' };
 
     it('is answered as done, with a new recovery code in place of the one nobody saw', async () => {
-      await w.call(w.ben, 'post', '/api/push/subscribe').send({ endpoint: 'https://web.push.apple.com/mine', keys: PUSH_KEYS }).expect(200);
+      await w.call(w.ben, 'post', '/api/push/subscribe').send({ endpoint: ENDPOINT, keys: PUSH_KEYS }).expect(200);
       w.srv.db.prepare('DELETE FROM nfc_invites').run();
       await w.invite(w.ben);
       await w.signInAgain(w.ben);
@@ -156,15 +159,8 @@ describe('When the answer gets lost on its way and the app sends the same again'
     });
 
     describe('gives a copy of the old cookie', () => {
-      it('nothing but the name of who is signed in, on no route there is', async () => {
-        await w.call(w.ben, 'post', '/api/push/subscribe').send({ endpoint: 'https://web.push.apple.com/mine', keys: PUSH_KEYS }).expect(200);
-        await unheard(w.ben, change);
-        w.srv.db.prepare('UPDATE sessions SET expires_at = expires_at - ?').run(2 * 24 * 60 * MINUTE); // due for renewal
-        const everything = () =>
-          ['users', 'sessions', 'push_subscriptions', 'connections', 'posts', 'nfc_invites'].map((table) =>
-            w.srv.db.prepare(`SELECT * FROM ${table}`).all()
-          );
-        const before = everything();
+      /** Every route that answers somebody with this cookie in another way than a visitor. */
+      const opensWith = async (cookieOf: Person) => {
         const opened: string[] = [];
         const signOut = 'POST /api/auth/logout'; // the one thing it can do as well, further down
         expect(w.routes()).toContain(signOut);
@@ -179,11 +175,36 @@ describe('When the answer gets lost on its way and the app sends the same again'
             return [res.status, res.headers['content-type']?.includes('json') ? res.body : '', res.headers['set-cookie']];
           };
           const visitor = await ask(null);
-          const copy = await ask({ ...w.ben });
+          const copy = await ask({ ...cookieOf });
           const needsSignIn = visitor[1].error === 'Authentication required';
           if (needsSignIn ? copy[0] !== 409 : JSON.stringify(copy) !== JSON.stringify(visitor)) opened.push(route);
         }
-        expect(opened.join()).toBe('GET /api/auth/me');
+        return opened;
+      };
+
+      it.each<[string, () => Promise<unknown>]>([
+        ['a new password', () => change(w.ben).expect(200)],
+        ['signing out all others', () => w.call(w.ben, 'delete', '/api/auth/sessions').expect(200)],
+      ])('nothing at all after %s, on no route there is, news and files included', async (_what, act) => {
+        const copy = { ...w.ben };
+        await act();
+        expect(await statusOf(w.ben)).toBe(200); // the new one is there
+        expect(await opensWith(copy)).toEqual([]);
+        expect(w.routes()).toEqual(expect.arrayContaining(['GET /api/live', 'GET /media/:mediaKey']));
+        later(2 * MINUTE);
+        expect([await statusOf(copy), await statusOf(copy, '/api/auth/me')]).toEqual([401, 401]);
+      });
+
+      it('nothing but the name of who is signed in, on no route there is', async () => {
+        await w.call(w.ben, 'post', '/api/push/subscribe').send({ endpoint: ENDPOINT, keys: PUSH_KEYS }).expect(200);
+        await unheard(w.ben, change);
+        w.srv.db.prepare('UPDATE sessions SET expires_at = expires_at - ?').run(2 * 24 * 60 * MINUTE); // due for renewal
+        const everything = () =>
+          ['users', 'sessions', 'push_subscriptions', 'connections', 'posts', 'nfc_invites'].map((table) =>
+            w.srv.db.prepare(`SELECT * FROM ${table}`).all()
+          );
+        const before = everything();
+        expect(await opensWith({ ...w.ben })).toEqual(['GET /api/auth/me']);
         const me = await w.call({ ...w.ben }, 'get', '/api/auth/me').expect(200);
         expect([me.body.user.id, me.headers['set-cookie']]).toEqual([w.ben.id, undefined]);
         expect(everything()).toEqual(before);
@@ -209,7 +230,6 @@ describe('When the answer gets lost on its way and the app sends the same again'
     });
 
     describe('and the person signs out instead', () => {
-      const ENDPOINT = 'https://web.push.apple.com/mine';
       const signOut = (who: Person) => w.call(who, 'post', '/api/auth/logout').expect(200, { ok: true });
       const left = () => [
         w.count('sessions', 'user_id = ?', w.ben.id),
@@ -265,7 +285,7 @@ describe('When the answer gets lost on its way and the app sends the same again'
     });
 
     it('and nothing is sent again for 15 minutes: the phone is signed out on both sides, and gets no notifications', async () => {
-      await w.call(w.ben, 'post', '/api/push/subscribe').send({ endpoint: 'https://web.push.apple.com/mine', keys: PUSH_KEYS }).expect(200);
+      await w.call(w.ben, 'post', '/api/push/subscribe').send({ endpoint: ENDPOINT, keys: PUSH_KEYS }).expect(200);
       const lost = await unheard(w.ben, change);
       later(16 * MINUTE);
       expect(await statusOf(w.ben)).toBe(401);
@@ -378,6 +398,143 @@ describe('When the answer gets lost on its way and the app sends the same again'
     });
   });
 
+  describe('a new recovery code', () => {
+    let first: string;
+    const make = (who: Person, more: object = {}) =>
+      w.call(who, 'post', '/api/auth/recovery-code').send({ password: PASSWORD, attemptId, ...more });
+    const codeFrom = async (answer: request.Test): Promise<string> => (await answer.expect(200)).body.recoveryCode;
+    const saved = (who: Person, recoveryCode: unknown) =>
+      w.call(who, 'post', '/api/auth/recovery-code/saved').send({ recoveryCode });
+    const ended = { error: 'This code does not work any more. Make a new one.', code: 'CODE_ENDED' };
+    beforeEach(async () => {
+      first = await codeFrom(make(w.ben, { attemptId: undefined }));
+      await saved(w.ben, first).expect(200, { ok: true });
+    });
+    /** Which of these codes get Ben back in. A code works once, so each is tried on the same database. */
+    const working = async (...codes: string[]) => {
+      const { password_hash, recovery_code_hash } = w.srv.db.prepare('SELECT * FROM users WHERE id = ?').get(w.ben.id) as any;
+      const unsaved = w.srv.db.prepare('SELECT * FROM unsaved_recovery_codes').all() as any[];
+      const works = [];
+      for (const code of codes) {
+        works.push((await recover('ben', code)) === 200);
+        w.srv.db.prepare('UPDATE users SET password_hash = ?, recovery_code_hash = ? WHERE id = ?').run(password_hash, recovery_code_hash, w.ben.id);
+        for (const u of unsaved) w.srv.db.prepare('INSERT OR REPLACE INTO unsaved_recovery_codes VALUES (?, ?)').run(u.user_id, u.code_hash);
+      }
+      return works;
+    };
+
+    it('leaves the one before valid until somebody says that the new one is saved, and not a moment longer', async () => {
+      const second = await codeFrom(make(w.ben));
+      expect(await working(first, second)).toEqual([true, true]); // whichever of them is on paper
+      const ben = await w.signInAgain(w.ben);
+      await saved(ben, second).expect(200, { ok: true });
+      expect(await working(first, second)).toEqual([false, true]);
+    });
+
+    it.each([
+      ['with the id of the attempt', {}],
+      ['with an app that sends no id', { attemptId: undefined }],
+    ])('can be asked for again when the answer got lost: %s', async (_how, more) => {
+      const lost = (await unheard(w.ben, (who) => make(who, more))).body.recoveryCode;
+      expect(await working(first)).toEqual([true]);
+      const ben = await w.signInAgain(w.ben);
+      const again = await codeFrom(make(ben, more));
+      expect(again).toMatch(/^BITS(-[A-Z2-9]{4}){4}$/);
+      expect(await working(first, lost, again)).toEqual([true, false, true]);
+    });
+
+    it('is the one in the last answer when it is asked for again before the first is made', async () => {
+      const slow = holdNext(PASSWORD);
+      const early = unheard(w.ben, make);
+      await slow.reached;
+      const late = make(w.ben).then((res) => res);
+      await new Promise((done) => setTimeout(done, 300));
+      slow.goOn();
+      expect([(await early).status, (await late).status]).toEqual([200, 200]);
+      expect(await working(first, (await early).body.recoveryCode, (await late).body.recoveryCode)).toEqual([true, false, true]);
+    });
+
+    it('made on two devices at once is made by one of them, and the other hears why', async () => {
+      const tablet = await w.signInAgain(w.ben);
+      const slow = holdNext(PASSWORD);
+      const early = make(w.ben, { attemptId: crypto.randomUUID() }).then((res) => res);
+      await slow.reached;
+      const code = await codeFrom(make(tablet));
+      slow.goOn();
+      expect([(await early).status, (await early).body.recoveryCode]).toEqual([409, undefined]);
+      expect(await working(first, code)).toEqual([true, true]);
+    });
+
+    it('can be reported as saved again and again, also by somebody who lost that answer', async () => {
+      const second = await codeFrom(make(w.ben));
+      await unheard(w.ben, (who) => saved(who, second));
+      await saved(w.ben, ` ${second.toLowerCase()} `).expect(200, { ok: true });
+      expect(await working(first, second)).toEqual([false, true]);
+    });
+
+    it('is not taken for saved because of any other code, and nobody can guess here', async () => {
+      const replaced = await codeFrom(make(w.ben));
+      const second = await codeFrom(make(w.ben));
+      const anas = (await make(w.ana).expect(200)).body.recoveryCode;
+      for (const wrong of [replaced, anas, 'BITS-AAAA-AAAA-AAAA-AAAA', '', undefined, [second]]) {
+        const res = await saved(w.ben, wrong);
+        expect([wrong, res.status, res.body]).toEqual([wrong, 409, ended]);
+      }
+      expect((await saved(w.ben, second)).status).toBe(429); // the ten of a minute, together with asking for the password
+      expect(await working(first, second)).toEqual([true, true]);
+      await w.call(null, 'post', '/api/auth/recovery-code/saved').send({ recoveryCode: second }).expect(401);
+    });
+
+    it.each<[string, (second: string) => unknown]>([
+      ['a password change', () => w.call(w.ben, 'post', '/api/auth/password').send({ currentPassword: PASSWORD, newPassword: NEXT }).expect(200)],
+      ['a recovery with the one before', () => recover('ben', first)],
+      ['a recovery with the new one', (second) => recover('ben', second)],
+      [
+        // Its statement, word for word
+        'a recovery on the version before',
+        () => w.srv.db.prepare('UPDATE users SET password_hash = ?, recovery_code_hash = ? WHERE id = ?').run('x', 'y', w.ben.id),
+      ],
+    ])('ends together with the one before at %s', async (_what, happens) => {
+      const second = await codeFrom(make(w.ben));
+      await happens(second);
+      expect(await working(first, second)).toEqual([false, false]);
+      expect(w.count('unsaved_recovery_codes')).toBe(0);
+    });
+
+    it.each([
+      ['the password changes', 409, 401, () => w.call({ ...w.ben }, 'post', '/api/auth/password').send({ currentPassword: PASSWORD, newPassword: NEXT }).expect(200)],
+      ['this device signs out', 401, 200, () => w.call({ ...w.ben }, 'post', '/api/auth/logout').expect(200)],
+      ['another one is made', 409, 401, () => make({ ...w.ben }).expect(200)],
+    ])('cannot be saved any more when %s while it is being looked at', async (_what, status, codeOpens, happens) => {
+      const second = await codeFrom(make(w.ben));
+      const slow = holdNext(second);
+      const report = unheard(w.ben, (who) => saved(who, second));
+      await slow.reached;
+      const inUse = () => (w.srv.db.prepare('SELECT recovery_code_hash AS h FROM users WHERE id = ?').get(w.ben.id) as any).h;
+      await happens();
+      const before = inUse();
+      slow.goOn();
+      expect([(await report).status, inUse() === before]).toEqual([status, true]);
+      expect(await recover('ben', second)).toBe(codeOpens);
+    });
+
+    it('works at once for an account that had none, and a password change puts another in its place', async () => {
+      w.srv.db.prepare("UPDATE users SET recovery_code_hash = '' WHERE id = ?").run(w.ben.id);
+      const only = await codeFrom(make(w.ben));
+      expect(await working(only)).toEqual([true]);
+      const ben = await w.signInAgain(w.ben);
+      const { body } = await w.call(ben, 'post', '/api/auth/password').send({ currentPassword: PASSWORD, newPassword: NEXT }).expect(200);
+      expect(await working(only, body.recoveryCode)).toEqual([false, true]);
+    });
+
+    it('leaves nothing behind when the account goes', async () => {
+      await codeFrom(make(w.ben));
+      expect(w.count('unsaved_recovery_codes')).toBe(1);
+      await w.call(w.ben, 'post', '/api/account/delete').send({ password: PASSWORD }).expect(200);
+      expect(w.count('unsaved_recovery_codes')).toBe(0);
+    });
+  });
+
   it('signing out all others does not sign this phone out: the old cookie ends when the new one is used', async () => {
     const other = await w.signInAgain(w.ben);
     const signOutOthers = (who: Person) => w.call(who, 'delete', '/api/auth/sessions');
@@ -385,7 +542,7 @@ describe('When the answer gets lost on its way and the app sends the same again'
     later(20 * MINUTE);
     expect([await statusOf(w.ben), await statusOf(other)]).toEqual([200, 401]);
     const copy = { ...w.ben };
-    await signOutOthers(w.ben).expect(200, { ok: true, signedOut: 0 });
+    await signOutOthers(w.ben).expect(200, { ok: true, signedOut: 0, invitesCancelled: 0, waitingCancelled: 0 });
     expect(await statusOf(w.ben)).toBe(200);
     expect(await statusOf(copy)).not.toBe(200);
     later(2 * MINUTE);

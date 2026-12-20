@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { kindOf } from './errorLog.ts';
 import { findWritten } from './handles.ts';
 import { startOf } from './textLimits.ts';
 
@@ -52,6 +53,8 @@ export function openBitsDatabase(dataDir: string): DatabaseSync {
     PRAGMA busy_timeout = 5000;
     PRAGMA foreign_keys = ON;
     PRAGMA synchronous = NORMAL;
+    -- What is deleted is overwritten. Otherwise it stays in the file, and in every backup of it.
+    PRAGMA secure_delete = ON;
 
     CREATE TABLE IF NOT EXISTS settings_kv (
       key TEXT PRIMARY KEY,
@@ -73,6 +76,17 @@ export function openBitsDatabase(dataDir: string): DatabaseSync {
       created_at INTEGER NOT NULL,
       avatar_key TEXT -- media_objects key of the profile picture; NULL shows initials
     );
+
+    -- A new recovery code until somebody says that they saved it. Until then the one before works as well.
+    CREATE TABLE IF NOT EXISTS unsaved_recovery_codes (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      code_hash TEXT NOT NULL
+    );
+    -- A trigger, so that it also holds while an older version of bits runs on this database
+    CREATE TRIGGER IF NOT EXISTS recovery_code_changed AFTER UPDATE OF recovery_code_hash ON users
+    BEGIN
+      DELETE FROM unsaved_recovery_codes WHERE user_id = NEW.id;
+    END;
 
     CREATE TABLE IF NOT EXISTS sessions (
       token_hash TEXT PRIMARY KEY,
@@ -295,7 +309,49 @@ export function openBitsDatabase(dataDir: string): DatabaseSync {
   addNewColumns(db);
 
   db.exec('PRAGMA user_version = 6;'); // 5 was two different things while this was being built
+  clearOldDeletions(db, dataDir);
+  emptyWal(db);
   return db;
+}
+
+/**
+ * Writes the database anew, once, without what was deleted before bits overwrote that. SQLite does all of it
+ * or nothing, also when bits is killed meanwhile. What did not work out is tried again at the next start.
+ */
+function clearOldDeletions(db: DatabaseSync, dataDir: string) {
+  const DONE = 'old_deletions_cleared';
+  if (db.prepare('SELECT 1 FROM settings_kv WHERE key = ?').get(DONE)) return;
+  try {
+    const { bytes } = db.prepare('SELECT page_count * page_size AS bytes FROM pragma_page_count, pragma_page_size').get() as {
+      bytes: number;
+    };
+    const { bavail, bsize } = fs.statfsSync(dataDir);
+    if (bavail * bsize < 3 * bytes) {
+      console.error('[bits] Not enough free space to clear away what was deleted earlier. The next start tries again.');
+      return;
+    }
+    const started = Date.now();
+    db.exec('VACUUM');
+    db.prepare('INSERT OR REPLACE INTO settings_kv (key, value, updated_at) VALUES (?, ?, ?)').run(DONE, '1', Date.now());
+    if (bytes > 1_000_000) console.log(`[bits] Cleared away what was deleted earlier, in ${Date.now() - started} ms`);
+  } catch (err) {
+    console.error(`[bits] Could not clear away what was deleted earlier. The next start tries again: ${kindOf(err)}`);
+  }
+}
+
+/**
+ * Moves what was written into the database file and empties the file next to it, which still has the words
+ * from before. While a backup reads, that has to wait for the next time: nobody should wait for this.
+ */
+export function emptyWal(db: DatabaseSync) {
+  db.exec('PRAGMA busy_timeout = 0;');
+  try {
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+  } catch (err) {
+    console.error(`[bits] Could not empty the log of the database, will try again: ${kindOf(err)}`);
+  } finally {
+    db.exec('PRAGMA busy_timeout = 5000;');
+  }
 }
 
 /** Columns added after version 4. Each is added only when missing, so this may run on every start. */

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inspect } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { jpeg } from './helpers.ts';
 import { Person, tinyPhoto, World } from './world.ts';
 
 /** In everything that is sent here. None of it may ever be in the log. */
@@ -29,7 +30,7 @@ describe('What the server writes down when something goes wrong', () => {
     return w.close();
   });
 
-  const send = (who: Person | null, method: 'post' | 'patch', url: string, raw: string) =>
+  const send = (who: Person | null, method: 'post' | 'patch' | 'put' | 'delete', url: string, raw: string) =>
     w.call(who, method, url).set('Content-Type', 'application/json').send(raw);
 
   it.each([
@@ -45,6 +46,8 @@ describe('What the server writes down when something goes wrong', () => {
       [w.ana, 'post', '/api/posts'],
       [w.ana, 'post', '/api/media/upload'],
       [w.ana, 'patch', '/api/profile'],
+      [w.ana, 'put', '/api/profile/avatar'],
+      [w.ana, 'delete', '/api/profile/avatar'],
     ] as const;
     for (const [who, method, url] of cases) {
       const res = await send(who, method, url, raw);
@@ -94,6 +97,14 @@ describe('What the server writes down when something goes wrong', () => {
         expect([res.status, res.body]).toEqual([500, { error: 'The upload did not work. Please try again.' }]);
       },
       says: /^\[bits\] POST \/api\/media\/upload: 500 TypeError ERR_TEST\n    at /,
+    },
+    'saving a profile picture': {
+      by: async () => {
+        vi.spyOn(w.srv.storage, 'saveVerifiedMedia').mockRejectedValue(quoting());
+        const res = await w.call(w.ana, 'put', `/api/profile/avatar?name=${SECRET}`).set('Content-Type', 'image/jpeg').send(jpeg({ note: SECRET }));
+        expect([res.status, res.body]).toEqual([500, { error: "Your picture couldn't be saved. Try again." }]);
+      },
+      says: /^\[bits\] PUT \/api\/profile\/avatar: 500 TypeError ERR_TEST\n    at /,
     },
     'a notification': {
       by: async () => {

@@ -16,7 +16,7 @@ import {
   User,
   Users,
 } from 'lucide-react';
-import { ApiUser, apiUserToFriend, bitsApi, BitsApiError, isPasswordChanged } from './api/client';
+import { ApiUser, apiUserToFriend, bitsApi, BitsApiError, isPasswordChanged, onOthersSignedOut } from './api/client';
 import { UnreadDot } from './components/ActivitySheet';
 import type { AccountPage } from './components/AccountSheet';
 import { AuthView } from './components/AuthView';
@@ -512,7 +512,10 @@ export function App() {
   const signedInAs = currentUser?.handle;
   useEffect(() => setCodeTrouble(signedInAs ? codeTroubleOf(signedInAs) : null), [signedInAs]);
   useEffect(() => {
-    if (signedInId) void linkPushToSignIn(signedInId);
+    if (!signedInId) return;
+    const link = () => void linkPushToSignIn(signedInId);
+    link();
+    onOthersSignedOut(link);
   }, [signedInId]);
 
   // Fixes H-P2-5: completely clear all user-scoped in-memory state on logout so zero data flashes to next user!

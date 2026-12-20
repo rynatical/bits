@@ -8,10 +8,11 @@ const SPELLINGS: Array<[name: string, text: string]> = [
   ['plain', 'Dinner with @quillon tonight'],
   ['another case', 'Dinner with @QuillOn tonight'],
   ['in brackets', 'All of us (@quillon)'],
-  ['two handles in a row', '@ben@quillon'],
-  ['the same one twice', '@quillon@quillon'],
+  ['two handles in a row', '@ben/@quillon'],
+  ['the same one twice', '@quillon,@quillon'],
   ['two @', '@@quillon'],
-  ['glued to the word before', 'hey@quillon'],
+  ['a sign right before it', 'hey:@quillon'],
+  ['an underscore right before it', 'hey_@quillon'],
   ['an underscore after it', '@quillon_'],
   ['two underscores after it', '@quillon__ hi'],
   ['a full-width @', '\uff20quillon'],
@@ -76,10 +77,10 @@ describe('People outside your circle', () => {
     it('is the only thing that changes', async () => {
       const id = await w.post(w.ben, {
         type: 'discussion',
-        text: 'Hi @ana, @quillon_ and @ben@quillon! See https://bits.example/@quillon/photos',
+        text: 'Hi @ana, @quillon_ and @ben+@quillon! See https://bits.example/@quillon/photos',
       });
       expect(await textOf(w.cleo, id)).toBe(
-        'Hi @ana, @someone and @ben@someone! See https://bits.example/@quillon/photos'
+        'Hi @ana, @someone and @ben+@someone! See https://bits.example/@quillon/photos'
       );
     });
 
@@ -89,6 +90,7 @@ describe('People outside your circle', () => {
       'jane@quillon-mail.example and jane@quillons.example',
       '@ana_ and @nobody_here and \uff20ana',
       'x@y',
+      'still home at 5pm@quillon, see git@quillon:photos.git, @ben@quillon', // the host of a place, not a person
       '50% @100%',
       '\ud83d\ude00 @ \ud83d\ude00',
     ])('leaves ordinary text alone: %s', async (text) => {
@@ -248,7 +250,7 @@ describe('People outside your circle', () => {
       type: 'video',
       videoKey: await w.upload(w.ben, 'video'),
       caption: SPELLINGS.slice(6, 14).map(([, t]) => t).join(' '),
-      videoEdit: { overlayText: 'hi @quillon, hey@quillon \uff20quillon' },
+      videoEdit: { overlayText: 'hi @quillon, hey(@quillon \uff20quillon' },
     });
     const heard = await w.post(w.ben, { type: 'discussion', voiceMemo: { audioKey: await w.upload(w.ben, 'audio'), durationSec: 3 } });
     w.srv.db
@@ -264,7 +266,7 @@ describe('People outside your circle', () => {
       gif: { provider: 'giphy', id: 'abc123', mp4Url: 'https://media.giphy.com/media/abc123/giphy.mp4', title: 'For @quillon' },
     });
     const cleosComment = await w.comment(w.cleo, toBen, 'Mine');
-    await w.comment(w.ben, toBen, { type: 'text', text: 'Yes hey@quillon and @cleo', replyToCommentId: cleosComment });
+    await w.comment(w.ben, toBen, { type: 'text', text: 'Yes hey-@quillon and @cleo', replyToCommentId: cleosComment });
     await w.comment(w.ben, toBen, { type: 'text', text: 'To be read by Cleo: ﹫quillon', replyToCommentId: cleosComment });
     const invite = await w.invite(w.ben, 'Party with @quillon');
     const eva = await w.join('eva', 'Eva New');
@@ -341,6 +343,7 @@ describe('People outside your circle', () => {
       await ask(person, 'PATCH /api/profile', {}, { bio: 'Me' });
       await ask(person, 'POST /api/auth/password', {}, { currentPassword: 'no', newPassword: 'long enough' });
       await ask(person, 'POST /api/auth/recovery-code', {}, { password: 'no' });
+      await ask(person, 'POST /api/auth/recovery-code/saved', {}, { recoveryCode: 'no' });
       await ask(person, 'DELETE /api/auth/sessions/:id', { id: '0123456789abcdef' });
       await ask(person, 'DELETE /api/auth/sessions');
       await ask(person, 'POST /api/waitlist', {}, { appleIdEmail: `${crypto.randomUUID()}@example.com`, inviteCode: invite });
@@ -469,7 +472,7 @@ describe('People outside your circle', () => {
         caption: 'By \uff20quillon',
         videoEdit: { overlayText: 'hi @quillon', overlayTextY: 40 },
       });
-      const talk = await w.post(w.ben, { type: 'discussion', text: 'Ask hey@quillon' });
+      const talk = await w.post(w.ben, { type: 'discussion', text: 'Ask hey_@quillon' });
       await w.comment(w.ben, talk, '@ana @quillon');
       const his = await w.comment(quill, talk, 'Here');
       w.srv.db // a reply as the version before stored it
@@ -479,7 +482,9 @@ describe('People outside your circle', () => {
         )
         .run(talk, w.ben.id, his, Date.now() + 1);
       const label = await w.invite(w.ben, 'Party with @quillon');
-      await w.call(w.dan, 'post', `/api/nfc/invites/${await w.invite(w.cleo, 'Via @quillon')}/accept`).expect(200);
+      const rosa = await w.join('rosa', 'Rosa'); // she knew him too
+      await w.befriend(quill, rosa);
+      await w.call(w.ben, 'post', `/api/nfc/invites/${await w.invite(rosa, 'Via @quillon')}/accept`).expect(200);
 
       await leave(quill);
 
@@ -488,7 +493,7 @@ describe('People outside your circle', () => {
       expect(me).toMatchObject({ bio: 'With @someone', currentVibe: '@someone', displayName: 'Ben (@someone)' });
       const seen = (await w.call(w.ben, 'get', `/api/posts/${video}`).expect(200)).body.post;
       expect(seen).toMatchObject({ caption: 'By @someone', videoEdit: { overlayText: 'hi @someone', overlayTextY: 40 } });
-      expect(await textOf(w.ben, talk)).toBe('Ask hey@someone');
+      expect(await textOf(w.ben, talk)).toBe('Ask hey_@someone');
       const invites = (await w.call(w.ben, 'get', '/api/nfc/invites').expect(200)).body.invites;
       expect(invites.find((i: { code: string }) => i.code === label).label).toBe('Party with @someone');
 
@@ -511,8 +516,8 @@ describe('People outside your circle', () => {
       expect((await signUp('quillon2')).status).toBe(201);
 
       // Words that appear only now, from somebody who remembers the handle
-      const id = await w.post(w.ben, { type: 'discussion', text: 'Remember @quillon_ and hi@quillon?' });
-      expect(await textOf(w.cleo, id)).toBe('Remember @someone and hi@someone?');
+      const id = await w.post(w.ben, { type: 'discussion', text: 'Remember @quillon_ and hi:@quillon?' });
+      expect(await textOf(w.cleo, id)).toBe('Remember @someone and hi:@someone?');
     });
 
     it('cannot be replaced by a sign-up that had already begun', async () => {

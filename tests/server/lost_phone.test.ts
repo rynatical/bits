@@ -3,8 +3,9 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createBitsServer } from '../../server/app.ts';
 import { computeEndpointKey } from '../../server/push.ts';
+import { bitsApi, onOthersSignedOut } from '../../src/api/client.ts';
 import { linkPushToSignIn } from '../../src/utils/pushLink.ts';
-import { PASSWORD, Person, Push, World } from './world.ts';
+import { cookiesOf, PASSWORD, Person, Push, World } from './world.ts';
 
 const DAY = 24 * 60 * 60 * 1000;
 const keys = {
@@ -17,10 +18,13 @@ describe('A phone that is signed out gets no notifications any more', () => {
   let w: World;
   let arrived: Array<Push & { phone: string }>;
   let talk: string; // of Ana
+  let onTheWay: (body: string) => string;
   beforeEach(async () => {
     w = await World.create();
     talk = await w.post(w.ana, { type: 'discussion', text: 'Hi' });
     arrived = [];
+    onTheWay = (body) => body;
+    onOthersSignedOut(() => {});
     w.phones([]);
     vi.mocked(w.srv.push.deliver).mockImplementation(async ({ endpoint }, content) => {
       arrived.push({ phone: endpoint.split('/').pop(), ...JSON.parse(content) });
@@ -50,20 +54,26 @@ describe('A phone that is signed out gets no notifications any more', () => {
     (await w.call(who, 'get', `/api/push/devices?here=${computeEndpointKey(addressOf(phone))}`).expect(200)).body.here;
 
   /** What the app does at every start and after every sign-in, with its own code, on this phone. */
-  const openApp = async (who: Person, phone: string) => {
+  const openApp = (who: Person, phone: string) => inApp(who, phone, () => linkPushToSignIn(who.id));
+
+  /** Runs the code of the app as it runs on this phone, with the cookie of this person. */
+  const inApp = async (who: Person, phone: string | null, run: () => Promise<unknown>) => {
     const server: Server = w.srv.app.listen(0, '127.0.0.1');
     await new Promise((ready) => server.once('listening', ready));
-    const subscription = { endpoint: addressOf(phone), toJSON: () => ({ keys }) };
+    const subscription = phone && { endpoint: addressOf(phone), toJSON: () => ({ keys }) };
     const registration = { pushManager: { getSubscription: async () => subscription } };
     vi.stubGlobal('navigator', { serviceWorker: { getRegistration: async () => registration } });
     vi.stubGlobal('localStorage', { getItem: () => null, removeItem: () => {}, setItem: () => {} });
     const send = globalThis.fetch;
-    vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
       const headers = new Headers(init.headers);
       headers.set('Cookie', who.cookies[0].split(';')[0]);
-      return send(`http://127.0.0.1:${(server.address() as AddressInfo).port}${url}`, { ...init, headers });
+      const body = init.body && onTheWay(String(init.body));
+      const res = await send(`http://127.0.0.1:${(server.address() as AddressInfo).port}${url}`, { ...init, headers, body });
+      if (res.headers.getSetCookie().length) who.cookies = res.headers.getSetCookie();
+      return res;
     });
-    await linkPushToSignIn(who.id);
+    await run();
     vi.unstubAllGlobals();
     server.closeAllConnections();
     await new Promise((closed) => server.close(closed));
@@ -102,6 +112,97 @@ describe('A phone that is signed out gets no notifications any more', () => {
     await w.call(lost, 'post', '/api/push/subscribe').send({ endpoint: addressOf('lost'), keys }).expect(401);
     expect(await whoHears()).toEqual(['home']);
     expect(w.count('push_subscriptions', 'user_id = ?', w.ben.id)).toBe(1);
+  });
+
+  /**
+   * Notifications belong to a sign-in, so somebody with a copy of a cookie can turn them on for a phone of their own.
+   * The list of devices does not show that phone: it looks like the one in the owner's hand.
+   */
+  describe('also a phone that got them with a copied cookie, when the owner', () => {
+    const phonesOf = async (who: Person) =>
+      (await w.call(who, 'get', '/api/push/devices').expect(200)).body.devices.map((d: { label: string }) => d.label).sort();
+    const devicesOf = async (who: Person) => (await w.call(who, 'get', '/api/auth/sessions').expect(200)).body.sessions.length;
+    const NEXT = 'A new one 1';
+    const change = { currentPassword: PASSWORD, newPassword: NEXT };
+    beforeEach(async () => {
+      await turnOn(w.ana, 'home');
+      await turnOn({ ...w.ana }, 'thief');
+      await turnOn(await w.signInAgain(w.ana), 'tablet');
+      expect(await whoHears()).toEqual(['home', 'tablet', 'thief']);
+    });
+    const ACTIONS: Array<[string, (more: object) => Promise<unknown>]> = [
+      ['signs out all others', (more) => w.call(w.ana, 'delete', '/api/auth/sessions').send(more).expect(200)],
+      ['changes the password', (more) => w.call(w.ana, 'post', '/api/auth/password').send({ ...change, ...more }).expect(200)],
+    ];
+
+    it.each(ACTIONS)('%s, while the phone in their hand keeps them', async (_what, act) => {
+      await act({ pushEndpoint: addressOf('home') });
+      expect(await whoHears()).toEqual(['home']);
+      expect([await phonesOf(w.ana), await devicesOf(w.ana)]).toEqual([['home'], 1]);
+      expect(await stateOf(w.ana, 'home')).toMatchObject({ on: true, mine: true, label: 'home' });
+    });
+
+    it.each(ACTIONS)('%s with an app that does not say which phone it is on: all of them end', async (_what, act) => {
+      for (const more of [{}, { pushEndpoint: null }, { pushEndpoint: ['home'] }, { pushEndpoint: 'home' }, { pushEndpoint: addressOf('nobody') }]) {
+        await turnOn(w.ana, 'home');
+        await turnOn({ ...w.ana }, 'thief');
+        await act(more);
+        expect([more, await phonesOf(w.ana)]).toEqual([more, []]);
+        w.srv.db.prepare('UPDATE users SET password_hash = (SELECT password_hash FROM users WHERE id = ?) WHERE id = ?').run(w.ben.id, w.ana.id);
+      }
+      await openApp(w.ana, 'home');
+      expect(await whoHears()).toEqual(['home']);
+    });
+
+    it.each(ACTIONS)('%s on a phone that has them from before this version', async (_what, act) => {
+      w.srv.db.prepare("UPDATE push_subscriptions SET session_hash = NULL WHERE label IN ('home', 'thief')").run();
+      await act({ pushEndpoint: addressOf('home') });
+      expect(await whoHears()).toEqual(['home']);
+      // From now on it is known which sign-in they belong to: they stay when another phone is signed out, and end with this one
+      const password = _what === 'changes the password' ? NEXT : PASSWORD;
+      const logIn = () => w.call(null, 'post', '/api/auth/login').send({ handle: 'ana', password }).expect(200);
+      await logIn();
+      await signOutOther(w.ana);
+      expect(await whoHears()).toEqual(['home']);
+      await turnOn({ ...w.ana, cookies: cookiesOf(await logIn()) }, 'again');
+      await w.call({ ...w.ana }, 'post', '/api/auth/logout').expect(200);
+      expect(await whoHears()).toEqual(['again']);
+    });
+
+    it.each(ACTIONS)('%s, and those of somebody else on the same phone are not touched', async (_what, act) => {
+      await w.call(w.ben, 'post', '/api/push/subscribe').send({ endpoint: addressOf('home'), keys, label: 'bens', takeOver: true }).expect(200);
+      const bens = () => w.srv.db.prepare('SELECT * FROM push_subscriptions WHERE user_id = ?').all(w.ben.id);
+      const before = bens();
+      expect(before).toHaveLength(1);
+      await act({ pushEndpoint: addressOf('home') });
+      expect(bens()).toEqual(before);
+      expect(await phonesOf(w.ana)).toEqual([]);
+    });
+
+    const IN_THE_APP: Array<[string, () => Promise<unknown>]> = [
+      ['signs out all others', () => bitsApi.signOutOtherDevices()],
+      ['changes the password', () => bitsApi.changePassword(PASSWORD, NEXT)],
+    ];
+    it.each(IN_THE_APP)('%s in the app, which says where it gets its own', async (_what, act) => {
+      await inApp(w.ana, 'home', act);
+      expect(w.srv.db.prepare('SELECT label FROM push_subscriptions').all()).toEqual([{ label: 'home' }]);
+      await inApp(w.ana, null, async () => {
+        await bitsApi.signOutOtherDevices(); // in a browser without notifications
+        expect(w.count('push_subscriptions')).toBe(0);
+      });
+    });
+
+    it.each(IN_THE_APP)('%s in the app, and what it said got lost: they come back without opening it anew', async (_what, act) => {
+      const back = new Promise<void>((resolve) => {
+        onOthersSignedOut(() => void linkPushToSignIn(w.ana.id).then(resolve));
+      });
+      onTheWay = (body) => body.replace(/"pushEndpoint":"[^"]*"/, '"pushEndpoint":null');
+      await inApp(w.ana, 'home', async () => {
+        await act();
+        await back;
+      });
+      expect(await whoHears()).toEqual(['home']);
+    });
   });
 
   it.each([
