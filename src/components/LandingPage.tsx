@@ -40,7 +40,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           </div>
 
           <h1 className="font-display text-[26px] font-bold leading-[1.2] tracking-[-0.03em]">
-            A calm supplement to daily life — not an app trying to steal hours of it.
+            A calm supplement to daily life, not an app trying to steal hours of it.
           </h1>
           <p className="text-[14.5px] leading-relaxed text-[var(--label-secondary)]">
             No likes, no public followers, no infinite algorithm. Connect with real friends

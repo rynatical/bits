@@ -29,7 +29,7 @@ describe.each(['light', 'oled', 'carbon'])('text in the %s appearance', (surface
   const c = colours(surface);
 
   it.each(['bg-grouped', 'bg-card', 'bg-secondary'])('can be read on %s', (background) => {
-    for (const label of ['label-primary', 'label-secondary', 'label-tertiary', 'danger']) {
+    for (const label of ['label-primary', 'label-secondary', 'label-tertiary', 'danger', 'sage-accent']) {
       expect(contrast(c[label], c[background]), `${label} on ${background}`).toBeGreaterThanOrEqual(4.5);
     }
   });
