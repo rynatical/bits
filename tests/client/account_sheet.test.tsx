@@ -30,7 +30,11 @@ describe('AccountSheet', () => {
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
     type('Name', '   ');
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    type('Name', 'A'.repeat(43));
+    expect(screen.getByText('3 characters too many')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
     type('Name', 'Ana Maria');
+    expect(screen.queryByText(/character/)).toBeNull();
     tap('Save');
     await waitFor(() => expect(onRenamed).toHaveBeenCalledWith(user));
     expect(save).toHaveBeenCalledWith({ displayName: 'Ana Maria' });

@@ -40,6 +40,26 @@ export const TextField: React.FC<
   </label>
 );
 
+/**
+ * How much still fits, from shortly before the end. Text fields have no `maxLength`: it cuts what
+ * somebody pastes without a word. Too much simply cannot be sent until it is shorter.
+ */
+export const CharactersLeft: React.FC<{ text: string; max: number }> = ({ text, max }) => {
+  const left = max - text.trim().length;
+  if (left > Math.max(10, Math.min(100, max * 0.15))) return null;
+  const amount = Math.abs(left);
+  return (
+    <p
+      role={left < 0 ? 'alert' : undefined}
+      className={`px-1 text-[12.5px] tabular-nums ${
+        left < 0 ? 'font-semibold text-[var(--danger)]' : 'text-[var(--label-secondary)]'
+      }`}
+    >
+      {`${amount} ${amount === 1 ? 'character' : 'characters'} ${left < 0 ? 'too many' : 'left'}`}
+    </p>
+  );
+};
+
 /** Shown in place of a list that could not be loaded. */
 export const LoadFailed: React.FC<{ message: string; onRetry: () => void }> = ({ message, onRetry }) => (
   <div className="py-12 px-6 flex flex-col items-center text-center gap-4">

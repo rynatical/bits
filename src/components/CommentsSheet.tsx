@@ -7,7 +7,7 @@ import { Avatar } from './Avatar';
 import { CommentMenu } from './CommentMenu';
 import { CommentRow } from './CommentRow';
 import { useAskBeforeLeaving } from './DiscardDialog';
-import { LoadFailed } from './FormParts';
+import { CharactersLeft, LoadFailed } from './FormParts';
 import { GifKeyboardDrawer } from './GifKeyboardDrawer';
 import { PullToRefresh, RefreshTitle } from './PullToRefresh';
 import { SendStatus } from './SendStatus';
@@ -16,6 +16,7 @@ import { groupComments } from '../utils/commentThreads';
 import { useDraft } from '../utils/drafts';
 import { gifProvider } from '../utils/gifClient';
 import { playSoftTap } from '../utils/sound';
+import { isTooLong, TEXT_LIMITS } from '../utils/textLimits';
 import { useKeepPlace } from '../utils/useKeepPlace';
 import { RefreshControl } from '../utils/useRefresh';
 import { SendJob, useSend } from '../utils/useSend';
@@ -206,8 +207,9 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
       waitingForOwn.current = true;
       const sent = await onAddReply({ ...comment, job });
       if (sent === false) throw new Error('Your comment was not sent. Please try again.');
-      if (replyTarget) setUnfolded((prev) => ({ ...prev, [replyTarget.rootCommentId]: true }));
-      setReplyTarget(null);
+      if (!replyTarget) return;
+      setUnfolded((prev) => ({ ...prev, [replyTarget.rootCommentId]: true }));
+      setReplyTarget((now) => (now === replyTarget ? null : now)); // unless another one was chosen meanwhile
     });
   };
 
@@ -268,11 +270,13 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
   /** What "Try again" sends once more */
   const [unsentGif, setUnsentGif] = useState<CommentGif | null>(null);
 
+  const tooLong = isTooLong(draftText, TEXT_LIMITS.comment);
   const sendWords = async () => {
-    if (!draftText.trim() || submitting) return;
+    if (!draftText.trim() || tooLong || submitting) return;
     setUnsentGif(null);
     if (!(await post(words, { type: 'text', text: draftText.trim() }))) return;
-    setDraftText('');
+    // Only what was sent: somebody who types on does not lose those words
+    setDraftText((now) => (now.startsWith(draftText) ? now.slice(draftText.length) : now));
     playSoftTap();
   };
 
@@ -540,6 +544,8 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
             />
           )}
 
+          <CharactersLeft text={draftText} max={TEXT_LIMITS.comment} />
+
           <form
             data-testid="composer-row"
             onSubmit={(e) => {
@@ -586,7 +592,8 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
                 type="submit"
                 whileTap={{ scale: 0.9 }}
                 aria-label="Post comment"
-                className={`${slotButton} bg-[var(--accent)] text-[var(--accent-fg)]`}
+                disabled={tooLong}
+                className={`${slotButton} bg-[var(--accent)] text-[var(--accent-fg)] disabled:opacity-40`}
               >
                 {words.status.kind === 'sending' ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
