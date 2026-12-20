@@ -80,6 +80,7 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
   });
 
   const [trouble, setTrouble] = useState<MediaTrouble | null>(null);
+  const [captionOpen, setCaptionOpen] = useState(false);
 
   if (!author) return null;
 
@@ -150,6 +151,7 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
               filter={mediaFilter}
               active={isActive}
               onTrouble={setTrouble}
+              covered={captionOpen}
             >
               {(fit) => (
                 <>
@@ -354,7 +356,7 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
           );
         })()}
 
-        {post.caption && <Caption text={post.caption} isActive={isActiveCard} />}
+        {post.caption && <Caption text={post.caption} isActive={isActiveCard} onOpen={setCaptionOpen} />}
 
         {isVideo && <VideoControls video={video} />}
 

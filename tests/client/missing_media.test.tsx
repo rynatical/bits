@@ -129,6 +129,20 @@ describe.each([
     expect([questions(), files.loads.length]).toEqual(before);
   });
 
+  it('makes room for a long caption while that is open', async () => {
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(300);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(64);
+    server.offline = true;
+    render(card(post));
+    await wait(500);
+    expect(tryAgain()).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'more' }));
+    expect(tryAgain()).toBeNull();
+    expect(screen.queryByText(/hasn't loaded/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'less' }));
+    expect(tryAgain()).toBeInTheDocument();
+  });
+
   it('of your own can only be saved once it is there', async () => {
     const save = () => screen.queryByRole('button', { name: /Save/ });
     server.offline = true;

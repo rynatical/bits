@@ -1,13 +1,21 @@
-import React, { useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { playSoftTap } from '../utils/sound';
 
+interface CaptionProps {
+  text: string;
+  isActive: boolean;
+  /** Told when a long one covers the picture, and when it does no longer. Must not change between renders. */
+  onOpen: (open: boolean) => void;
+}
+
 /** What somebody wrote under a photo or video. A long one is shortened, so the picture and the name stay free. */
-export const Caption: React.FC<{ text: string; isActive: boolean }> = ({ text, isActive }) => {
+export const Caption: React.FC<CaptionProps> = ({ text, isActive, onOpen }) => {
   const ref = useRef<HTMLParagraphElement>(null);
   const [open, setOpen] = useState(false);
   const [isLong, setIsLong] = useState(false);
 
   useLayoutEffect(() => setOpen(false), [isActive, text]);
+  useEffect(() => onOpen(open), [onOpen, open]);
 
   useLayoutEffect(() => {
     const el = ref.current;

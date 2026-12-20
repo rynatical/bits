@@ -20,6 +20,8 @@ interface FullScreenMediaProps {
   onPictureClick?: (e: React.MouseEvent) => void;
   /** Told why there is nothing to see, and null once there is. Must not change between renders. */
   onTrouble?: (trouble: MediaTrouble | null) => void;
+  /** Something is being read on top of it */
+  covered?: boolean;
   /** Placed over the picture itself: `top: 50%` is the middle of the picture, not of the card. */
   children?: React.ReactNode | ((fit: PictureFit) => React.ReactNode);
 }
@@ -44,6 +46,7 @@ export const FullScreenMedia: React.FC<FullScreenMediaProps> = ({
   active = true,
   onPictureClick,
   onTrouble,
+  covered = false,
   children,
 }) => {
   const photoRef = useRef<HTMLImageElement>(null);
@@ -133,7 +136,7 @@ export const FullScreenMedia: React.FC<FullScreenMediaProps> = ({
         {size && (typeof children === 'function' ? children(fit) : children)}
       </div>
 
-      {active && trouble && (
+      {active && trouble && !covered && (
         <MediaNotice
           kind={hasVideo ? 'video' : 'photo'}
           trouble={trouble}
@@ -181,7 +184,8 @@ export const VideoControls: React.FC<{ video: BitVideo }> = ({ video }) => {
     'tap-area w-7 h-7 rounded-full bg-white/18 backdrop-blur-md text-white flex items-center justify-center shrink-0 cursor-pointer';
   return (
     <div
-      className="flex items-center gap-2 pt-0.5"
+      // Keeps its room, so the words don't jump when the video comes. A low screen has none to spare.
+      className={`flex items-center gap-2 pt-0.5 ${video.failed ? '[@media(max-height:480px)]:hidden' : ''}`}
       style={{ visibility: video.failed ? 'hidden' : undefined }}
       onClick={(e) => e.stopPropagation()}
     >
