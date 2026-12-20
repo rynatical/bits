@@ -6,7 +6,6 @@ import { bitsApi } from '../../src/api/client.ts';
 import { CapturePreview } from '../../src/components/CapturePreview.tsx';
 import { DailyPromptViewer } from '../../src/components/DailyPromptViewer.tsx';
 import { FeedCard } from '../../src/components/FeedCard.tsx';
-import { ProfileView } from '../../src/components/ProfileView.tsx';
 import { DailyPrompt, FeedPost, Friend } from '../../src/types.ts';
 import { pictureFit } from '../../src/utils/pictureShape.ts';
 import { setSoundChoice } from '../../src/utils/videoStage.ts';
@@ -109,6 +108,63 @@ describe('picture shape rule', () => {
     expect(pictureFit({ width: 1280, height: 960 })).toBe('full-width');
     expect(pictureFit({ width: 900, height: 900 })).toBe('full-width');
     expect(pictureFit({ width: 720, height: 960 })).toBe('full-height');
+  });
+});
+
+describe('FeedCard layout', () => {
+  beforeEach(() => {
+    globalThis.ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+  });
+  const talkPost = (over: Partial<FeedPost> = {}) =>
+    photoPost({ id: 'talk', type: 'discussion', mediaUrl: undefined, caption: undefined, text: 'Who is in?', ...over });
+  const voice = { audioUrl: '/media/memo.m4a', durationSec: 5, bars: [20, 40] };
+  const kinds: [string, FeedPost][] = [
+    ['text', talkPost()],
+    ['voice', talkPost({ text: undefined, voiceMemo: voice })],
+    ['text and voice', talkPost({ voiceMemo: voice })],
+    ['photo', photoPost()],
+    ['video', videoPost('clip')],
+    ['video reply', videoPost('answer', { type: 'video-reply', replyingTo: { postId: 'p', authorName: 'Kim', originalInCircle: true } as never })],
+  ];
+  // What may differ between a card on paper and one over a picture
+  const LOOK = /^(text-white.*|text-\[var.*|bg-.*|border-transparent|border-white.*|media-glass-btn|\[text-shadow.*|backdrop-.*)$/;
+  const bones = (el: Element): string =>
+    `${el.tagName}.${[...el.classList].filter((c) => !LOOK.test(c)).sort().join('.')}(${[...el.children].map(bones).join()})`;
+  const header = () => screen.getByTestId('card-header');
+  const actions = () => screen.getByTestId('card-actions');
+
+  it.each(kinds)('never says what kind of post it is: %s', (_kind, post) => {
+    render(card(post));
+    expect(header()).not.toHaveTextContent(/photo|video|talk|voice/i);
+    expect(header()).toHaveTextContent('Just now');
+  });
+
+  it('keeps the length of a video next to its time, and only there', () => {
+    const { rerender } = render(card(videoPost('clip', { timestamp: '2h ago', durationSec: 12 })));
+    expect(header()).toHaveTextContent('2h ago·0:12');
+    rerender(card(photoPost({ durationSec: 12 })));
+    expect(header()).not.toHaveTextContent('0:12');
+  });
+
+  it('says what a video reply answers', () => {
+    render(card(kinds[5][1]));
+    expect(screen.getByRole('button', { name: /Video reply to Kim/ })).toBeInTheDocument();
+  });
+
+  it.each(kinds)('draws the same header and buttons on every kind, also for an earlier post: %s', (_kind, post) => {
+    const plain = { ...post, durationSec: undefined, isOlder: true };
+    const { unmount } = render(card(talkPost({ isOlder: true }), { showSwipeHint: true }));
+    const [sameHeader, sameActions] = [bones(header()), bones(actions())];
+    unmount();
+    render(card(plain, { showSwipeHint: true }));
+    expect(header()).toHaveTextContent('Earlier');
+    expect(actions()).toHaveTextContent('Flick up for next bit');
+    expect(bones(header())).toBe(sameHeader);
+    expect(bones(actions())).toBe(sameActions);
   });
 });
 
@@ -311,38 +367,6 @@ describe('other full-screen places', () => {
     expect(audible()).toEqual([]);
   });
 
-  it('gives the profile lightbox the same shape rule and sound button', async () => {
-    const post = videoPost('clip');
-    vi.spyOn(bitsApi, 'getPostsBy').mockResolvedValue({
-      posts: [post],
-      nextCursor: null,
-      hasMore: false,
-      counts: { bits: 1, talk: 0 },
-    });
-    const { container } = render(
-      <ProfileView
-        profile={ROBIN}
-        friendsMap={FRIENDS}
-        isOwnProfile={false}
-        onSelectFriend={vi.fn()}
-        onShowToast={vi.fn()}
-      />
-    );
-    await settle();
-    fireEvent.click(container.querySelector('.grid button.protected-media')!);
-    await settle();
-    const el = videoOf(container, post.videoUrl!);
-    expect(playing.has(el)).toBe(true);
-    expect(el.muted).toBe(true);
-    fireEvent.click(screen.getByRole('button', { name: 'Turn sound on' }));
-    expect(el.muted).toBe(false);
-
-    Object.defineProperty(el, 'videoWidth', { value: 1280, configurable: true });
-    Object.defineProperty(el, 'videoHeight', { value: 960, configurable: true });
-    fireEvent(el, new Event('loadedmetadata'));
-    expect(fitOf(container)).toBe('full-width');
-  });
-
   const prompt: DailyPrompt = {
     id: 'p',
     question: 'What is in front of you?',
@@ -397,5 +421,21 @@ describe('other full-screen places', () => {
     fireEvent.click(screen.getByAltText('Reply from Robin'));
     await settle();
     expect([...playing]).toEqual([videoOf(container, '/media/reply.mp4')]);
+  });
+
+  it('gives a visual reply the same shape rule and sound button', async () => {
+    const { container } = render(viewer());
+    await settle();
+    fireEvent.click(screen.getByAltText('Reply from Robin'));
+    await settle();
+    const el = videoOf(container, '/media/reply.mp4');
+    Object.defineProperty(el, 'videoWidth', { value: 1280, configurable: true });
+    Object.defineProperty(el, 'videoHeight', { value: 960, configurable: true });
+    fireEvent(el, new Event('loadedmetadata'));
+    expect(el.closest('[data-fit]')?.getAttribute('data-fit')).toBe('full-width');
+
+    expect(el.muted).toBe(false);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Turn sound off' }).at(-1)!);
+    expect(el.muted).toBe(true);
   });
 });
