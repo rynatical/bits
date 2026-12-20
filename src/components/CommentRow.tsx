@@ -1,5 +1,5 @@
 import React from 'react';
-import { motion, useIsPresent, useReducedMotion } from 'framer-motion';
+import { frame, motion, useIsPresent, useReducedMotion } from 'framer-motion';
 import { MoreHorizontal } from 'lucide-react';
 import { Friend, Reply } from '../types';
 import { splitAtHandles } from '../utils/mentions';
@@ -39,11 +39,12 @@ export const ListRow: React.FC<ListRowProps> = ({ onMove, children, ...data }) =
   return (
     <motion.div
       {...data}
+      data-exiting={isPresent ? undefined : ''}
       initial={calm ? { opacity: 0 } : { opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
       exit={calm ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0, height: 0 }}
       transition={{ duration: 0.22, ease: 'easeOut' }}
-      onUpdate={onMove}
+      onUpdate={() => frame.postRender(onMove)}
       className={isPresent ? '' : 'overflow-hidden'}
     >
       {children}

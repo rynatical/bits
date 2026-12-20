@@ -260,6 +260,12 @@ describe('a forgotten password', () => {
     expect(ids(RECOVER)).toHaveLength(2);
     expect(ids(RECOVER)[1]).not.toBe(ids(RECOVER)[0]);
   });
+
+  it('accepts a pasted Copy Code for Notes string and resets the password', async () => {
+    fill(/recovery code/i, `bits recovery code (@sam): ${server.recoveryCode.toLowerCase().replace(/-/g, '')}`);
+    await reset();
+    seesTheCode();
+  });
 });
 
 describe('your account', () => {
@@ -398,19 +404,50 @@ describe('your account', () => {
     expect(screen.getByRole('dialog', { name: 'Account' })).toBeInTheDocument();
   });
 
-  it('a new recovery code that never arrived: says that the old one may be dead, and remembers it', async () => {
+  it('a new recovery code keeps the old one valid until saved, and handles CODE_ENDED by offering a new one', async () => {
+    const oldCode = server.recoveryCode;
+    await open('New recovery code');
+    fill('Password', 'Password123!');
+    await tap('Make a new code');
+    const unsaved = server.unsavedCode!;
+    expect(unsaved).toMatch(/^BITS(-[A-Z]{4}){4}$/);
+    expect(server.recoveryCode).toBe(oldCode); // old code stays valid until saved!
+    expect(screen.getByText(unsaved)).toBeInTheDocument();
+
+    // Another device replaces the unsaved code before this one is confirmed -> 409 CODE_ENDED
+    server.unsavedCode = 'BITS-XXXX-YYYY-ZZZZ-AAAA';
+    fireEvent.click(screen.getByRole('checkbox'));
+    await tap('Done');
+    expect(error()).toHaveTextContent('This code does not work any more. Make a new one.');
+    expect(server.recoveryCode).toBe(oldCode);
+
+    // Offers to make a new code and completes cleanly
+    await tap('Make a new code');
+    fill('Password', 'Password123!');
+    await tap('Make a new code');
+    const fresh = server.unsavedCode!;
+    expect(screen.getByText(fresh)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('checkbox'));
+    await tap('Done');
+    expect(server.recoveryCode).toBe(fresh);
+    expect(server.unsavedCode).toBeNull();
+    expect(screen.getByRole('dialog', { name: 'Account' })).toBeInTheDocument();
+  });
+
+  it('a new recovery code that never arrived leaves the old one valid without a false alarm', async () => {
+    const oldCode = server.recoveryCode;
     await open('New recovery code');
     fill('Password', 'Password123!');
     loseAnswersOf('/api/auth/recovery-code');
     await tap('Make a new code');
-    expect(error()).toHaveTextContent('Your old code may not work any more. Make a new one before you go.');
+    expect(error()).not.toHaveTextContent(/old code may not work/i);
+    expect(server.recoveryCode).toBe(oldCode);
     connectionIsBack();
     await tap('Close');
-    await tap('Leave');
     expect(screen.queryByRole('dialog', { name: 'New recovery code' })).toBeNull();
     cleanup();
     await start();
-    expect(screen.getByText('Your old recovery code may not work any more. Make a new one.')).toBeInTheDocument();
+    expect(screen.queryByText(/old recovery code may not work/i)).toBeNull();
   });
 
   it('is known to be deleted also when the answer got lost', async () => {
@@ -459,5 +496,12 @@ describe('a password that was changed without this phone hearing of it', () => {
     await wait(10_000);
     expect(inTheApp()).toBeInTheDocument();
     expect(document.body).not.toHaveTextContent(/One moment|signed out/);
+  });
+
+  it('recognises answer-outstanding by status 409 and code even when the server message text changes', async () => {
+    await start();
+    server.instead['/api/live'] = { status: 409, body: { error: 'Hold on just a second.', code: 'answer-outstanding' } };
+    await wait(30_000);
+    expect(screen.getByText(NOTE)).toBeInTheDocument();
   });
 });

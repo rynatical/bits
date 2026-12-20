@@ -261,6 +261,31 @@ describe('the place in the list', () => {
     expect(list().scrollTop).toBe(310);
   });
 
+  it('does not jump when a comment above is deleted or a conversation above is folded with queued scroll events', () => {
+    const thread = [
+      comment('c0'),
+      comment('r1', inThread('c0', 'c0', 'maya')),
+      comment('r2', inThread('c0', 'c0', 'maya')),
+      comment('r3', inThread('c0', 'c0', 'maya')),
+    ];
+    const rest = Array.from({ length: 8 }, (_, i) => comment(`c${i + 1}`));
+    const { change } = open([...thread, ...rest]);
+    tap('View 3 replies');
+    // Scrolled down to c3 (index 6 -> offsetTop 360), visual top = 360 - 370 = -10
+    list().scrollTop = 370;
+    fireEvent.scroll(list());
+    expect(row('c3').offsetTop - list().scrollTop).toBe(-10);
+
+    // Delete c1 (index 4 -> above c3); list adjusts scrollTop 370 -> 310
+    change({ replies: [...thread, ...rest.filter((c) => c.id !== 'c1')] });
+    expect(row('c3').offsetTop - list().scrollTop).toBe(-10);
+
+    // Now fold c0's 3 replies while queued scroll event fires at scrollTop 310
+    fireEvent.scroll(list());
+    tap('Hide replies');
+    expect(row('c3').offsetTop - list().scrollTop).toBe(-10);
+  });
+
   it('stays when something comes in further down, and at the very top', () => {
     const { change } = open(ten);
     change({ replies: [...ten, comment('late')] });
