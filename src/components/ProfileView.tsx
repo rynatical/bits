@@ -329,7 +329,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   playSoftTap();
                   setSection(seg.id);
                 }}
-                className={`relative z-10 py-1.5 text-[12.5px] font-semibold rounded-[12px] transition-colors cursor-pointer ${
+                className={`tap-area z-10 py-1.5 text-[12.5px] font-semibold rounded-[12px] transition-colors cursor-pointer ${
                   active ? 'text-[var(--label-primary)]' : 'text-[var(--label-secondary)]'
                 }`}
               >

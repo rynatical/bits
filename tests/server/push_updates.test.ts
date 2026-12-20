@@ -222,7 +222,7 @@ describe('GC Hub-Style Web Push, Notification Preferences & Graceful Updates', (
         .expect(200);
       const promptNotif = notifs.body.notifications.find((n: { kind: string }) => n.kind === 'daily_prompt');
       expect(promptNotif).toBeDefined();
-      expect(promptNotif.body).toBe('Time to share a bit of yourself — 10 minutes left');
+      expect(promptNotif.body).toBe('Time to share a bit of yourself. 10 minutes left.');
 
       const today = await request(schedSrv.app)
         .get('/api/prompt/today')

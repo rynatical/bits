@@ -351,7 +351,7 @@ export class WebPushManager {
         return {
           ok: false,
           status: 409,
-          error: 'Device limit reached — remove an old device in Settings first',
+          error: 'Device limit reached. Remove an old device in Settings first',
           reason: 'too-many-devices',
         };
       }
@@ -398,7 +398,7 @@ export class WebPushManager {
       return {
         ok: false,
         status: 409,
-        error: 'Server device limit reached — contact host admin',
+        error: 'Server device limit reached. Contact the host admin',
         reason: 'too-many-devices',
       };
     }

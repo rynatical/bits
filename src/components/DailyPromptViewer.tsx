@@ -121,8 +121,8 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
   onOpenVisualReply,
   onShowToast,
 }) => {
-  const [index, setIndex] = useState(
-    Math.min(Math.max(initialIndex, 0), Math.max(prompt.responses.length - 1, 0))
+  const [shownId, setShownId] = useState(
+    hasUserAnswered || expiresAt <= Date.now() ? prompt.responses[initialIndex]?.id : undefined
   );
   const [direction, setDirection] = useState(0);
   const [videoProgress, setVideoProgress] = useState(0);
@@ -145,11 +145,14 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
   const windowOpen = secondsRemaining > 0;
   const isLocked = windowOpen && !hasUserAnswered;
   const missedIt = !windowOpen && !hasUserAnswered;
+  // By id, not by place: a friend's new answer comes in front of the one being looked at
+  const index = Math.max(prompt.responses.findIndex((r) => r.id === shownId), 0);
   const current = prompt.responses[index];
   const author = current ? friendsMap[current.authorId] : undefined;
 
   useEffect(() => {
     setInspectingVisualReply(null);
+    if (!isLocked) setShownId(current?.id);
   }, [current?.id, isLocked]);
 
   // Fixes C-P2-2: NEVER deadlock returning null when responses is empty (fresh server / newly triggered prompt!)
@@ -159,7 +162,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
     if (isLocked) return;
     if (nextIndex < 0 || nextIndex >= prompt.responses.length) return;
     setDirection(nextIndex > index ? 1 : -1);
-    setIndex(nextIndex);
+    setShownId(prompt.responses[nextIndex].id);
     playSoftTap();
   };
 
@@ -255,7 +258,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
                   <span className="text-[12.5px] font-semibold text-white/80">Daily Prompt</span>
                 )}
               </div>
-              <p className="text-[12px] text-white/85 truncate mt-0.5">{prompt.question}</p>
+              <p className="text-[12px] leading-snug text-white/85 mt-0.5">{prompt.question}</p>
             </div>
           </div>
 
@@ -359,7 +362,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
             </h3>
 
             <p className="text-[13px] text-white/75 leading-relaxed mt-2.5">
-              Snap a live photo or video right now — no notes, no edits, no late posts. Won&apos;t
+              Snap a live photo or video right now. No notes, no edits, no late posts. Won&apos;t
               show up on your profile.
             </p>
 

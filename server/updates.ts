@@ -422,7 +422,7 @@ export class GitUpdateManager {
         return {
           ok: false,
           status: 409,
-          message: 'Working tree has uncommitted changes — commit or stash before pulling updates',
+          message: 'Working tree has uncommitted changes. Commit or stash them before pulling updates',
           snapshot: await this.getStatus(),
         };
       }
@@ -474,7 +474,7 @@ export class GitUpdateManager {
       }
 
       this.cachedCommitsBehind = 0;
-      this.bus.publish('hub.update_ready', { message: 'New version built — restarting cleanly' });
+      this.bus.publish('hub.update_ready', { message: 'New version built. Restarting now' });
 
       if (this.onGracefulRestart) {
         setTimeout(() => {

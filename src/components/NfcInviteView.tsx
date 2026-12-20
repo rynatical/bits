@@ -224,7 +224,7 @@ export const NfcInviteView: React.FC<NfcInviteViewProps> = ({
             </div>
 
             <p className="text-[12.5px] leading-relaxed text-[var(--label-secondary)]">
-              Mutual close friends only — once connected, you can see each other&apos;s daily bits.
+              Mutual close friends only. Once connected, you can see each other&apos;s daily bits.
             </p>
 
             <motion.button
