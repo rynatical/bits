@@ -53,6 +53,7 @@ import { currentPrompt, DailyPromptScheduler, isOnlyInPrompt, isPromptLockedFor 
 import { CaptionWriter } from './captions.ts';
 import { computeEndpointKey, WebPushManager } from './push.ts';
 import { MediaStorageManager, verifyUploadedBufferAuthenticity } from './storage.ts';
+import { refuseTooLong, startOf } from './textLimits.ts';
 import { GitUpdateManager, LiveEventBus } from './updates.ts';
 
 export interface BitsServerOptions {
@@ -202,7 +203,7 @@ function sanitizeVideoEdit(
     safe.contrast = Math.max(-40, Math.min(40, Math.round(obj.contrast)));
   }
   if (typeof obj.overlayText === 'string' && obj.overlayText.trim()) {
-    safe.overlayText = obj.overlayText.trim().slice(0, 120);
+    safe.overlayText = obj.overlayText.trim();
   }
   if (typeof obj.overlayTextY === 'number' && Number.isFinite(obj.overlayTextY)) {
     safe.overlayTextY = Math.max(15, Math.min(85, Math.round(obj.overlayTextY)));
@@ -784,6 +785,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       res.status(400).json({ error: 'Display name is required' });
       return;
     }
+    if (refuseTooLong(res, { name: displayName })) return;
     if (password.length < 8 || password.length > 128) {
       res.status(400).json({ error: 'Password must be between 8 and 128 characters' });
       return;
@@ -942,17 +944,17 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   });
 
   app.patch('/api/profile', requireAuth, (req: AuthedRequest, res) => {
-    const bio = typeof req.body?.bio === 'string' ? req.body.bio.trim().slice(0, 220) : req.user!.bio;
+    const bio = typeof req.body?.bio === 'string' ? req.body.bio.trim() : req.user!.bio;
     const currentVibe =
-      typeof req.body?.currentVibe === 'string'
-        ? req.body.currentVibe.trim().slice(0, 40)
-        : req.user!.current_vibe;
+      typeof req.body?.currentVibe === 'string' ? req.body.currentVibe.trim() : req.user!.current_vibe;
     const displayName =
       typeof req.body?.displayName === 'string' ? cleanDisplayName(req.body.displayName) : req.user!.display_name;
     if (!displayName) {
       res.status(400).json({ error: 'Your name cannot be empty' });
       return;
     }
+    const newName = displayName === req.user!.display_name ? undefined : displayName;
+    if (refuseTooLong(res, { name: newName, bio, vibe: currentVibe })) return;
     db.prepare('UPDATE users SET bio = ?, current_vibe = ?, display_name = ? WHERE id = ?').run(
       bio,
       currentVibe,
@@ -1400,7 +1402,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
           authorId: origAuthorId,
           authorName: origAuthorId === viewerId ? 'Your' : origAuthor?.display_name.split(' ')[0] ?? 'Friend',
           snippet: origPost
-            ? (readable(origPost.text ?? origPost.caption, origAuthorId) ?? 'Bit').slice(0, 62)
+            ? startOf(readable(origPost.text ?? origPost.caption, origAuthorId) ?? 'Bit', 62)
             : undefined,
           originalInCircle: true,
           originalDeleted: origPost ? undefined : true,
@@ -1543,8 +1545,9 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       return;
     }
 
-    const text = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 1200) : null;
-    const caption = typeof req.body?.caption === 'string' ? req.body.caption.trim().slice(0, 400) : null;
+    const text = typeof req.body?.text === 'string' ? req.body.text.trim() : null;
+    const caption = typeof req.body?.caption === 'string' ? req.body.caption.trim() : null;
+    if (refuseTooLong(res, { talk: text, caption, onVideo: req.body?.videoEdit?.overlayText })) return;
     const proxyDataUrl = validateProxyDataUrl(req.body?.proxyDataUrl);
     const durationSec =
       typeof req.body?.durationSec === 'number'
@@ -1734,11 +1737,12 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     let gifJson: string | null = null;
 
     if (type === 'text') {
-      text = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 600) : '';
+      text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
       if (!text) {
         res.status(400).json({ error: 'Comment text cannot be empty' });
         return;
       }
+      if (refuseTooLong(res, { comment: text })) return;
       mentions = extractMentions(text);
     } else if (type === 'audio') {
       const dur = Number(req.body?.audioDurationSec);
@@ -1819,7 +1823,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
 
     /** What was said, as this person may read it. */
     const quoteFor = (userId: string) =>
-      `: "${wordsFor(db, circleWithSelf(db, userId), text ?? '').text.slice(0, 60)}"`;
+      `: "${startOf(wordsFor(db, circleWithSelf(db, userId), text ?? '').text, 60)}"`;
 
     if (
       target &&

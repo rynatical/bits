@@ -1,10 +1,22 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DailyPromptViewer } from '../../src/components/DailyPromptViewer.tsx';
+import type { InlineCameraViewfinder } from '../../src/components/InlineCameraViewfinder.tsx';
 import { PromptAnswerSheet } from '../../src/components/PromptAnswerSheet.tsx';
+import * as phone from '../../src/utils/saveToPhone.ts';
 import type { Friend, PromptResponse } from '../../src/types.ts';
+
+const PICTURE = 'data:image/jpeg;base64,/9j/real';
+
+/** The camera itself is tested in inline_camera.test.tsx. Here it only has to hand over a capture. */
+vi.mock('../../src/components/InlineCameraViewfinder.tsx', () => ({
+  canUseInlineCamera: () => true,
+  InlineCameraViewfinder: ({ mode, onCapture }: React.ComponentProps<typeof InlineCameraViewfinder>) => (
+    <button onClick={() => onCapture({ kind: 'photo', mediaUrl: PICTURE, proxyDataUrl: PICTURE })}>take {mode}</button>
+  ),
+}));
 
 const friend = (id: string, firstName: string, isYou = false): Friend => ({
   id,
@@ -34,7 +46,13 @@ function renderViewer(opts: { minutesLeft: number; answered?: boolean; responses
   const onOpenPromptAnswer = vi.fn();
   render(
     <DailyPromptViewer
-      prompt={{ id: 'p1', question: 'What is in front of you?', responses: opts.responses ?? [ANSWER] }}
+      prompt={{
+        id: 'p1',
+        question: 'What is in front of you?',
+        locked: opts.minutesLeft > 0 && !opts.answered,
+        answeredBy: ['ana'],
+        responses: opts.minutesLeft > 0 && !opts.answered ? [] : opts.responses ?? [ANSWER],
+      }}
       initialIndex={0}
       friendsMap={FRIENDS}
       hasUserAnswered={opts.answered ?? false}
@@ -105,9 +123,10 @@ describe('Daily Prompt: ten minutes to answer, no late answers', () => {
         onClose={vi.fn()}
         onSeeAnswers={vi.fn()}
         onCaptureComplete={vi.fn()}
+        onShowToast={vi.fn()}
       />
     );
-    const camera = () => screen.queryByRole('button', { name: /open phone camera/i }); // there is none in this browser
+    const camera = () => screen.queryByRole('button', { name: 'take photo' });
     const { unmount } = render(sheet('answer'));
     expect(camera()).toBeInTheDocument();
 
@@ -131,8 +150,88 @@ describe('Daily Prompt: ten minutes to answer, no late answers', () => {
         onClose={vi.fn()}
         onSeeAnswers={vi.fn()}
         onCaptureComplete={vi.fn()}
+        onShowToast={vi.fn()}
       />
     );
     expect(screen.queryByText(/simulate|demo/i)).toBeNull();
+  });
+});
+
+describe('a finished answer when the time runs out', () => {
+  const tap = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }));
+  const button = (name: string | RegExp) => screen.queryByRole('button', { name });
+  const sheet = (over: Record<string, unknown> = {}) => {
+    const props = {
+      mode: 'answer' as const,
+      question: 'What is in front of you?',
+      expiresAt: Date.now() + 2000,
+      onClose: vi.fn(),
+      onSeeAnswers: vi.fn(),
+      onCaptureComplete: vi.fn(),
+      onShowToast: vi.fn(),
+      ...over,
+    };
+    render(<PromptAnswerSheet {...props} />);
+    return props;
+  };
+  const timeRunsOut = () => act(() => void vi.advanceTimersByTime(3000));
+  let saved: File[];
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    saved = [];
+    vi.spyOn(phone, 'fetchForSaving').mockResolvedValue(new File(['x'], 'bits.jpg', { type: 'image/jpeg' }));
+    vi.spyOn(phone, 'saveToPhone').mockImplementation(async (file) => (saved.push(file), 'saved'));
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('says so, cannot be posted any more, and can be saved to the phone', async () => {
+    const { onCaptureComplete, onShowToast, onSeeAnswers } = sheet();
+    tap('take photo');
+    timeRunsOut();
+
+    expect(screen.getByText('The 10 minutes are up')).toBeInTheDocument();
+    expect(screen.getByText(/can't be posted any more/)).toBeInTheDocument();
+    expect(button('Post')).toBeNull();
+    expect(screen.getByAltText('Your photo')).toBeInTheDocument();
+
+    await act(async () => tap('Save to your phone'));
+    expect(phone.fetchForSaving).toHaveBeenCalledWith(PICTURE, undefined);
+    expect(saved).toHaveLength(1);
+    expect(onShowToast).toHaveBeenCalledWith('Photo saved');
+    tap('See answers'); // it is on the phone: nothing to ask
+    expect(onSeeAnswers).toHaveBeenCalledTimes(1);
+    expect(onCaptureComplete).not.toHaveBeenCalled();
+  });
+
+  it.each(['Close', 'See answers'])('is not thrown away without a question: %s', (way) => {
+    const { onClose, onSeeAnswers } = sheet();
+    tap('take photo');
+    timeRunsOut();
+    tap(way);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onSeeAnswers).not.toHaveBeenCalled();
+    tap('Discard');
+    expect(onClose.mock.calls.length + onSeeAnswers.mock.calls.length).toBe(1);
+  });
+
+  it('asks nothing and offers nothing to save when there is no answer yet', () => {
+    const { onClose } = sheet();
+    timeRunsOut();
+    expect(button('Save to your phone')).toBeNull();
+    tap('Close');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('is offered for saving too when it was on its way and came too late', async () => {
+    let refuse!: (ok: boolean) => void;
+    sheet({ onCaptureComplete: () => new Promise<boolean>((done) => (refuse = done)) });
+    tap('take photo');
+    tap('Post');
+    timeRunsOut();
+    expect(screen.queryByText('The 10 minutes are up')).toBeNull(); // still on its way
+    await act(async () => refuse(false));
+    expect(screen.getByText('The 10 minutes are up')).toBeInTheDocument();
+    expect(button('Save to your phone')).toBeInTheDocument();
   });
 });

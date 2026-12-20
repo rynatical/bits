@@ -1,16 +1,19 @@
 import React, { useRef, useState } from 'react';
-import { motion } from 'framer-motion';
+import { AnimatePresence, motion } from 'framer-motion';
 import { MessageSquareText, Mic, Square, Trash2 } from 'lucide-react';
 import { ComposeContext, ComposeMode } from '../types';
 import { AudioBubble, formatAudioTime } from './AudioBubble';
 import { CaptureStage } from './CaptureStage';
-import { useAskBeforeLeaving } from './DiscardDialog';
+import { DiscardDialog, Question, useAskBeforeLeaving } from './DiscardDialog';
+import { CharactersLeft } from './FormParts';
 import { Segments } from './Segments';
 import { SendCard } from './SendStatus';
 import { useBackLayer } from '../utils/backStack';
 import { CapturedPhoto, CapturedVideo } from '../utils/captureFile';
 import { useSmallerVideo } from '../studio/useSmallerVideo';
+import { listNames } from '../utils/listNames';
 import { playSoftTap } from '../utils/sound';
+import { isTooLong, TEXT_LIMITS } from '../utils/textLimits';
 import { SendState } from '../utils/useSend';
 import { MAX_VOICE_SEC, useVoiceRecorder, VoiceRecording } from '../utils/useVoiceRecorder';
 
@@ -64,6 +67,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
   const [posting, setPosting] = useState(false);
   const postingRef = useRef(false); // known at once, so two quick taps never post twice
   const { getSmaller, progress } = useSmallerVideo();
+  const [asked, setAsked] = useState<Question | null>(null);
 
   const toggleMemoRecord = () => {
     if (recorder.recording) recorder.stop();
@@ -81,7 +85,37 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
       : mode === 'photo'
         ? photo !== null
         : video !== null && video.fit !== 'choose';
-  const canPost = hasSomethingToPost && !posting;
+  const tooLong = mode === 'discussion' ? isTooLong(text, TEXT_LIMITS.talk) : isTooLong(caption, TEXT_LIMITS.caption);
+  const canPost = hasSomethingToPost && !tooLong && !posting;
+
+  /** One post is one tab. What the other tabs hold is only given up once the person has agreed. */
+  const withoutOtherTabs = (only: string, confirmLabel: string, goOn: () => void) => {
+    const others = [
+      mode !== 'discussion' && (text.trim() || voiceMemo) && 'Talk',
+      mode !== 'photo' && photo && 'photo',
+      mode !== 'video' && mode !== 'video-reply' && video && 'video',
+      mode === 'discussion' && !photo && !video && caption.trim() && 'caption',
+    ].filter((what) => typeof what === 'string' && what !== '') as string[];
+    if (others.length === 0) return goOn();
+    const yours = `your ${listNames(others)}`;
+    setAsked({
+      title: `Discard ${yours}?`,
+      text: `${only} Y${yours.slice(1)} won't be kept.`,
+      confirmLabel,
+      onConfirm: () => {
+        setAsked(null);
+        if (mode === 'discussion') setCaption('');
+        else {
+          setText('');
+          if (voiceMemo) URL.revokeObjectURL(voiceMemo.audioUrl);
+          setVoiceMemo(null);
+        }
+        if (mode !== 'photo') setPhoto(null);
+        if (mode !== 'video') setVideo(null);
+        goOn();
+      },
+    });
+  };
 
   const publish = async (): Promise<boolean> => {
     if (mode === 'discussion') return onPublishDiscussion(text.trim(), voiceMemo ?? undefined);
@@ -90,15 +124,20 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
     return toSend !== null && onPublishVideoQuick(toSend, caption.trim(), context.replyingTo);
   };
 
-  const handlePost = async () => {
-    if (!canPost || postingRef.current) return;
-    playSoftTap();
+  const post = async () => {
+    if (postingRef.current) return;
     postingRef.current = true;
     setPosting(true);
     const posted = await publish();
     postingRef.current = false;
     setPosting(false);
     if (posted) onClose();
+  };
+  const handlePost = () => {
+    if (!canPost) return;
+    playSoftTap();
+    const what = mode === 'discussion' ? 'Talk' : mode === 'photo' ? 'photo' : 'video';
+    withoutOtherTabs(`Only this ${what} gets posted.`, 'Post and discard', () => void post());
   };
 
   const { leave, question } = useAskBeforeLeaving(
@@ -112,8 +151,17 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
 
   const handleEnterStudio = (clip: CapturedVideo) => {
     playSoftTap();
-    onOpenVideoStudio({ ...clip, caption: caption.trim(), replyingTo: context.replyingTo });
+    withoutOtherTabs('Only this video goes on to the studio.', 'Discard and go on', () =>
+      onOpenVideoStudio({ ...clip, caption: caption.trim(), replyingTo: context.replyingTo })
+    );
   };
+
+  const questions = (
+    <>
+      {question}
+      <AnimatePresence>{asked && <DiscardDialog {...asked} onCancel={() => setAsked(null)} />}</AnimatePresence>
+    </>
+  );
 
   if (mode !== 'discussion') {
     return (
@@ -136,7 +184,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
           posting={posting}
           covered={covered}
           sendStatus={sendStatus}
-          onPost={() => void handlePost()}
+          onPost={handlePost}
           onCancel={handleClose}
           onOpenStudio={handleEnterStudio}
           replyingTo={mode === 'video-reply' ? context.replyingTo : undefined}
@@ -149,7 +197,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
           }
         />
         {progress}
-        {question}
+        {questions}
       </motion.div>
     );
   }
@@ -191,7 +239,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
             type="button"
             disabled={!canPost}
             whileTap={canPost ? { scale: 0.94 } : undefined}
-            onClick={() => void handlePost()}
+            onClick={handlePost}
             className={`tap-area px-3.5 py-1.5 rounded-full text-[14px] font-semibold transition-colors ${
               canPost
                 ? 'bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer'
@@ -208,7 +256,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
 
         <div className="overflow-y-auto no-scrollbar px-4 pb-7 safe-bottom">
           <div className="space-y-3">
-            <SendCard status={sendStatus} onRetry={() => void handlePost()} />
+            <SendCard status={sendStatus} onRetry={handlePost} />
             <div className="ios-card rounded-[22px] p-4 space-y-3">
               <div className="flex items-center gap-2 text-[12px] font-semibold text-[var(--warm-accent)]">
                 <MessageSquareText className="w-4 h-4" />
@@ -222,6 +270,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
                 className="w-full bg-transparent text-[16px] leading-relaxed text-[var(--label-primary)] placeholder:text-[var(--label-tertiary)] outline-none resize-none"
                 autoFocus
               />
+              <CharactersLeft text={text} max={TEXT_LIMITS.talk} />
             </div>
 
             <div className="ios-card rounded-[20px] p-3.5 space-y-2.5">
@@ -295,7 +344,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
           </div>
         </div>
       </motion.div>
-      {question}
+      {questions}
     </motion.div>
   );
 };

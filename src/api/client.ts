@@ -286,6 +286,8 @@ export const bitsApi = {
         question: string;
         windowMinutes: number;
         secondsRemaining: number;
+        locked: boolean;
+        answeredBy: string[];
         responses: Array<{
           id: string;
           authorId: string;

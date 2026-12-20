@@ -7,6 +7,7 @@ import {
   Clock,
   Eye,
   Flame,
+  Loader2,
   Lock,
   MoreHorizontal,
   Play,
@@ -22,6 +23,7 @@ import { PromptMenu } from './PromptMenu';
 import { PullToRefresh, RefreshTitle } from './PullToRefresh';
 import { SaveButton } from './SaveButton';
 import { useBackLayer } from '../utils/backStack';
+import { listNames } from '../utils/listNames';
 import { playSoftTap } from '../utils/sound';
 import { useBitVideo } from '../utils/useBitVideo';
 import { useRefresh } from '../utils/useRefresh';
@@ -152,9 +154,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
   onRefresh,
   onShowToast,
 }) => {
-  const [shownId, setShownId] = useState(
-    hasUserAnswered || expiresAt <= Date.now() ? prompt.responses[initialIndex]?.id : undefined
-  );
+  const [shownId, setShownId] = useState(prompt.responses[initialIndex]?.id);
   const [direction, setDirection] = useState(0);
   const [videoProgress, setVideoProgress] = useState(0);
   const [inspectedId, setInspectedId] = useState(initialReplyId);
@@ -176,7 +176,8 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
   }, [expiresAt]);
 
   const windowOpen = secondsRemaining > 0;
-  const isLocked = windowOpen && !hasUserAnswered;
+  const isLocked = prompt.locked;
+  const answered = prompt.answeredBy.flatMap((id) => friendsMap[id]?.firstName ?? []);
   const missedIt = !windowOpen && !hasUserAnswered;
   // By id, not by place: a friend's new answer comes in front of the one being looked at
   const index = Math.max(prompt.responses.findIndex((r) => r.id === shownId), 0);
@@ -184,14 +185,14 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
   const author = current ? friendsMap[current.authorId] : undefined;
 
   // Gone as soon as its answer is, or the reply itself
-  const inspectingVisualReply = isLocked ? undefined : current?.visualReplies.find((r) => r.id === inspectedId);
+  const inspectingVisualReply = current?.visualReplies.find((r) => r.id === inspectedId);
 
   useEffect(() => {
     if (!isLocked) setShownId(current?.id);
   }, [current?.id, isLocked]);
 
   // Fixes C-P2-2: NEVER deadlock returning null when responses is empty (fresh server / newly triggered prompt!)
-  const hasVisibleResponse = Boolean(current && author);
+  const hasVisibleResponse = !isLocked && Boolean(current && author);
 
   const goTo = (nextIndex: number) => {
     if (isLocked) return;
@@ -216,7 +217,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
     >
       {/* Top Progress + Revealed Prompt */}
       <div className="relative z-20 pt-3 px-3.5 pb-2 bg-gradient-to-b from-black/82 via-black/40 to-transparent safe-top">
-        {!isLocked && hasVisibleResponse && (
+        {hasVisibleResponse && (
           <div className="flex items-center gap-1.5 mb-3">
             {prompt.responses.map((r, i) => (
               <button
@@ -332,7 +333,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
               animate={{ opacity: 1, x: 0, scale: 1 }}
               exit={{ opacity: 0, x: direction >= 0 ? -48 : 48, scale: 0.98 }}
               transition={{ type: 'spring', stiffness: 380, damping: 32 }}
-              drag={isLocked ? false : 'x'}
+              drag="x"
               dragDirectionLock
               dragConstraints={{ left: 0, right: 0 }}
               dragElastic={0.18}
@@ -342,22 +343,11 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
               }}
               className="absolute inset-0"
             >
-              {!isLocked ? (
-                <PromptAnswerMedia
-                  response={current}
-                  active={!covered && !inspectingVisualReply}
-                  onProgress={setVideoProgress}
-                />
-              ) : currentMedia?.photoUrl ? (
-                <img
-                  src={currentMedia.photoUrl}
-                  alt="Daily prompt moment"
-                  draggable={false}
-                  className="w-full h-full object-cover blur-2xl scale-110 brightness-45"
-                />
-              ) : (
-                <div className="w-full h-full bg-[#111113]" />
-              )}
+              <PromptAnswerMedia
+                response={current}
+                active={!covered && !inspectingVisualReply}
+                onProgress={setVideoProgress}
+              />
             </motion.div>
           </AnimatePresence>
         ) : (
@@ -386,7 +376,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
 
             <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 text-[11.5px] font-semibold text-[var(--warm-accent-dark)] mb-3 tabular-nums">
               <Clock className="w-3.5 h-3.5" />
-              {formatCountdown(secondsRemaining)} remaining
+              {windowOpen ? `${formatCountdown(secondsRemaining)} remaining` : 'The 10 minutes are up'}
             </div>
 
             <p className="text-[11px] uppercase tracking-[0.08em] text-white/55 mb-1">
@@ -396,24 +386,43 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
               {prompt.question}
             </h3>
 
-            <p className="text-[13px] text-white/75 leading-relaxed mt-2.5">
-              Snap a live photo or video right now. No notes, no edits, no late posts. Won&apos;t
-              show up on your profile.
-            </p>
+            {answered.length > 0 && (
+              <p className="text-[13.5px] font-semibold leading-relaxed mt-2.5">
+                {`${listNames(answered)} ${answered.length === 1 ? 'has' : 'have'} answered.`}
+              </p>
+            )}
 
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.96 }}
-              onClick={() => {
-                playSoftTap();
-                onClose();
-                onOpenPromptAnswer();
-              }}
-              className="mt-5 w-full h-11 rounded-full bg-white text-[#141413] text-[14.5px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer shadow-md"
-            >
-              <Camera className="w-4 h-4" />
-              Capture Now
-            </motion.button>
+            {windowOpen ? (
+              <>
+                <p className="text-[13px] text-white/75 leading-relaxed mt-2.5">
+                  Snap a live photo or video right now. No notes, no edits, no late posts. Won&apos;t show up on your
+                  profile.
+                </p>
+                {answered.length > 0 && (
+                  <p className="text-[13px] text-white/75 leading-relaxed mt-1.5">
+                    Answers open once you have answered, or when the time is up.
+                  </p>
+                )}
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.96 }}
+                  onClick={() => {
+                    playSoftTap();
+                    onClose();
+                    onOpenPromptAnswer();
+                  }}
+                  className="mt-5 w-full h-11 rounded-full bg-white text-[#141413] text-[14.5px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer shadow-md"
+                >
+                  <Camera className="w-4 h-4" />
+                  Capture Now
+                </motion.button>
+              </>
+            ) : (
+              <p className="text-[13px] text-white/75 mt-2.5 flex items-center justify-center gap-2">
+                <Loader2 className="w-4 h-4 animate-spin" />
+                Opening the answers…
+              </p>
+            )}
           </motion.div>
         )}
 
@@ -450,7 +459,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
             <div className="space-y-1.5">
               <p className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-white/50 flex items-center gap-1">
                 <Flame className="w-3 h-3 text-[var(--warm-accent-dark)]" />
-                Visual Replies ({current.visualReplies.length}) · Delete at next prompt
+                Replies ({current.visualReplies.length}) · Deleted when the next prompt drops
               </p>
               <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
                 {current.visualReplies.map((vr) => {
@@ -517,7 +526,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
             key={inspectingVisualReply.id}
             photoUrl={inspectedReply.photoUrl}
             videoUrl={inspectedReply.videoUrl}
-            alt="Visual reply"
+            alt="Reply"
             soundByDefault
             onClose={() => setInspectedId(undefined)}
             header={
@@ -527,12 +536,10 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
                   <div className="min-w-0">
                     <p className="text-[13.5px] font-semibold text-white truncate">
                       {inspectedAuthor?.isYou
-                        ? 'Your visual reply'
-                        : `${inspectedAuthor?.firstName}'s visual reply`}
+                        ? 'Your reply'
+                        : `${inspectedAuthor?.firstName}'s reply`}
                     </p>
-                    <p className="text-[11px] text-white/70">
-                      {inspectingVisualReply.timestamp} · Deletes at next prompt
-                    </p>
+                    <p className="text-[11px] text-white/70">{inspectingVisualReply.timestamp}</p>
                   </div>
                 </div>
                 <div className="flex items-center gap-2.5 shrink-0">
@@ -545,7 +552,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
                   <button
                     type="button"
                     onClick={() => setInspectedId(undefined)}
-                    aria-label="Close visual reply"
+                    aria-label="Close reply"
                     className="tap-area w-8 h-8 rounded-full media-glass-btn text-white flex items-center justify-center cursor-pointer"
                   >
                     <X className="w-4 h-4" />
@@ -554,8 +561,8 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
               </>
             }
             footer={
-              <p className="text-[11.5px] text-white/60 text-center">
-                Ephemeral visual reply · Not saved to anyone&apos;s profile
+              <p className="text-[11.5px] text-white/70 text-center">
+                Won&apos;t appear on anyone&apos;s profile · Deleted when the next prompt drops
               </p>
             }
           />

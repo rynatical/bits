@@ -282,6 +282,19 @@ describe('VideoStudioPage', () => {
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:http://localhost/finished');
   });
 
+  it('never cuts the caption off, and waits with publishing while it is too long', async () => {
+    const { onPublish } = await openStudio();
+    const caption = screen.getByRole('textbox', { name: 'Caption' });
+    fireEvent.change(caption, { target: { value: 'a'.repeat(403) } });
+    expect(caption).toHaveValue('a'.repeat(403));
+    expect(screen.getByText('3 characters too many')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Publish' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Export' })).toBeEnabled();
+    fireEvent.change(caption, { target: { value: 'Short' } });
+    click('Publish');
+    await waitFor(() => expect(onPublish).toHaveBeenCalledTimes(1));
+  });
+
   it('shows how far along the video is, and goes back to the edit when cancelled', async () => {
     let report!: (done: number) => void;
     engine.make.mockImplementation(

@@ -100,6 +100,10 @@ export interface PromptResponse {
 export interface DailyPrompt {
   id: string;
   question: string;
+  /** The 10 minutes run and you have not answered: then you learn who has, and `responses` stays empty. */
+  locked: boolean;
+  /** Who in your circle has answered, you included, by name */
+  answeredBy: string[];
   responses: PromptResponse[];
 }
 

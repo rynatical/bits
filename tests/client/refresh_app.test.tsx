@@ -92,7 +92,7 @@ const pages: Page[] = [
   {
     page: 'the answers to the Daily Prompt', open: () => tap('Open Daily Prompt'), grab: () => screen.getByAltText('Daily prompt moment'),
     change: () =>
-      (server.prompt = { id: 'q1', question: 'What is in front of you?', windowMinutes: 10, secondsRemaining: 0, responses: [answer('a1', 'kim'), answer('a2', 'sam')] }),
+      (server.prompt = { id: 'q1', question: 'What is in front of you?', windowMinutes: 10, secondsRemaining: 0, locked: false, answeredBy: ['kim'], responses: [answer('a1', 'kim'), answer('a2', 'sam')] }),
     shows: '1 / 2', stays: 'What is in front of you?', without: 'What is in front of you?, refresh',
   },
   {
@@ -104,7 +104,7 @@ const pages: Page[] = [
 
 describe('pulling down', () => {
   beforeEach(() => {
-    server.prompt = { id: 'q1', question: 'What is in front of you?', windowMinutes: 10, secondsRemaining: 0, responses: [answer('a1', 'kim')] };
+    server.prompt = { id: 'q1', question: 'What is in front of you?', windowMinutes: 10, secondsRemaining: 0, locked: false, answeredBy: ['kim'], responses: [answer('a1', 'kim')] };
   });
 
   it.each(pages)('loads $page again', async ({ open, grab, change, shows, stays }) => {

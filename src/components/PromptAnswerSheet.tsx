@@ -9,6 +9,7 @@ import { CaptureNote, CaptureTop, overPictureButton, PostButton } from './Captur
 import { CapturePreview } from './CapturePreview';
 import { useAskBeforeLeaving } from './DiscardDialog';
 import { InlineCameraCaptureResult, InlineCameraViewfinder } from './InlineCameraViewfinder';
+import { SaveButton } from './SaveButton';
 import { Segments } from './Segments';
 import { SendCard } from './SendStatus';
 
@@ -18,6 +19,8 @@ interface PromptAnswerSheetProps {
   targetFriendName?: string;
   question: string;
   expiresAt: number;
+  /** The next prompt has started, so nothing can be sent for this one any more. */
+  replaced?: boolean;
   /** How far sending is, or why it failed. */
   sendStatus?: SendState;
   onClose: () => void;
@@ -28,6 +31,7 @@ interface PromptAnswerSheetProps {
     videoUrl?: string;
     durationSec?: number;
   }) => Promise<boolean | void> | boolean | void;
+  onShowToast: (message: string) => void;
 }
 
 type MediaType = 'photo' | 'video';
@@ -55,10 +59,12 @@ export const PromptAnswerSheet: React.FC<PromptAnswerSheetProps> = ({
   targetFriendName,
   question,
   expiresAt,
+  replaced = false,
   sendStatus,
   onClose,
   onSeeAnswers,
   onCaptureComplete,
+  onShowToast,
 }) => {
   const [mediaType, setMediaType] = useState<MediaType>('photo');
   const [photo, setPhoto] = useState<CapturedPhoto | null>(null);
@@ -67,6 +73,7 @@ export const PromptAnswerSheet: React.FC<PromptAnswerSheetProps> = ({
   const [preparing, setPreparing] = useState(false);
   const [recording, setRecording] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [saved, setSaved] = useState(false);
   const [secondsRemaining, setSecondsRemaining] = useState(() =>
     Math.max(0, Math.floor((expiresAt - Date.now()) / 1000))
   );
@@ -81,10 +88,10 @@ export const PromptAnswerSheet: React.FC<PromptAnswerSheetProps> = ({
   }, [expiresAt]);
 
   const captured = photo !== null || video !== null;
-  const tooLate = mode === 'answer' && secondsRemaining === 0 && !submitting;
+  const tooLate = (replaced || (mode === 'answer' && secondsRemaining === 0)) && !submitting;
   const { leave, question: leaveQuestion } = useAskBeforeLeaving(
-    captured && !tooLate,
-    "It isn't sent yet, and it won't be kept.",
+    captured && !(tooLate && saved),
+    tooLate ? "It isn't saved to your phone, and it won't be kept." : "It isn't sent yet, and it won't be kept.",
     'Keep it'
   );
 
@@ -135,6 +142,9 @@ export const PromptAnswerSheet: React.FC<PromptAnswerSheetProps> = ({
   };
 
   const onlyCamera = recording && !captured && !tooLate;
+  const kind = video ? 'video' : 'photo';
+  const closedTitle = replaced ? 'The next prompt has started' : 'The 10 minutes are up';
+  const goOn = replaced ? 'See the next prompt' : 'See answers';
   const heading = (
     <>
       {mode === 'answer' && (
@@ -165,13 +175,41 @@ export const PromptAnswerSheet: React.FC<PromptAnswerSheetProps> = ({
         className="hidden"
       />
 
-      {tooLate ? (
+      {tooLate && captured ? (
+        <CapturePreview
+          photoUrl={video ? video.posterUrl : photo?.url}
+          videoUrl={video?.videoUrl}
+          durationSec={video?.durationSec}
+        >
+          <div className="px-1 space-y-1 text-center">
+            <p className="text-[17px] font-semibold">{closedTitle}</p>
+            <p className="text-[13.5px] leading-snug text-white/85">
+              Your {kind} can&apos;t be {mode === 'answer' ? 'posted' : 'sent'} any more. You can keep it on your phone.
+            </p>
+          </div>
+          <SaveButton
+            url={(video?.videoUrl ?? photo?.url)!}
+            kind={kind}
+            onShowToast={onShowToast}
+            onSaved={() => setSaved(true)}
+            iconClass="w-4 h-4"
+            className="w-full h-12 rounded-full bg-white text-[#141413] text-[14.5px] font-bold flex items-center justify-center gap-2 cursor-pointer"
+          >
+            Save to your phone
+          </SaveButton>
+          <button type="button" onClick={() => leave(onSeeAnswers)} className={`${overPictureButton} w-full`}>
+            {goOn}
+          </button>
+        </CapturePreview>
+      ) : tooLate ? (
         <div className="absolute inset-0 px-8 flex flex-col items-center justify-center text-center gap-4">
           <Clock className="w-7 h-7 text-[var(--warm-accent-dark)]" />
           <div className="space-y-1">
-            <p className="text-[17px] font-semibold">The 10 minutes are up</p>
+            <p className="text-[17px] font-semibold">{closedTitle}</p>
             <p className="text-[13.5px] text-white/75 leading-snug max-w-[280px]">
-              You can still look at your friends&apos; answers and reply with a photo or video.
+              {replaced
+                ? 'The answers to the last one are gone.'
+                : "You can still look at your friends' answers and reply with a photo or video."}
             </p>
           </div>
           <motion.button
@@ -180,7 +218,7 @@ export const PromptAnswerSheet: React.FC<PromptAnswerSheetProps> = ({
             onClick={onSeeAnswers}
             className="h-12 px-8 rounded-full bg-white text-[#141413] text-[14.5px] font-bold cursor-pointer"
           >
-            See answers
+            {goOn}
           </motion.button>
         </div>
       ) : captured ? (

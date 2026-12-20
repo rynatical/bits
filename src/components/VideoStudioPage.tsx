@@ -31,8 +31,10 @@ import { startVoiceover, VoiceError, VoiceTake } from '../studio/voiceover';
 import { MAX_VIDEO_BYTES } from '../utils/mediaAuth';
 import { useBackLayer } from '../utils/backStack';
 import { playSoftTap } from '../utils/sound';
+import { isTooLong, TEXT_LIMITS } from '../utils/textLimits';
 import { SendState } from '../utils/useSend';
 import { useAskBeforeLeaving } from './DiscardDialog';
+import { CharactersLeft } from './FormParts';
 
 export interface StudioPublishPayload {
   /** blob: URL of the finished video, with every edit in it. Valid until onPublish settles. */
@@ -490,7 +492,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
           <motion.button
             type="button"
             whileTap={{ scale: 0.92 }}
-            disabled={!project || busy}
+            disabled={!project || busy || isTooLong(caption, TEXT_LIMITS.caption)}
             onClick={() => void publish()}
             className={`${TALL_TAP} h-8 px-3.5 rounded-full bg-white text-[#141413] text-[12.5px] font-bold cursor-pointer disabled:opacity-40`}
           >
@@ -534,6 +536,11 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
           </div>
         )}
 
+        {project && main && (
+          <div className="absolute bottom-[54px] right-3">
+            <CharactersLeft text={caption} max={TEXT_LIMITS.caption} overPicture />
+          </div>
+        )}
         {project && main && (
           <div className="absolute bottom-2.5 inset-x-3 flex items-center justify-between gap-2">
             <motion.button
