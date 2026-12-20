@@ -377,24 +377,24 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
 
             {isAdmin && (
               <>
-                <div className="px-4 py-3 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <span className="w-8 h-8 rounded-[10px] bg-[var(--warm-tint)] text-[var(--warm-accent)] flex items-center justify-center shrink-0">
-                        <Mail className="w-4 h-4" />
-                      </span>
-                      <div className="min-w-0">
-                        <p className="text-[14px] font-semibold text-[var(--label-primary)]">
-                          TestFlight Waitlist
-                        </p>
-                        <p className="text-[11px] text-[var(--label-secondary)]">
-                          {waitlistData
-                            ? `${waitlistData.pendingCount} pending · ${waitlistData.entries.length} total Apple IDs`
-                            : 'Loading waitlist…'}
-                        </p>
+                {waitlistData && waitlistData.entries.length > 0 && (
+                  <div className="px-4 py-3 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="w-8 h-8 rounded-[10px] bg-[var(--warm-tint)] text-[var(--warm-accent)] flex items-center justify-center shrink-0">
+                          <Mail className="w-4 h-4" />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-[14px] font-semibold text-[var(--label-primary)]">
+                            Waiting for an iPhone app
+                          </p>
+                          <p className="text-[11.5px] text-[var(--label-secondary)]">
+                            {`${waitlistData.entries.length} ${
+                              waitlistData.entries.length === 1 ? 'person' : 'people'
+                            }, ${waitlistData.pendingCount} still waiting`}
+                          </p>
+                        </div>
                       </div>
-                    </div>
-                    {waitlistData && waitlistData.entries.length > 0 && (
                       <button
                         type="button"
                         onClick={() => {
@@ -403,43 +403,38 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                           const url = URL.createObjectURL(blob);
                           const a = document.createElement('a');
                           a.href = url;
-                          a.download = `bits-testflight-waitlist-${new Date().toISOString().slice(0, 10)}.csv`;
+                          a.download = `bits-iphone-app-${new Date().toISOString().slice(0, 10)}.csv`;
                           a.click();
                           URL.revokeObjectURL(url);
-                          onShowToast('Downloaded TestFlight CSV (Apple IDs)');
+                          onShowToast('List downloaded');
                         }}
                         className="tap-area px-3 py-1 rounded-full bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] text-[11.5px] font-bold cursor-pointer shrink-0"
                       >
-                        Export CSV
+                        Download list
                       </button>
-                    )}
-                  </div>
-                  {waitlistData && waitlistData.entries.length > 0 && (
+                    </div>
                     <div className="space-y-1.5 max-h-36 overflow-y-auto no-scrollbar">
-                      {waitlistData.entries.slice(0, 8).map((w) => (
+                      {waitlistData.entries.map((w) => (
                         <div
                           key={w.id}
-                          className="rounded-[12px] bg-[var(--bg-secondary)] px-3 py-2 flex items-center justify-between gap-2 text-[11.5px]"
+                          className="rounded-[12px] bg-[var(--bg-secondary)] px-3 py-2 flex items-center justify-between gap-2 text-[12px]"
                         >
                           <div className="min-w-0">
-                            <p className="font-semibold text-[var(--label-primary)] truncate">
-                              {w.appleIdEmail}
-                            </p>
-                            <p className="text-[10.5px] text-[var(--label-tertiary)] truncate">
-                              {w.tappedInBy.length > 0
-                                ? `Tapped in by ${w.tappedInBy.map((t) => `@${t.handle}`).join(', ')}`
-                                : 'Direct signup'}{' '}
-                              · {w.deviceType.toUpperCase()}
-                            </p>
+                            <p className="font-semibold text-[var(--label-primary)] truncate">{w.appleIdEmail}</p>
+                            {w.tappedInBy.length > 0 && (
+                              <p className="text-[11.5px] text-[var(--label-secondary)] truncate">
+                                {`Invited by ${w.tappedInBy.map((t) => `@${t.handle}`).join(', ')}`}
+                              </p>
+                            )}
                           </div>
-                          <span className="text-[10.5px] font-semibold uppercase tracking-wide text-[var(--warm-accent)] shrink-0">
-                            {w.status}
+                          <span className="text-[11.5px] font-semibold text-[var(--label-secondary)] shrink-0">
+                            {{ pending: 'Waiting', invited: 'Invited', joined: 'Has an account' }[w.status]}
                           </span>
                         </div>
                       ))}
                     </div>
-                  )}
-                </div>
+                  </div>
+                )}
 
                 <div className="px-4 py-3 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">

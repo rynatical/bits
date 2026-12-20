@@ -151,6 +151,13 @@
   box-sizing: border-box;
 }
 
+@layer base {
+  ::placeholder {
+    color: var(--label-tertiary);
+    opacity: 1;
+  }
+}
+
 html,
 body,
 #root {

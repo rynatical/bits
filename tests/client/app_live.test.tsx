@@ -65,7 +65,6 @@ describe('the open app follows what friends do', () => {
     fireEvent.click(screen.getAllByRole('button', { name: /comment/i })[0]);
     await wait(500);
     expect(screen.queryByText('Hello from Kim')).toBeNull();
-    server.posts = server.posts.map((p) => (p.id === 'p3' ? { ...p, commentCount: 1 } : p));
     server.comments.p3 = [hello];
     happens('post.comments', { postId: 'p3', authorId: 'kim' });
     await wait(6000);
@@ -81,7 +80,7 @@ describe('the open app follows what friends do', () => {
   it("shows a friend's answer to the Daily Prompt while the app stays open", async () => {
     const responses = (...ids: string[]) =>
       ids.map((id) => ({ id, authorId: id === 'mine' ? 'sam' : 'kim', mediaType: 'photo', mediaUrl: `/media/${id}.jpg`, timestamp: 'Just now', visualReplies: [] }));
-    const prompt = { id: 'q1', question: 'What are you avoiding?', windowMinutes: 10, secondsRemaining: 500 };
+    const prompt = { id: 'q1', question: 'What are you avoiding?', windowMinutes: 10, secondsRemaining: 500, locked: false, answeredBy: ['sam'] };
     server.prompt = { ...prompt, responses: responses('mine') };
     happens('prompt.triggered', {});
     await wait(5100);

@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { MediaStorageManager } from './storage.ts';
+import { startOf } from './textLimits.ts';
 import type { LiveEventBus } from './updates.ts';
 
 const RETRY_MS = 60_000;
@@ -7,7 +8,8 @@ const MAX_ATTEMPTS = 5;
 const MAX_AGE_MS = 7 * 24 * 60 * 60_000;
 /** A minute of speech takes about 20 seconds on the host's processor. */
 const REQUEST_TIMEOUT_MS = 180_000;
-const MAX_CAPTION_LENGTH = 600;
+/** More than anybody says in the minute a recording can last. */
+const MAX_CAPTION_LENGTH = 2000;
 
 interface PendingPost {
   id: string;
@@ -21,7 +23,7 @@ function cleanTranscript(raw: string): string {
     .replace(/\[[^\]]*\]|\([^)]*\)|[♪♫*]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  return /[\p{L}\p{N}]/u.test(text) ? text.slice(0, MAX_CAPTION_LENGTH) : '';
+  return /[\p{L}\p{N}]/u.test(text) ? startOf(text, MAX_CAPTION_LENGTH) : '';
 }
 
 /**
@@ -46,6 +48,11 @@ export class CaptionWriter {
     this.storage = opts.storage;
     this.bus = opts.bus;
     this.url = opts.url?.trim().replace(/\/+$/, '') || undefined;
+  }
+
+  /** Whether there is a speech service at all. It may still be down for a while. */
+  get isSetUp(): boolean {
+    return this.url !== undefined;
   }
 
   /** Captions every waiting post, one at a time. Safe to call at any moment. */

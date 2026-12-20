@@ -1,6 +1,6 @@
 import React from 'react';
 import { motion } from 'framer-motion';
-import { ArrowRight, Download, Lock, Nfc, Share, Shield, Smartphone } from 'lucide-react';
+import { ArrowRight, Download, Lock, Share, Shield, Smartphone, Users } from 'lucide-react';
 import { BitsWordmark } from './BitsLogos';
 import { isIosDevice } from '../utils/pushClient';
 
@@ -96,8 +96,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         {/* Core Pillars */}
         <div className="grid grid-cols-3 gap-2 text-center">
           <div className="ios-card rounded-[18px] p-3 space-y-1">
-            <Nfc className="w-4 h-4 text-[var(--warm-accent)] mx-auto" />
-            <p className="text-[11.5px] font-semibold">In-person NFC</p>
+            <Users className="w-4 h-4 text-[var(--warm-accent)] mx-auto" />
+            <p className="text-[11.5px] font-semibold">Real friends</p>
           </div>
           <div className="ios-card rounded-[18px] p-3 space-y-1">
             <Lock className="w-4 h-4 text-[var(--warm-accent)] mx-auto" />
@@ -105,7 +105,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           </div>
           <div className="ios-card rounded-[18px] p-3 space-y-1">
             <Shield className="w-4 h-4 text-[var(--warm-accent)] mx-auto" />
-            <p className="text-[11.5px] font-semibold">Real Captures</p>
+            <p className="text-[11.5px] font-semibold">Real moments</p>
           </div>
         </div>
       </div>

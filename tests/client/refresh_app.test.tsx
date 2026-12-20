@@ -75,7 +75,7 @@ const pages: Page[] = [
   },
   {
     page: 'your own profile', open: async () => (await tap('Profile'), await tap(/^Talk/)), grab: () => screen.getByText('Activity'),
-    change: () => (server.posts = [talk('p8', 'From my other phone', { authorId: 'sam', isOwnPost: true }), ...server.posts]),
+    change: () => (server.posts = [talk('p8', 'From my other phone', { authorId: 'sam' }), ...server.posts]),
     shows: 'From my other phone', stays: 'Activity', without: 'Sam, refresh',
   },
   {
@@ -92,7 +92,7 @@ const pages: Page[] = [
   {
     page: 'the answers to the Daily Prompt', open: () => tap('Open Daily Prompt'), grab: () => screen.getByAltText('Daily prompt moment'),
     change: () =>
-      (server.prompt = { id: 'q1', question: 'What is in front of you?', windowMinutes: 10, secondsRemaining: 0, responses: [answer('a1', 'kim'), answer('a2', 'sam')] }),
+      (server.prompt = { id: 'q1', question: 'What is in front of you?', windowMinutes: 10, secondsRemaining: 0, locked: false, answeredBy: ['kim'], responses: [answer('a1', 'kim'), answer('a2', 'sam')] }),
     shows: '1 / 2', stays: 'What is in front of you?', without: 'What is in front of you?, refresh',
   },
   {
@@ -104,7 +104,7 @@ const pages: Page[] = [
 
 describe('pulling down', () => {
   beforeEach(() => {
-    server.prompt = { id: 'q1', question: 'What is in front of you?', windowMinutes: 10, secondsRemaining: 0, responses: [answer('a1', 'kim')] };
+    server.prompt = { id: 'q1', question: 'What is in front of you?', windowMinutes: 10, secondsRemaining: 0, locked: false, answeredBy: ['kim'], responses: [answer('a1', 'kim')] };
   });
 
   it.each(pages)('loads $page again', async ({ open, grab, change, shows, stays }) => {
@@ -176,7 +176,7 @@ describe('a friend who is gone', () => {
     server.circle = [...server.circle, person('lea', 'Lea')];
     server.posts = [
       talk('p9', 'From Lea', { authorId: 'lea' }),
-      talk('p8', 'Lea again', { authorId: 'lea', commentCount: 2 }),
+      talk('p8', 'Lea again', { authorId: 'lea' }),
       ...server.posts,
     ];
     server.comments.p8 = [

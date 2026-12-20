@@ -17,7 +17,7 @@ afterAll(() => {
   MotionGlobalConfig.skipAnimations = false;
 });
 
-const mine = () => talk('p5', 'My own words', { authorId: 'sam', isOwnPost: true, commentCount: 2 });
+const mine = () => talk('p5', 'My own words', { authorId: 'sam' });
 let link: ReturnType<typeof vi.spyOn>;
 let remember: ReturnType<typeof vi.spyOn>;
 
@@ -61,6 +61,7 @@ describe('your own posts', () => {
   });
 
   it('go away everywhere once deleted, after a question', async () => {
+    server.comments.p5 = ['c1', 'c2'].map((id) => ({ id, authorId: 'kim', type: 'text', text: 'Nice' }));
     await start();
     await tap('Post options');
     await tap('Delete Talk');
@@ -236,10 +237,11 @@ describe('friends', () => {
     await tap('Circle');
     await tap(/Add a Friend/);
     expect(server.sent['/api/nfc/invites']).toMatchObject({ reuse: true });
-    expect(screen.getByText(/It works until January 3/)).toBeInTheDocument();
+    const lastDay = new Date(server.invites[0].expiresAt).toLocaleDateString('en-US', { month: 'long', day: 'numeric' });
+    expect(screen.getByText(new RegExp(`It works until ${lastDay}`))).toBeInTheDocument();
     await tap('Close');
     await tap('Open invites');
-    expect(screen.getByText('No open invites')).toBeInTheDocument();
+    expect(screen.getAllByText(/Not used yet/)).toHaveLength(1);
   });
 });
 
@@ -312,6 +314,7 @@ describe('the Daily Prompt', () => {
   });
   const prompt = (secondsRemaining: number, ...responses: unknown[]) => ({
     id: 'q1', question: 'What is in front of you?', windowMinutes: 10, secondsRemaining, responses,
+    locked: false, answeredBy: ['kim'],
   });
 
   it('lets you delete your answer and answer again while the time runs', async () => {
@@ -320,10 +323,11 @@ describe('the Daily Prompt', () => {
     await tap('Open Daily Prompt');
     await tap('Answer options');
     await tap('Delete answer');
-    server.prompt = prompt(400, answer('a1', 'kim'));
+    server.prompt = { ...prompt(400), locked: true };
     await tap('Delete');
     expect(calls('DELETE')).toEqual(['DELETE /api/prompt/responses/a2']);
     expect(screen.getByRole('button', { name: /Capture Now/ })).toBeInTheDocument();
+    expect(screen.queryByAltText('Daily prompt moment')).toBeNull(); // friends' answers are locked again
   });
 
   it('lets you delete your reply, and only yours', async () => {
@@ -336,7 +340,7 @@ describe('the Daily Prompt', () => {
     expect(screen.queryByRole('button', { name: 'Answer options' })).toBeNull();
     await tap(/Reply from Kim/);
     expect(screen.queryByRole('button', { name: 'Reply options' })).toBeNull();
-    await tap('Close visual reply');
+    await tap('Close reply');
     await tap(/Your reply/);
     await tap('Reply options');
     await tap('Delete reply');
@@ -344,7 +348,7 @@ describe('the Daily Prompt', () => {
     await tap('Delete');
     expect(calls('DELETE')).toEqual(['DELETE /api/prompt/replies/v1']);
     expect(screen.queryByRole('button', { name: /Your reply/ })).toBeNull();
-    expect(screen.queryByText('Your visual reply')).toBeNull();
+    expect(screen.queryByText('Your reply')).toBeNull();
     expect(screen.getByRole('button', { name: /Reply from Kim/ })).toBeInTheDocument();
   });
 });

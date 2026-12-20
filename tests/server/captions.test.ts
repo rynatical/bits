@@ -80,6 +80,19 @@ describe('real captions on voice-only Talk posts', () => {
     expect(heard[0].includes('ftypM4A')).toBe(true); // the recording itself was sent
   });
 
+  it('keeps every word of a minute of fast speech, and shows when an even longer text goes on', async () => {
+    const minute = Array(220).fill('quickly').join(' '); // 1759 characters
+    says(minute);
+    const all = await talk();
+    await srv.captions.idle();
+    expect(await captionOf(all)).toBe(minute);
+
+    says(minute.repeat(3));
+    const start = await talk();
+    await srv.captions.idle();
+    expect(await captionOf(start)).toMatch(/^quickly .*[a-z]…$/);
+  });
+
   it('follows the words of an edited Talk: none next to text, and one as soon as only the recording is left', async () => {
     const edit = (id: string, text: string) =>
       request(srv.app).patch(`/api/posts/${id}`).set('Cookie', ana).send({ text }).expect(200);
@@ -178,9 +191,12 @@ describe('real captions on voice-only Talk posts', () => {
     expect((await live(bo, since)).events.map((e: { type: string }) => e.type)).not.toContain('post.updated');
   });
 
-  it('does nothing when no speech service is set up', async () => {
+  it('does nothing when no speech service is set up, and lets the app know', async () => {
+    const writesCaptions = async () => (await request(srv.app).get('/healthz').expect(200)).body.writesCaptions;
+    expect(await writesCaptions()).toBe(true);
     await srv.close();
     srv = createBitsServer({ dataDir: dir, pushOffline: true });
+    expect(await writesCaptions()).toBe(false);
     const id = await talk();
     await srv.captions.idle();
 

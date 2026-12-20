@@ -34,6 +34,13 @@ describe('A file that was deleted', () => {
   };
   const voice = (audioKey: string) => ({ voiceMemo: { audioKey, durationSec: 2 } });
   const spoken = (audioKey: string) => ({ type: 'audio', audioKey, audioDurationSec: 2 });
+  /** To a prompt whose time is up: from then on everybody can reply. */
+  const answerFromBen = async () => {
+    const promptId = await w.startPrompt();
+    const answer = await w.answer(w.ben, promptId);
+    w.closePrompt(promptId);
+    return answer;
+  };
   const inMedia = () => fs.readdirSync(path.join(w.dir, 'media')).sort();
 
   /** Every way something can be deleted. The file in `stays` is used in a second place each time. */
@@ -58,7 +65,7 @@ describe('A file that was deleted', () => {
       return { by: w.ben, method: 'delete', url: `/api/posts/${talk}/comments/${second}`, goes: [own], stays: [shared] };
     },
     'an answer to the Daily Prompt': async () => {
-      const answer = await w.answer(w.ben, await w.startPrompt());
+      const answer = await answerFromBen();
       const under = await w.replyToAnswer(w.ana, answer.id);
       await w.post(w.ben, { type: 'photo', mediaKey: answer.mediaKey });
       return {
@@ -70,17 +77,17 @@ describe('A file that was deleted', () => {
       };
     },
     'a reply to an answer': async () => {
-      const answer = await w.answer(w.ben, await w.startPrompt());
+      const answer = await answerFromBen();
       const [own, shared] = [await w.replyToAnswer(w.ana, answer.id), await w.replyToAnswer(w.ana, answer.id)];
       await w.post(w.ana, { type: 'photo', mediaKey: shared.mediaKey });
       await w.call(w.ana, 'delete', `/api/prompt/replies/${shared.id}`).expect(200);
       return { by: w.ana, method: 'delete', url: `/api/prompt/replies/${own.id}`, goes: [own.mediaKey], stays: [shared.mediaKey, answer.mediaKey] };
     },
-    'the replies of yesterday, when the next prompt starts': async () => {
-      const answer = await w.answer(w.ben, await w.startPrompt());
+    'what was answered yesterday, when the next prompt starts': async () => {
+      const answer = await answerFromBen();
       const [own, shared] = [await w.replyToAnswer(w.ana, answer.id), await w.replyToAnswer(w.ana, answer.id)];
       await w.post(w.ana, { type: 'photo', mediaKey: shared.mediaKey });
-      return { by: w.ana, method: 'post', url: '/api/prompt/trigger', goes: [own.mediaKey], stays: [shared.mediaKey, answer.mediaKey] };
+      return { by: w.ana, method: 'post', url: '/api/prompt/trigger', goes: [answer.mediaKey, own.mediaKey], stays: [shared.mediaKey] };
     },
     'an account': async () => {
       const [draft, under, shared] = [await w.upload(w.ben, 'photo'), await w.upload(w.ana, 'audio'), await w.upload(w.ana, 'audio')];

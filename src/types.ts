@@ -100,6 +100,10 @@ export interface PromptResponse {
 export interface DailyPrompt {
   id: string;
   question: string;
+  /** The 10 minutes run and you have not answered: then you learn who has, and `responses` stays empty. */
+  locked: boolean;
+  /** Who in your circle has answered, you included, by name */
+  answeredBy: string[];
   responses: PromptResponse[];
 }
 
@@ -149,6 +153,9 @@ export interface FeedPost {
   commentsLoaded?: boolean;
   isOwnPost?: boolean;
 }
+
+/** A post the way the server sends it. Its comments are a request of their own, so they are never in here. */
+export type SentPost = Omit<FeedPost, 'replies' | 'commentsLoaded'>;
 
 export type ComposeMode = 'discussion' | 'photo' | 'video' | 'video-reply';
 

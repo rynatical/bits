@@ -25,6 +25,12 @@ function contrast(a: string, b: string): number {
   return (light + 0.05) / (dark + 0.05);
 }
 
+it('examples in empty fields have a colour that is checked below, not the browser\'s own', () => {
+  const [, rule] = css.match(/::placeholder\s*\{([^}]*)\}/) ?? [];
+  expect(rule).toContain('color: var(--label-tertiary);');
+  expect(rule).toContain('opacity: 1;'); // Firefox fades them otherwise
+});
+
 describe.each(['light', 'oled', 'carbon'])('text in the %s appearance', (surface) => {
   const c = colours(surface);
 
