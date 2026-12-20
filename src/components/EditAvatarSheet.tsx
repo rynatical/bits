@@ -20,7 +20,8 @@ function explain(err: unknown, what: 'saved' | 'removed'): string {
   if (err instanceof BitsApiError && !err.code && [400, 413, 429, 503, 507].includes(err.status)) {
     return err.message;
   }
-  return `Your picture couldn't be ${what}. Check your connection and try again.`;
+  const advice = err instanceof BitsApiError ? 'Try again.' : 'Check your connection and try again.';
+  return `Your picture couldn't be ${what}. ${advice}`;
 }
 
 export const EditAvatarSheet: React.FC<EditAvatarSheetProps> = ({ person, onClose, onSaved }) => {
@@ -111,7 +112,7 @@ export const EditAvatarSheet: React.FC<EditAvatarSheetProps> = ({ person, onClos
                 disabled={busy}
                 onClick={onClose}
                 aria-label="Close"
-                className="w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer"
+                className="relative before:absolute before:-inset-1.5 w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </motion.button>
@@ -160,7 +161,7 @@ export const EditAvatarSheet: React.FC<EditAvatarSheetProps> = ({ person, onClos
 const ErrorNote: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <p
     role="alert"
-    className="text-[13px] leading-snug font-medium text-[var(--danger)] bg-[var(--danger)]/10 rounded-[14px] px-3.5 py-2.5"
+    className="text-[13px] leading-snug font-medium text-[var(--label-primary)] bg-[var(--danger)]/10 rounded-[14px] px-3.5 py-2.5"
   >
     {children}
   </p>
@@ -267,7 +268,7 @@ const PlacePhoto: React.FC<PlacePhotoProps> = ({ photoUrl, saving, error, onCanc
             const zoom = Number(e.target.value);
             if (size) setCrop((c) => zoomCrop(size, c, zoom));
           }}
-          className="flex-1 h-8 accent-[var(--warm-accent)] cursor-pointer"
+          className="flex-1 h-11 accent-[var(--warm-accent)] cursor-pointer"
         />
         <ImageIcon className="w-6 h-6 shrink-0" />
       </div>

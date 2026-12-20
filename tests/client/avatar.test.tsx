@@ -150,6 +150,41 @@ describe('EditAvatarSheet', () => {
     expect(setAvatar).toHaveBeenCalledTimes(3);
   });
 
+  it('sends the picture once when Save is tapped twice', async () => {
+    installCanvas();
+    const setAvatar = vi.spyOn(bitsApi, 'setAvatar').mockReturnValue(new Promise(() => {}));
+    const { container } = renderSheet();
+    choosePhoto(container);
+    const save = screen.getByRole('button', { name: 'Save' });
+    fireEvent.click(save);
+    fireEvent.click(save);
+    await waitFor(() => expect(setAvatar).toHaveBeenCalled());
+    expect(setAvatar).toHaveBeenCalledOnce();
+  });
+
+  it('keeps server faults in plain words', async () => {
+    installCanvas();
+    vi.spyOn(bitsApi, 'setAvatar').mockRejectedValue(new BitsApiError('SQLITE_BUSY: database is locked', 500));
+    const { container } = renderSheet();
+    choosePhoto(container);
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toBe("Your picture couldn't be saved. Try again.");
+    expect(screen.getByAltText('The photo you chose')).toBeInTheDocument();
+  });
+
+  it('does not lose the photo to a tap beside the sheet', () => {
+    const { container, onClose } = renderSheet();
+    choosePhoto(container);
+    fireEvent.click(screen.getByRole('dialog').parentElement!);
+    expect(onClose).not.toHaveBeenCalled();
+    cleanup();
+
+    const choices = renderSheet(); // nothing to lose yet
+    fireEvent.click(screen.getByRole('dialog').parentElement!);
+    expect(choices.onClose).toHaveBeenCalledOnce();
+  });
+
   it('goes back to the choices when the file cannot be opened as a photo', () => {
     const { container } = renderSheet();
     const input = container.querySelector('input[type="file"]:not([capture])') as HTMLInputElement;

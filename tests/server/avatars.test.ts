@@ -44,8 +44,8 @@ const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a
 describe('Profile pictures', () => {
   let tmpDir: string;
   let srv: BitsServerInstance;
-  let ryan: string[];
-  let ryanId: string;
+  let noor: string[];
+  let noorId: string;
   let maya: string[];
   let stranger: string[];
 
@@ -67,14 +67,14 @@ describe('Profile pictures', () => {
     srv = createBitsServer({ dataDir: tmpDir, pushOffline: true });
     const first = await request(srv.app)
       .post('/api/auth/register')
-      .send({ handle: 'ryan', displayName: 'Ryan', password: 'Password123!' })
+      .send({ handle: 'noor', displayName: 'Noor', password: 'Password123!' })
       .expect(201);
-    ryan = cookiesOf(first);
-    ryanId = first.body.user.id;
+    noor = cookiesOf(first);
+    noorId = first.body.user.id;
     maya = cookiesOf(
       await request(srv.app)
         .post('/api/auth/register')
-        .send({ handle: 'maya', displayName: 'Maya', password: 'Password123!', inviteCode: await inviteFrom(ryan) })
+        .send({ handle: 'maya', displayName: 'Maya', password: 'Password123!', inviteCode: await inviteFrom(noor) })
         .expect(201)
     );
     stranger = cookiesOf(
@@ -88,27 +88,27 @@ describe('Profile pictures', () => {
   });
 
   it('has none until one is set, then reports it on every route that returns the person', async () => {
-    expect(await me(ryan)).not.toHaveProperty('avatarUrl');
+    expect(await me(noor)).not.toHaveProperty('avatarUrl');
 
-    const url = await setPicture(ryan);
+    const url = await setPicture(noor);
 
     expect(url).toMatch(/^\/media\/[a-f0-9]{32}\.jpg$/);
-    expect((await me(ryan)).avatarUrl).toBe(url);
+    expect((await me(noor)).avatarUrl).toBe(url);
     const login = await request(srv.app)
       .post('/api/auth/login')
-      .send({ handle: 'ryan', password: 'Password123!' })
+      .send({ handle: 'noor', password: 'Password123!' })
       .expect(200);
     expect(login.body.user.avatarUrl).toBe(url);
-    const bio = await request(srv.app).patch('/api/profile').set('Cookie', ryan).send({ bio: 'Hi' }).expect(200);
+    const bio = await request(srv.app).patch('/api/profile').set('Cookie', noor).send({ bio: 'Hi' }).expect(200);
     expect(bio.body.user.avatarUrl).toBe(url);
     const circle = await request(srv.app).get('/api/circle').set('Cookie', maya).expect(200);
-    expect(circle.body.friends).toMatchObject([{ handle: 'ryan', avatarUrl: url }]);
+    expect(circle.body.friends).toMatchObject([{ handle: 'noor', avatarUrl: url }]);
   });
 
   it('still reports it after the account is recovered', async () => {
     const signup = await request(srv.app)
       .post('/api/auth/register')
-      .send({ handle: 'sam', displayName: 'Sam', password: 'Password123!', inviteCode: await inviteFrom(ryan) })
+      .send({ handle: 'sam', displayName: 'Sam', password: 'Password123!', inviteCode: await inviteFrom(noor) })
       .expect(201);
     const url = await setPicture(cookiesOf(signup));
 
@@ -121,61 +121,61 @@ describe('Profile pictures', () => {
   });
 
   it('gives a new picture a new address and deletes the old file and record', async () => {
-    const oldUrl = await setPicture(ryan, 'old');
+    const oldUrl = await setPicture(noor, 'old');
 
-    const newUrl = await setPicture(ryan, 'new');
+    const newUrl = await setPicture(noor, 'new');
 
     expect(newUrl).not.toBe(oldUrl);
     expect(files()).toEqual([path.basename(newUrl)]);
     expect(records()).toEqual({ c: 1 });
-    await request(srv.app).get(oldUrl).set('Cookie', ryan).expect(404);
-    const shown = await request(srv.app).get(newUrl).set('Cookie', ryan).expect(200);
+    await request(srv.app).get(oldUrl).set('Cookie', noor).expect(404);
+    const shown = await request(srv.app).get(newUrl).set('Cookie', noor).expect(200);
     expect(shown.body.includes('pixels-new')).toBe(true);
   });
 
   it('leaves exactly one picture when two are saved at the same moment', async () => {
-    await Promise.all([setPicture(ryan, 'one'), setPicture(ryan, 'two')]);
+    await Promise.all([setPicture(noor, 'one'), setPicture(noor, 'two')]);
 
-    expect(files()).toEqual([path.basename((await me(ryan)).avatarUrl)]);
+    expect(files()).toEqual([path.basename((await me(noor)).avatarUrl)]);
     expect(records()).toEqual({ c: 1 });
   });
 
   it('goes back to initials when removed, and deletes the file and record', async () => {
-    const url = await setPicture(ryan);
+    const url = await setPicture(noor);
 
-    const removed = await request(srv.app).delete('/api/profile/avatar').set('Cookie', ryan).expect(200);
+    const removed = await request(srv.app).delete('/api/profile/avatar').set('Cookie', noor).expect(200);
 
     expect(removed.body.user).not.toHaveProperty('avatarUrl');
-    expect(await me(ryan)).not.toHaveProperty('avatarUrl');
+    expect(await me(noor)).not.toHaveProperty('avatarUrl');
     expect(files()).toEqual([]);
     expect(records()).toEqual({ c: 0 });
-    await request(srv.app).get(url).set('Cookie', ryan).expect(404);
-    await request(srv.app).delete('/api/profile/avatar').set('Cookie', ryan).expect(200); // nothing left to remove
+    await request(srv.app).get(url).set('Cookie', noor).expect(404);
+    await request(srv.app).delete('/api/profile/avatar').set('Cookie', noor).expect(200); // nothing left to remove
   });
 
   it('refuses other file types, disguised files and damaged pictures, and keeps the old picture', async () => {
-    const url = await setPicture(ryan);
+    const url = await setPicture(noor);
     const whole = jpeg();
 
     const refused = [
-      await put(ryan, PNG, 'image/png'),
-      await put(ryan, PNG),
-      await put(ryan, Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')),
-      await put(ryan, Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.from('<script>alert(1)</script>')])),
-      await put(ryan, whole.subarray(0, whole.length - 2)),
-      await put(ryan, jpeg({ width: 60_000, height: 60_000 })),
-      await put(ryan, Buffer.alloc(0)),
-      await request(srv.app).put('/api/profile/avatar').set('Cookie', ryan).send({ dataBase64: 'abcd' }),
+      await put(noor, PNG, 'image/png'),
+      await put(noor, PNG),
+      await put(noor, Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')),
+      await put(noor, Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.from('<script>alert(1)</script>')])),
+      await put(noor, whole.subarray(0, whole.length - 2)),
+      await put(noor, jpeg({ width: 60_000, height: 60_000 })),
+      await put(noor, Buffer.alloc(0)),
+      await request(srv.app).put('/api/profile/avatar').set('Cookie', noor).send({ dataBase64: 'abcd' }),
     ];
 
     expect(refused.map((r) => r.status)).toEqual(refused.map(() => 400));
     for (const r of refused) expect(r.body.error).toMatch(/picture/);
-    expect((await me(ryan)).avatarUrl).toBe(url);
+    expect((await me(noor)).avatarUrl).toBe(url);
     expect(files()).toEqual([path.basename(url)]);
   });
 
   it('refuses a picture that is too large with a message a person can read', async () => {
-    const res = await put(ryan, jpeg({ extra: [], note: 'x'.repeat(MAX_AVATAR_BYTES) })).expect(413);
+    const res = await put(noor, jpeg({ extra: [], note: 'x'.repeat(MAX_AVATAR_BYTES) })).expect(413);
 
     expect(res.body.error).toMatch(/too large/);
     expect(files()).toEqual([]);
@@ -183,15 +183,15 @@ describe('Profile pictures', () => {
 
   it('limits how often the picture can be changed', async () => {
     const statuses: number[] = [];
-    for (let i = 0; i < 21; i++) statuses.push((await put(ryan, jpeg({ note: String(i) }))).status);
+    for (let i = 0; i < 21; i++) statuses.push((await put(noor, jpeg({ note: String(i) }))).status);
 
     expect(statuses.slice(0, 20)).toEqual(Array(20).fill(200));
     expect(statuses[20]).toBe(429);
-    await request(srv.app).delete('/api/profile/avatar').set('Cookie', ryan).expect(200);
+    await request(srv.app).delete('/api/profile/avatar').set('Cookie', noor).expect(200);
   });
 
   it('shows the picture to the person and their circle only', async () => {
-    const url = await setPicture(ryan);
+    const url = await setPicture(noor);
 
     await request(srv.app).get(url).expect(401);
     await request(srv.app).get(url).set('Cookie', stranger).expect(403);
@@ -202,14 +202,14 @@ describe('Profile pictures', () => {
   });
 
   it('shows the picture to someone holding a valid invite, and to nobody once it expires or is used up', async () => {
-    const code = await inviteFrom(ryan);
+    const code = await inviteFrom(noor);
     const pictureUrl = `/api/nfc/invites/${code}/avatar`;
     const preview = () => request(srv.app).get(`/api/nfc/invites/${code}`);
 
     expect((await preview().expect(200)).body.inviter).not.toHaveProperty('avatarUrl');
     await request(srv.app).get(pictureUrl).expect(404);
 
-    await setPicture(ryan, 'invite');
+    await setPicture(noor, 'invite');
 
     expect((await preview().expect(200)).body.inviter.avatarUrl).toBe(pictureUrl);
     const seen = await request(srv.app).get(pictureUrl).expect(200);
@@ -221,13 +221,13 @@ describe('Profile pictures', () => {
     await request(srv.app).get(pictureUrl).expect(404);
     srv.db.prepare('UPDATE nfc_invites SET uses = 0, expires_at = ? WHERE code = ?').run(Date.now() - 1, code);
     await request(srv.app).get(pictureUrl).expect(404);
-    await request(srv.app).get(`/api/nfc/invites/${ryanId}/avatar`).expect(404);
+    await request(srv.app).get(`/api/nfc/invites/${noorId}/avatar`).expect(404);
   });
 
   it('cannot be used as post, video layer or Daily Prompt media', async () => {
-    const url = await setPicture(ryan);
+    const url = await setPicture(noor);
     const mediaKey = path.basename(url);
-    const post = (body: Record<string, unknown>) => request(srv.app).post('/api/posts').set('Cookie', ryan).send(body);
+    const post = (body: Record<string, unknown>) => request(srv.app).post('/api/posts').set('Cookie', noor).send(body);
 
     await post({ type: 'photo', mediaKey }).expect(400);
     await post({ type: 'photo', mediaUrl: url }).expect(400);
@@ -235,10 +235,10 @@ describe('Profile pictures', () => {
     const talk = await post({ type: 'discussion', text: 'hi', videoEdit: { secondLayerUrl: url } }).expect(201);
     expect(talk.body.post.videoEdit?.secondLayerUrl).toBeUndefined();
 
-    const prompt = await request(srv.app).post('/api/prompt/trigger').set('Cookie', ryan).expect(201);
+    const prompt = await request(srv.app).post('/api/prompt/trigger').set('Cookie', noor).expect(201);
     await request(srv.app)
       .post(`/api/prompt/${prompt.body.id}/responses`)
-      .set('Cookie', ryan)
+      .set('Cookie', noor)
       .send({ mediaType: 'photo', mediaKey })
       .expect(400);
   });
@@ -250,11 +250,11 @@ describe('Profile pictures', () => {
         await request(srv.app).get(`/api/live?since=${start.bootId}:${start.seq}`).set('Cookie', cookies).expect(200)
       ).body.events.map((e: { type: string }) => e.type);
 
-    await setPicture(ryan);
-    await request(srv.app).delete('/api/profile/avatar').set('Cookie', ryan).expect(200);
+    await setPicture(noor);
+    await request(srv.app).delete('/api/profile/avatar').set('Cookie', noor).expect(200);
 
     expect(await eventsFor(maya)).toEqual(['profile.updated', 'profile.updated']);
-    expect(await eventsFor(ryan)).toEqual(['profile.updated', 'profile.updated']);
+    expect(await eventsFor(noor)).toEqual(['profile.updated', 'profile.updated']);
     expect(await eventsFor(stranger)).toEqual([]);
   });
 
@@ -268,9 +268,9 @@ describe('Profile pictures', () => {
     ];
     const withTail = Buffer.concat([jpeg({ extra: hidden }), Buffer.from('ftypmp42 the moving part of a live photo')]);
 
-    const url = (await put(ryan, withTail).expect(200)).body.user.avatarUrl;
+    const url = (await put(noor, withTail).expect(200)).body.user.avatarUrl;
 
-    const seen = await request(srv.app).get(url).set('Cookie', ryan).expect(200);
+    const seen = await request(srv.app).get(url).set('Cookie', noor).expect(200);
     expect(seen.body.equals(jpeg())).toBe(true);
   });
 
