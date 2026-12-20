@@ -428,6 +428,7 @@ describe('nothing is lost without asking', () => {
     fireEvent.click(screen.getByRole('dialog').parentElement!);
     expect(onClose).not.toHaveBeenCalled();
     expect(thePhoto()).toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).toBeNull(); // it isn't a question either
   });
 });
 
