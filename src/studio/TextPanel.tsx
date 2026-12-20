@@ -26,7 +26,7 @@ export const TextPanel: React.FC<{
                 playSoftTap();
                 onSelect(track);
               }}
-              className={`h-9 min-w-11 px-3 rounded-full text-[11.5px] font-semibold cursor-pointer ${
+              className={`tap-area h-9 min-w-11 px-3 rounded-full text-[11.5px] font-semibold cursor-pointer ${
                 track.id === active?.id ? 'bg-white text-[#141413]' : 'bg-white/12 text-white/80'
               }`}
             >
@@ -72,7 +72,7 @@ export const TextPanel: React.FC<{
               value={textY}
               aria-label="Vertical position"
               onChange={(e) => onChange(active, { textY: Number(e.target.value) })}
-              className="w-full accent-white h-8 -my-1 cursor-pointer"
+              className="w-full accent-white h-11 -my-2.5 cursor-pointer"
             />
           </div>
           <div className="space-y-1.5">

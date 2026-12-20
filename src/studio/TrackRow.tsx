@@ -158,10 +158,11 @@ export const TrackRow: React.FC<TrackRowProps> = ({
     if (expanded) rowRef.current?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
   }, [expanded]);
   const isSound = track.kind === 'sound';
-  const badge = `relative after:absolute after:-inset-1 h-10 min-w-[36px] px-2 rounded-[10px] text-[11px] font-bold flex items-center justify-center border ${
+  const badge = `relative after:absolute after:-inset-1 h-10 min-w-[40px] px-2 rounded-[10px] text-[11px] font-bold flex items-center justify-center border ${
     expanded ? 'border-white/45' : 'border-transparent'
   } ${BADGE_COLORS[track.kind]}`;
-  const action = 'w-10 h-10 rounded-[10px] flex items-center justify-center cursor-pointer shrink-0';
+  const action =
+    'relative after:absolute after:inset-x-0 after:-inset-y-0.5 w-11 h-10 rounded-[10px] flex items-center justify-center cursor-pointer shrink-0';
   const hideLabel = isSound ? (track.hidden ? 'Turn sound on' : 'Mute') : track.hidden ? 'Show' : 'Hide';
   const HideIcon = isSound ? (track.hidden ? Volume2 : VolumeX) : track.hidden ? Eye : EyeOff;
 
@@ -191,7 +192,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
                 animate={{ opacity: 1, width: 'auto', scale: 1 }}
                 exit={{ opacity: 0, width: 0, scale: 0.85 }}
                 transition={{ type: 'spring', stiffness: 500, damping: 32 }}
-                className="flex items-center gap-1 overflow-hidden"
+                className="flex items-center gap-1 py-0.5 -my-0.5 overflow-hidden"
               >
                 <button type="button" onClick={onToggleHidden} aria-label={hideLabel} className={`${action} bg-white/14 text-white`}>
                   <HideIcon className={`w-3.5 h-3.5 ${track.hidden ? 'text-[var(--warm-accent-dark)]' : ''}`} />
@@ -211,7 +212,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
         <TrimBar {...bar} />
       </div>
       {expanded && isSound && (
-        <label className="flex items-center gap-2.5 pl-1 pr-1 h-9 text-[11.5px] text-white/75">
+        <label className="flex items-center gap-2.5 pl-1 pr-1 h-11 text-[11.5px] text-white/75">
           Volume
           <input
             type="range"
@@ -220,7 +221,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
             step={1}
             value={Math.round((track.volume ?? 1) * 100)}
             onChange={(e) => onVolume(Number(e.target.value) / 100)}
-            className="flex-1 accent-white h-8 cursor-pointer"
+            className="flex-1 accent-white h-11 cursor-pointer"
           />
         </label>
       )}

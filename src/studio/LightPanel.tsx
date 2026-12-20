@@ -21,7 +21,7 @@ export const LightPanel: React.FC<{
             playSoftTap();
             onChange({ brightness: 0, contrast: 0 });
           }}
-          className="relative after:absolute after:-inset-3 inline-flex items-center gap-1 text-[11.5px] font-semibold text-[var(--warm-accent-dark)] cursor-pointer"
+          className="relative after:absolute after:-inset-3.5 inline-flex items-center gap-1 text-[11.5px] font-semibold text-[var(--warm-accent-dark)] cursor-pointer"
         >
           <RotateCcw className="w-3 h-3" />
           Reset
@@ -48,7 +48,7 @@ export const LightPanel: React.FC<{
           value={value}
           aria-label={label}
           onChange={(e) => onChange({ [key]: Number(e.target.value) })}
-          className="w-full accent-white h-8 -my-1 cursor-pointer"
+          className="w-full accent-white h-11 -my-2.5 cursor-pointer"
         />
       </div>
     ))}

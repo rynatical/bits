@@ -517,14 +517,16 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
               </span>
             </motion.button>
 
-            <input
-              type="text"
-              value={caption}
-              onChange={(e) => setCaption(e.target.value)}
-              placeholder="Caption (optional)..."
-              aria-label="Caption"
-              className="flex-1 max-w-[190px] h-9 px-3 rounded-full bg-black/65 backdrop-blur-md text-[16px] leading-none text-white placeholder:text-white/75 outline-none"
-            />
+            <label className="flex-1 max-w-[190px] py-1 -my-1 cursor-text">
+              <input
+                type="text"
+                value={caption}
+                onChange={(e) => setCaption(e.target.value)}
+                placeholder="Caption (optional)..."
+                aria-label="Caption"
+                className="block w-full h-9 px-3 rounded-full bg-black/65 backdrop-blur-md text-[16px] leading-none text-white placeholder:text-white/75 outline-none"
+              />
+            </label>
           </div>
         )}
       </div>
@@ -562,7 +564,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
         </div>
 
         {toolTab === 'tracks' && project && main && (
-          <div className="flex-1 min-h-0 flex flex-col gap-2 overflow-hidden">
+          <div className="flex-1 min-h-0 flex flex-col gap-2 pt-2.5 -mt-2.5 overflow-hidden">
             <div className="flex items-center gap-2 px-1 shrink-0">
               <span className="w-8 text-[10.5px] font-mono text-white/60 tabular-nums">
                 {Math.max(0, playhead - main.start).toFixed(1)}s
@@ -576,7 +578,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
                 disabled={busy}
                 aria-label="Position in the video"
                 onChange={(e) => engineRef.current?.seek(Number(e.target.value))}
-                className="flex-1 accent-[var(--warm-accent-dark)] h-8 -my-1.5 cursor-pointer"
+                className="relative z-10 flex-1 accent-[var(--warm-accent-dark)] h-11 -my-2.5 cursor-pointer"
               />
               <span className="text-[10.5px] font-mono text-white/60 tabular-nums">{finishedSec(project).toFixed(1)}s</span>
             </div>
@@ -587,7 +589,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
                 : 'Drag the ends to trim, the middle to move. Tap a label for more.'}
             </p>
 
-            <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar space-y-2 pr-0.5">
+            <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar space-y-2 pr-0.5 pb-1">
               {project.tracks.map((track) => (
                 <TrackRow
                   key={track.id}
