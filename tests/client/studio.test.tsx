@@ -1,86 +1,309 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VideoStudioPage } from '../../src/components/VideoStudioPage.tsx';
+import { MakeError } from '../../src/studio/engine.ts';
+import { createProject, StudioProject } from '../../src/studio/timeline.ts';
+import { startVoiceover, VoiceError } from '../../src/studio/voiceover.ts';
 import * as mediaAuth from '../../src/utils/mediaAuth.ts';
 
-const CLIP = 'blob:http://localhost/my-clip';
+// jsdom has no canvas, video or sound, so the page runs on a stand-in for the engine. What the real
+// one makes is checked in a browser; here it is about what the page asks for and what it publishes.
+const engine = vi.hoisted(() => ({
+  events: null as null | { onTime: (t: number) => void; onPlaying: (p: boolean) => void },
+  project: null as unknown,
+  make: vi.fn(),
+  open: vi.fn(),
+  play: vi.fn(),
+  pause: vi.fn(),
+  seek: vi.fn(),
+  addPicture: vi.fn(),
+  dispose: vi.fn(),
+}));
+vi.mock('../../src/studio/engine.ts', () => {
+  class MakeError extends Error {
+    constructor(readonly problem: string) {
+      super(problem);
+    }
+  }
+  class StudioEngine {
+    constructor(_canvas: unknown, _stage: unknown, events: typeof engine.events) {
+      engine.events = events;
+    }
+    setProject = (p: unknown) => {
+      engine.project = p;
+    };
+    open = engine.open;
+    make = engine.make;
+    play = engine.play;
+    pause = engine.pause;
+    seek = engine.seek;
+    addPicture = engine.addPicture;
+    dispose = engine.dispose;
+  }
+  return { MakeError, StudioEngine };
+});
+vi.mock('../../src/studio/voiceover.ts', () => ({
+  startVoiceover: vi.fn(),
+  VoiceError: class extends Error {
+    constructor(readonly problem: string) {
+      super(problem);
+    }
+  },
+}));
 
-function renderStudio(onPublish = vi.fn().mockResolvedValue(true)) {
+const CLIP = 'blob:http://localhost/my-clip';
+const FINISHED = {
+  file: new Blob(['finished'], { type: 'video/mp4' }),
+  posterUrl: 'data:image/jpeg;base64,/9j/first-frame',
+  durationSec: 8.2,
+};
+
+const current = () => engine.project as StudioProject;
+
+async function openStudio(onPublish = vi.fn().mockResolvedValue(true)) {
   const onShowToast = vi.fn();
+  const onBack = vi.fn();
   const view = render(
     <VideoStudioPage
       videoUrl={CLIP}
       posterUrl="data:image/jpeg;base64,/9j/poster"
-      durationSec={7}
       initialCaption="Evening"
-      onBack={vi.fn()}
+      onBack={onBack}
       onPublish={onPublish}
       onShowToast={onShowToast}
     />
   );
-  return { ...view, onPublish, onShowToast };
+  await screen.findByRole('button', { name: 'Record Voiceover' });
+  return { ...view, onPublish, onShowToast, onBack };
 }
 
+const click = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }));
+const slide = (label: string, value: number) =>
+  fireEvent.change(screen.getByLabelText(label), { target: { value: String(value) } });
+const pickLayer = (file: File) =>
+  fireEvent.change(screen.getByLabelText('Photo or clip to put on top'), { target: { files: [file] } });
+
 beforeEach(() => {
-  URL.createObjectURL = vi.fn(() => 'blob:http://localhost/layer');
+  URL.createObjectURL = vi.fn(() => 'blob:http://localhost/finished');
   URL.revokeObjectURL = vi.fn();
-  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
-  vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ blob: async () => new Blob(['clip'], { type: 'video/mp4' }) }));
+  engine.project = null;
+  engine.open.mockImplementation(async () => createProject({ sourceId: 'a', durationSec: 12, hasSound: true }));
+  engine.make.mockResolvedValue(FINISHED);
+  engine.addPicture.mockResolvedValue({ sourceId: 'b', sourceSec: Infinity });
 });
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
   vi.restoreAllMocks();
 });
 
 describe('VideoStudioPage', () => {
-  it('opens with only the captured clip and offers nothing it cannot publish', () => {
-    const { container } = renderStudio();
+  it("opens with the person's own clip and its sound, and nothing invented", async () => {
+    const { container } = await openStudio();
 
-    expect([...container.querySelectorAll('video')].map((v) => v.getAttribute('src'))).toEqual([CLIP]);
+    expect([...container.querySelectorAll('[data-track]')].map((el) => el.textContent)).toEqual([
+      'Your clip · 12.0s',
+      'Clip sound · 12.0s',
+    ]);
     expect(container.querySelector('img')).toBeNull();
-    expect(container.textContent).not.toMatch(/voiceover|room tone|overlay|duplicate|trim|720p|LUT|iPhone/i);
+    expect(container.textContent).not.toMatch(/room tone|overlay|720p|MB|LUT|iPhone|metadata|signature/i);
   });
 
-  it('publishes exactly what the preview shows: light, text and the added layer', async () => {
-    vi.spyOn(mediaAuth, 'verifyMediaAuthenticity').mockResolvedValue({ ok: true, source: 'phone-camera' });
-    vi.spyOn(mediaAuth, 'downscaleImageTo720p').mockResolvedValue('data:image/jpeg;base64,/9j/layer');
-    const { container, onPublish } = renderStudio();
+  it('says so when the clip cannot be opened', async () => {
+    engine.open.mockRejectedValue(new Error('clip'));
+    const onBack = vi.fn();
+    render(<VideoStudioPage videoUrl={CLIP} onBack={onBack} onPublish={vi.fn()} onShowToast={vi.fn()} />);
 
-    const layerInput = container.querySelector('input[type="file"]') as HTMLInputElement;
-    fireEvent.change(layerInput, { target: { files: [new File(['x'], 'me.jpg', { type: 'image/jpeg' })] } });
-    await waitFor(() => expect(container.querySelector('img')).not.toBeNull());
+    expect(await screen.findByText(/can't open that clip/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Publish' })).toBeDisabled();
+    click('Back');
+    expect(onBack).toHaveBeenCalled();
+  });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Light' }));
-    fireEvent.change(screen.getByLabelText('Brightness'), { target: { value: '12' } });
-    fireEvent.change(screen.getByLabelText('Contrast'), { target: { value: '-5' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Text' }));
+  it('publishes one finished video, without sending the edits along to be applied twice', async () => {
+    const { onPublish } = await openStudio();
+    click('Light');
+    slide('Brightness', 12);
+    slide('Contrast', -5);
+    click('Text');
+    click('Add text');
     fireEvent.change(screen.getByLabelText('Text over your video'), { target: { value: ' Sunday ' } });
-    fireEvent.change(screen.getByLabelText('Vertical position'), { target: { value: '70' } });
+    slide('Vertical position', 70);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Publish' }));
+    expect(current()).toMatchObject({ brightness: 12, contrast: -5 });
+    expect(current().tracks[1]).toMatchObject({ kind: 'text', text: ' Sunday ', textY: 70, start: 0, end: 12 });
+
+    click('Publish');
     await waitFor(() => expect(onPublish).toHaveBeenCalledTimes(1));
     expect(onPublish).toHaveBeenCalledWith({
+      videoUrl: 'blob:http://localhost/finished',
+      posterUrl: FINISHED.posterUrl,
+      durationSec: 8.2,
       caption: 'Evening',
-      brightness: 12,
-      contrast: -5,
-      overlayText: 'Sunday',
-      overlayTextY: 70,
-      secondLayer: { url: 'data:image/jpeg;base64,/9j/layer', kind: 'photo' },
     });
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:http://localhost/finished');
   });
 
-  it('refuses a layer that is not a camera capture, with the reason', async () => {
-    const { container, onShowToast } = renderStudio();
-    const layerInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+  it('shows how far along the video is, and goes back to the edit when cancelled', async () => {
+    let report!: (done: number) => void;
+    engine.make.mockImplementation(
+      ({ signal, onProgress }: { signal: AbortSignal; onProgress: (done: number) => void }) =>
+        new Promise((_, reject) => {
+          report = onProgress;
+          signal.addEventListener('abort', () => reject(new MakeError('cancelled')));
+        })
+    );
+    const { onPublish } = await openStudio();
+    click('Publish');
 
-    fireEvent.change(layerInput, {
-      target: { files: [new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d])], 'shot.png', { type: 'image/png' })] },
-    });
+    act(() => report(0.42));
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '42');
+    expect(screen.getByText(/about 12 seconds/)).toBeInTheDocument();
+    click('Cancel');
 
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(onPublish).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Publish' })).toBeEnabled();
+  });
+
+  it('keeps the edit when the video fails, and says why in plain words', async () => {
+    engine.make.mockRejectedValueOnce(new MakeError('left'));
+    const { onPublish, container } = await openStudio();
+    click('Publish');
+
+    expect(await screen.findByText(/has to stay open/)).toBeInTheDocument();
+    expect(container.querySelectorAll('[data-track]')).toHaveLength(2);
+    click('Try again');
+    await waitFor(() => expect(onPublish).toHaveBeenCalledTimes(1));
+  });
+
+  it('does not make the same video twice when posting fails', async () => {
+    const onPublish = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+    await openStudio(onPublish);
+    click('Publish');
+    await screen.findByText('Your video was not posted');
+    click('Try again');
+    await waitFor(() => expect(onPublish).toHaveBeenCalledTimes(2));
+    expect(engine.make).toHaveBeenCalledTimes(1);
+  });
+
+  it('makes the video again after the edit changed', async () => {
+    await openStudio();
+    click('Export');
+    await screen.findByText('Your video is ready');
+    click('Not now');
+    click('Light');
+    slide('Brightness', 5);
+    click('Export');
+    await waitFor(() => expect(engine.make).toHaveBeenCalledTimes(2));
+  });
+
+  it('refuses a video too big for the server, but still offers to save it', async () => {
+    const big = { ...FINISHED, file: { size: 15 * 1024 * 1024, type: 'video/mp4' } as Blob };
+    engine.make.mockResolvedValue(big);
+    const { onPublish } = await openStudio();
+    click('Publish');
+    await screen.findByText(/too long to post/);
+    expect(onPublish).not.toHaveBeenCalled();
+    click('Save it');
+    expect(await screen.findByText('Your video is ready')).toBeInTheDocument();
+  });
+
+  it('adds a camera photo on top, and refuses a screenshot with the reason', async () => {
+    const { onShowToast } = await openStudio();
+    pickLayer(new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d])], 'shot.png', { type: 'image/png' }));
     await waitFor(() => expect(onShowToast).toHaveBeenCalledWith(expect.stringMatching(/Screenshots/)));
-    expect(container.querySelector('img')).toBeNull();
+    expect(engine.addPicture).not.toHaveBeenCalled();
+
+    vi.spyOn(mediaAuth, 'verifyMediaAuthenticity').mockResolvedValue({ ok: true, source: 'phone-camera' });
+    act(() => engine.events!.onTime(4));
+    pickLayer(new File(['x'], 'me.jpg', { type: 'image/jpeg' }));
+    await waitFor(() => expect(current()?.tracks).toHaveLength(3));
+    expect(current().tracks[1]).toMatchObject({ kind: 'overlay', label: 'Photo', start: 4, end: 9 });
+  });
+
+  it('mutes, copies, turns down and removes a sound', async () => {
+    await openStudio();
+    click('A1 options');
+    click('Mute');
+    expect(current().tracks[1].hidden).toBe(true);
+    click('Turn sound on');
+    expect(current().tracks[1].hidden).toBe(false);
+    slide('Volume', 40);
+    expect(current().tracks[1].volume).toBe(0.4);
+    click('Copy');
+    expect(current().tracks).toHaveLength(3);
+    click('A2 options');
+    // The first row's actions may still be sliding shut, so take the last one.
+    fireEvent.click(screen.getAllByRole('button', { name: 'Remove' }).slice(-1)[0]);
+    expect(current().tracks).toHaveLength(2);
+  });
+
+  it('trims by dragging the end of a bar', async () => {
+    const { container } = await openStudio();
+    const bar = container.querySelector('[data-track]') as HTMLElement;
+    const grip = bar.querySelector('[data-grip="end"]') as HTMLElement;
+    Object.defineProperty(bar.parentElement!, 'clientWidth', { value: 240 });
+    fireEvent.pointerDown(grip, { clientX: 240, pointerId: 1 });
+    fireEvent.pointerMove(grip, { clientX: 200, pointerId: 1 });
+    fireEvent.pointerMove(grip, { clientX: 180, pointerId: 1 });
+    fireEvent.pointerUp(grip, { clientX: 180, pointerId: 1 });
+    fireEvent.pointerMove(grip, { clientX: 100, pointerId: 1 });
+
+    expect(current().tracks[0]).toMatchObject({ start: 0, end: 9 });
+    expect(within(bar).getByText('Your clip · 9.0s')).toBeInTheDocument();
+  });
+
+  it('records a voiceover as its own sound, aligned with the picture', async () => {
+    const finish = vi.fn().mockResolvedValue({ sourceId: 'v', sourceSec: 3, skipSec: 0.2 });
+    vi.mocked(startVoiceover).mockResolvedValue({ startSec: 2, finish, discard: vi.fn() });
+    await openStudio();
+    click('Record Voiceover');
+    fireEvent.click(await screen.findByRole('button', { name: /Stop Voiceover/ }));
+
+    await waitFor(() => expect(current()?.tracks).toHaveLength(3));
+    const voice = current().tracks[2];
+    expect(voice).toMatchObject({ kind: 'sound', label: 'Voiceover', sourceId: 'v', start: 2, offset: 0.2 });
+    expect(voice.end).toBeCloseTo(4.8);
+  });
+
+  it('explains a refused microphone and adds no track', async () => {
+    vi.mocked(startVoiceover).mockRejectedValue(new VoiceError('refused'));
+    const { onShowToast, container } = await openStudio();
+    click('Record Voiceover');
+    await waitFor(() => expect(onShowToast).toHaveBeenCalledWith(expect.stringMatching(/Allow the microphone/)));
+    expect(container.querySelectorAll('[data-track]')).toHaveLength(2);
+    expect(await screen.findByRole('button', { name: 'Record Voiceover' })).toBeEnabled();
+  });
+
+  it('asks before leaving an edit, not before leaving an untouched clip, and lets go of everything', async () => {
+    const first = await openStudio();
+    click('Back');
+    expect(first.onBack).toHaveBeenCalledTimes(1);
+    first.unmount();
+    expect(engine.dispose).toHaveBeenCalledTimes(1);
+
+    const second = await openStudio();
+    click('Light');
+    slide('Brightness', 5);
+    click('Back');
+    expect(second.onBack).not.toHaveBeenCalled();
+    click('Leave');
+    expect(second.onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('discards a voiceover still being recorded when leaving', async () => {
+    const discard = vi.fn();
+    vi.mocked(startVoiceover).mockResolvedValue({ startSec: 0, finish: vi.fn(), discard });
+    const { unmount } = await openStudio();
+    click('Record Voiceover');
+    await screen.findByRole('button', { name: /Stop Voiceover/ });
+    unmount();
+    expect(discard).toHaveBeenCalled();
   });
 });
