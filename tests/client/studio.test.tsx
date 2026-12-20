@@ -328,7 +328,7 @@ describe('VideoStudioPage', () => {
     it('says where the clip breaks off as soon as the preview finds out, and cuts it there', async () => {
       await openStudio();
       breaks(current().tracks[0].id, 4.97);
-      expect(screen.getByRole('dialog', { name: 'Your clip breaks off' })).toHaveTextContent(/damaged after 4\.9 seconds/);
+      expect(screen.getByRole('dialog', { name: 'Your clip breaks off' })).toHaveTextContent(/damaged after 4\.9 seconds\. Cut it there/);
       click('Cut it there');
       expect(current().tracks.map((t) => [t.start, t.end])).toEqual([[0, 4.9], [0, 4.9]]);
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());

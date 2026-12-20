@@ -516,7 +516,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
     }
     return {
       title: isMain ? 'Your clip breaks off' : 'The clip on top breaks off',
-      detail: `The file is damaged after ${cutSec.toFixed(1)} seconds, and the rest can't be shown. Cut it there to keep the good part.`,
+      detail: `The file is damaged after ${cutSec.toFixed(1)} seconds. Cut it there to keep the good part.`,
       buttons: [keep, change('Cut it there', (from) => cutAtBreak(from, broken))],
     };
   };
