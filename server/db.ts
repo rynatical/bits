@@ -332,7 +332,7 @@ function addEverydayColumns(db: DatabaseSync) {
     .all() as Array<{ id: string; body: string }>;
   for (const { id, body } of old) {
     const [, start, quote] = /^(.* commented: ")(.{60})"$/s.exec(body) ?? [];
-    if (!quote || !findWritten(quote).some((handle) => handle.end === quote.length)) continue;
+    if (!quote || !findWritten(quote).some(({ kind, end }) => kind === 'mention' && end === quote.length)) continue;
     db.prepare('UPDATE notifications SET body = ? WHERE id = ?').run(`${start}${startOf(`${quote}…`, 60)}"`, id);
   }
 

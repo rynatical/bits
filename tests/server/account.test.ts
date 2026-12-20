@@ -270,6 +270,15 @@ describe('Your account', () => {
       await w.call(null, 'get', '/api/auth/sessions').expect(401);
     });
 
+    it('leaves out a sign-in whose time is over, also before it is cleared away', async () => {
+      const tablet = await w.signInAgain(w.ben);
+      const [, { id }] = await devices(w.ben);
+      w.srv.db.prepare('UPDATE sessions SET expires_at = ? WHERE substr(token_hash, 1, 16) = ?').run(Date.now() - 1, id);
+      expect((await devices(w.ben)).map((d: { current: boolean }) => d.current)).toEqual([true]);
+      expect(w.count('sessions', 'user_id = ?', w.ben.id)).toBe(2);
+      expect(await isSignedIn(tablet)).toBe(false);
+    });
+
     it('names the devices of people who signed in before this version', async () => {
       w.srv.db
         .prepare('UPDATE sessions SET device_label = ? WHERE user_id = ?')

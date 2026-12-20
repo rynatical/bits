@@ -125,6 +125,23 @@ describe('A notification when a friend posts', () => {
       expect(arrived.slice(8).map((p) => p.url)).toEqual([`/post/${second}`, `/post/${second}`]);
     });
 
+    it('still tells of a post when the newer one is a video reply to that person, who gets no "shared" for it', async () => {
+      const { friends, arrived, goOn } = await withSlowPhones();
+      const mine = new Map<string, string>();
+      for (const friend of friends) mine.set(friend.id, await talk(friend));
+      await settle();
+      arrived.length = 0;
+      await talk(w.ana);
+      await settle();
+      const [answered, other] = friends.filter((f) => to(arrived, f).length === 0);
+      const video = { type: 'video-reply', videoKey: await w.upload(w.ana, 'video'), replyingToPostId: mine.get(answered.id) };
+      await w.post(w.ana, video);
+      goOn();
+      await settle();
+      expect(to(arrived, answered).sort()).toEqual(['Ana Host sent a video reply to your bit', 'Ana Host shared a Talk']);
+      expect(to(arrived, other)).toEqual(['Ana Host shared a video']);
+    });
+
     it('sends nothing more about a post that was deleted meanwhile', async () => {
       const { arrived, goOn } = await withSlowPhones();
       const id = await talk(w.ana);

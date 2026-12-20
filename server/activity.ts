@@ -22,6 +22,9 @@ export function notificationPath(about: NotificationTarget): string {
   return '/prompt';
 }
 
+/** More than this nobody scrolls through. What is older is neither shown nor counted. */
+const NEWEST = 'ORDER BY n.created_at DESC, n.rowid DESC LIMIT 40';
+
 /**
  * Only what can still be opened: not what was deleted, not people who are no longer friends, not
  * replies the next Daily Prompt has cleared away, and of the prompts only the latest.
@@ -54,7 +57,7 @@ export function isStillVisible(db: DatabaseSync, userId: string, notificationId:
 export function countUnread(db: DatabaseSync, userId: string): number {
   const { where, params } = visibleNotifications(db, userId);
   const row = db
-    .prepare(`SELECT COUNT(*) AS c FROM notifications n WHERE ${where} AND n.read_at IS NULL`)
+    .prepare(`SELECT COUNT(*) AS c FROM (SELECT n.read_at FROM notifications n WHERE ${where} ${NEWEST}) WHERE read_at IS NULL`)
     .get(...params) as { c: number };
   return row.c;
 }
@@ -72,7 +75,7 @@ export function mountActivityRoutes(app: Express, { db, requireAuth }: { db: Dat
     const myId = req.user!.id;
     const { where, params } = visibleNotifications(db, myId);
     const rows = db
-      .prepare(`SELECT n.* FROM notifications n WHERE ${where} ORDER BY n.created_at DESC, n.rowid DESC LIMIT 40`)
+      .prepare(`SELECT n.* FROM notifications n WHERE ${where} ${NEWEST}`)
       .all(...params) as Record<string, any>[];
     const read = readerFor(db, circleWithSelf(db, myId));
     res.json({
