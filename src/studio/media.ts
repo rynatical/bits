@@ -140,7 +140,7 @@ export class ClipLayer {
   private onSeeked = () => {
     const next = this.wantedSec;
     this.wantedSec = null;
-    if (next !== null && Math.abs(next - this.video.currentTime) > 0.01) this.seek(next);
+    if (next !== null && Math.abs(next - this.video.currentTime) > 0.01) this.video.currentTime = next;
     this.onNewFrame();
     // Safari can report the seek a moment before the new frame can be drawn.
     this.video.requestVideoFrameCallback?.(() => this.onNewFrame());
