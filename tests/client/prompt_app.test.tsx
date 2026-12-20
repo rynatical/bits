@@ -139,6 +139,27 @@ describe('when the next prompt starts while you are answering', () => {
     expect(screen.getByRole('button', { name: 'Save to your phone' })).toBeInTheDocument();
     expect(server.calls.filter((c) => c.endsWith('/responses'))).toEqual([]);
   });
+
+  it('keeps to the question it was made for when that happens during the upload', async () => {
+    await start(locked(400));
+    await tap('Open Daily Prompt');
+    await tap('Capture Now');
+    await tap('take photo');
+    let uploaded = () => {};
+    vi.mocked(bitsApi.uploadMedia).mockReturnValueOnce(
+      new Promise((done) => (uploaded = () => done({ mediaKey: 'key-photo', mediaUrl: '/media/key-photo' } as never)))
+    );
+    await tap('Post');
+    server.prompt = { ...locked(600), id: 'q2', question: 'Who do you miss?' };
+    happens('prompt.triggered', { promptId: 'q2' });
+    await wait(6000);
+    uploaded();
+    await wait(1000);
+
+    expect(server.calls.filter((c) => c.endsWith('/responses'))).toEqual(['POST /api/prompt/q1/responses']);
+    expect(screen.getByText('The next prompt has started')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save to your phone' })).toBeInTheDocument();
+  });
 });
 
 describe('when the server refuses for good what you made', () => {
