@@ -57,6 +57,7 @@ self.addEventListener('push', (event) => {
           body: typeof parsed.body === 'string' && parsed.body ? parsed.body : data.body,
           tag: typeof parsed.tag === 'string' && parsed.tag ? parsed.tag : data.tag,
           url: sanitizeRelativeUrl(parsed.url),
+          account: parsed.account,
           urgent: parsed.urgent === true,
         };
       }
@@ -78,42 +79,45 @@ self.addEventListener('push', (event) => {
       requireInteraction: data.urgent,
       icon: '/icons/app-192.png',
       badge: '/icons/badge-96.png',
-      data: { url: data.url },
+      data: { url: data.url, account: data.account },
     })
   );
 });
 
+// How long the open app has to say that it heard us. Another window is opened after that.
+const ANSWER_MS = 2500;
+
+/** Brings an open window to the front and lets the app in it show the address by itself, without a reload. */
+function showInWindow(client, message) {
+  return new Promise((resolve) => {
+    const { port1, port2 } = new MessageChannel();
+    const done = (heard) => {
+      clearTimeout(timer);
+      port1.close();
+      resolve(heard);
+    };
+    const timer = setTimeout(() => done(false), ANSWER_MS);
+    port1.onmessage = () => done(true);
+    const send = () => client.postMessage(message, [port2]);
+    client.focus().then(send, send);
+  });
+}
+
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const safePath = sanitizeRelativeUrl(event.notification?.data?.url);
-  const targetUrl = new URL(safePath, self.location.origin).href;
+  const data = event.notification.data || {};
+  const path = sanitizeRelativeUrl(data.url);
+  const account = /^\w+$/.test(data.account) ? data.account : undefined;
 
   event.waitUntil(
-    self.clients
-      .matchAll({ type: 'window', includeUncontrolled: true })
-      .then(async (windowClients) => {
-        const sameOrigin = windowClients.filter((c) => {
-          try {
-            return new URL(c.url).origin === self.location.origin;
-          } catch {
-            return false;
-          }
-        });
-
-        const exact = sameOrigin.find((c) => c.url === targetUrl);
-        if (exact) return exact.focus();
-
-        const preferred = sameOrigin.find((c) => c.focused) || sameOrigin[0];
-        if (preferred) {
-          try {
-            const navigated = await preferred.navigate(targetUrl);
-            return (navigated || preferred).focus();
-          } catch {
-            return self.clients.openWindow(targetUrl);
-          }
-        }
-        return self.clients.openWindow(targetUrl);
-      })
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (all) => {
+      const windows = all.filter((c) => c.url.startsWith(`${self.location.origin}/`));
+      const open = windows.find((c) => c.focused) || windows.find((c) => c.visibilityState === 'visible') || windows[0];
+      if (open && (await showInWindow(open, { type: 'bits:open', path, account }))) return;
+      const address = new URL(path, self.location.origin);
+      if (account && path !== '/') address.searchParams.set('for', account);
+      await self.clients.openWindow(address.href);
+    })
   );
 });
 

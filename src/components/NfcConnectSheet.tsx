@@ -3,6 +3,7 @@ import { motion } from 'framer-motion';
 import { Check, Copy, Loader2, Nfc, Share, X } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { bitsApi } from '../api/client';
+import { useBackLayer } from '../utils/backStack';
 import { playNfcSuccessChime, playSoftTap } from '../utils/sound';
 
 interface NfcConnectSheetProps {
@@ -18,9 +19,11 @@ interface NfcConnectSheetProps {
  * Anyone (even without an account) can open it -> create an account -> join your circle.
  */
 export const NfcConnectSheet: React.FC<NfcConnectSheetProps> = ({ onClose, onShowToast }) => {
+  useBackLayer(onClose);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [inviteUrl, setInviteUrl] = useState<string>('');
+  const [endsAt, setEndsAt] = useState(0);
   const [copied, setCopied] = useState(false);
   const [writingTag, setWritingTag] = useState(false);
 
@@ -32,10 +35,11 @@ export const NfcConnectSheet: React.FC<NfcConnectSheetProps> = ({ onClose, onSho
     setLoading(true);
     setError(null);
     bitsApi
-      .createNfcInvite('Connected in person via NFC')
+      .createNfcInvite('Connected in person via NFC', true)
       .then((res) => {
         if (!cancelled) {
           setInviteUrl(res.invite.url);
+          setEndsAt(res.invite.expiresAt);
           setLoading(false);
         }
       })
@@ -111,7 +115,7 @@ export const NfcConnectSheet: React.FC<NfcConnectSheetProps> = ({ onClose, onSho
           <div className="w-10 h-1 rounded-full bg-[var(--label-tertiary)]/45" />
         </div>
 
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-3">
           <div>
             <h3 className="font-display text-[19px] font-bold text-[var(--label-primary)]">
               Add a Friend
@@ -125,7 +129,7 @@ export const NfcConnectSheet: React.FC<NfcConnectSheetProps> = ({ onClose, onSho
             whileTap={{ scale: 0.9 }}
             onClick={onClose}
             aria-label="Close"
-            className="tap-area w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer"
+            className="tap-area shrink-0 w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer"
           >
             <X className="w-4 h-4" />
           </motion.button>
@@ -166,7 +170,8 @@ export const NfcConnectSheet: React.FC<NfcConnectSheetProps> = ({ onClose, onSho
 
               <p className="text-[12px] text-[var(--label-secondary)] leading-snug max-w-[280px]">
                 A friend who scans this code can connect with you, or create an account and be
-                connected right away. It works for 14 days.
+                connected right away. It works until{' '}
+                {new Date(endsAt).toLocaleDateString('en-US', { month: 'long', day: 'numeric' })}.
               </p>
             </div>
 

@@ -1,0 +1,94 @@
+import React, { useState } from 'react';
+import { motion } from 'framer-motion';
+import { Loader2 } from 'lucide-react';
+import { useBackLayer } from '../utils/backStack';
+import { plainError } from '../utils/plainError';
+import { Overlay, useOverlayFocus } from './Sheet';
+
+interface ConfirmDialogProps {
+  title: string;
+  /** Says exactly what will happen. */
+  text: string;
+  confirmLabel: string;
+  cancelLabel?: string;
+  /** The question stays open until this is done, and explains itself if it fails. */
+  onConfirm: () => Promise<unknown> | void;
+  onClose: () => void;
+}
+
+/** Asks before something that cannot be brought back. The same look as "Discard this?". */
+export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
+  title,
+  text,
+  confirmLabel,
+  cancelLabel = 'Cancel',
+  onConfirm,
+  onClose,
+}) => {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const leave = busy ? undefined : onClose;
+  const box = useOverlayFocus(leave);
+  useBackLayer(() => leave?.());
+
+  const confirm = async () => {
+    setBusy(true); // which also switches the button off, so a second tap does nothing
+    setError(null);
+    try {
+      await onConfirm();
+      onClose();
+    } catch (err) {
+      setError(plainError(err));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Overlay onTapOutside={leave} className="items-center p-6">
+      <motion.div
+        ref={box}
+        tabIndex={-1}
+        role="alertdialog"
+        aria-modal="true"
+        aria-label={title}
+        initial={{ scale: 0.94, y: 8 }}
+        animate={{ scale: 1, y: 0 }}
+        exit={{ scale: 0.94, y: 8 }}
+        transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-[320px] rounded-[28px] bg-[var(--bg-card)] border border-[var(--separator)] p-5 text-center shadow-2xl space-y-4 outline-none"
+      >
+        <div className="space-y-1.5">
+          <h3 className="font-display text-[18px] font-bold text-[var(--label-primary)]">{title}</h3>
+          <p className="text-[13.5px] leading-relaxed text-[var(--label-secondary)]">{text}</p>
+        </div>
+        {error && <ErrorNote>{error}</ErrorNote>}
+        <div className="space-y-2">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void confirm()}
+            className="w-full h-11 rounded-full bg-[#c62828] text-white text-[14.5px] font-semibold flex items-center justify-center gap-2 cursor-pointer"
+          >
+            {busy && <Loader2 className="w-4 h-4 animate-spin" aria-hidden />}
+            {confirmLabel}
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onClose}
+            className="w-full h-11 rounded-full bg-[var(--bg-secondary)] text-[var(--label-primary)] text-[14.5px] font-semibold cursor-pointer disabled:opacity-50"
+          >
+            {cancelLabel}
+          </button>
+        </div>
+      </motion.div>
+    </Overlay>
+  );
+};
+
+export const ErrorNote: React.FC<{ children: React.ReactNode }> = ({ children }) => (
+  <p role="alert" className="text-[13px] font-medium text-[var(--danger)] bg-[#ef4444]/10 rounded-[12px] px-3 py-2">
+    {children}
+  </p>
+);

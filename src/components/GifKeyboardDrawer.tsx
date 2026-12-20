@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import { Loader2, Search, X } from 'lucide-react';
 import { CommentGif } from '../types';
+import { useBackLayer } from '../utils/backStack';
 import { GifBusyError, gifProvider, searchOfficialGifs } from '../utils/gifClient';
 import { playSoftTap } from '../utils/sound';
 
@@ -107,6 +108,7 @@ const QUICK_TAGS = ['Laugh', 'Yes', 'Celebration', 'Mood', 'Coffee', 'Mind Blown
  * Connects directly from mobile to the official KLIPY or GIPHY API, so no GIF passes through our server.
  */
 export const GifKeyboardDrawer: React.FC<GifKeyboardDrawerProps> = ({ onSelectGif, onClose }) => {
+  useBackLayer(onClose);
   const [query, setQuery] = useState('');
   const [items, setItems] = useState<CommentGif[]>([]);
   const [loading, setLoading] = useState(true);

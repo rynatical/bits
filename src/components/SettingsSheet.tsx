@@ -2,17 +2,20 @@ import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Bell,
+  ChevronRight,
   Download,
   LogOut,
   Mail,
   Smartphone,
   SunMoon,
   Trash2,
+  UserRound,
   Wrench,
   X,
 } from 'lucide-react';
 import { bitsApi } from '../api/client';
-import { NotificationPrefs, PushDeviceInfo } from '../types';
+import { Friend, NotificationPrefs, PushDeviceInfo } from '../types';
+import { useBackLayer } from '../utils/backStack';
 import {
   checkPushGate,
   enablePushOnThisDevice,
@@ -22,13 +25,17 @@ import { playSoftTap } from '../utils/sound';
 import { Appearance } from '../utils/useAppearance';
 import { DebugTools } from './DebugTools';
 import { DiscardDialog, Question } from './DiscardDialog';
+import { SwitchRow } from './FormParts';
+import { NewPostsSetting } from './NewPostSwitches';
 
 interface SettingsSheetProps {
   appearance: Appearance;
   /** From the role the server sends. Only these accounts see the Debug switch and what it opens. */
   isAdmin?: boolean;
   notifPrefs: NotificationPrefs;
+  friendsMap: Record<string, Friend>;
   onUpdateNotifPrefs: (patch: Partial<NotificationPrefs>) => void;
+  onOpenAccount: () => void;
   onClose: () => void;
   onChooseAppearance: (next: Appearance) => void;
   onExportAllData: () => void;
@@ -85,13 +92,16 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   appearance,
   isAdmin = false,
   notifPrefs,
+  friendsMap,
   onUpdateNotifPrefs,
+  onOpenAccount,
   onClose,
   onChooseAppearance,
   onExportAllData,
   onLogout,
   onShowToast,
 }) => {
+  useBackLayer(onClose);
   const [devices, setDevices] = useState<PushDeviceInfo[]>([]);
   const [hereDeviceId, setHereDeviceId] = useState<string | null>(null);
   const [pushBusy, setPushBusy] = useState(false);
@@ -206,7 +216,27 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
         </div>
 
         <div className="px-5 pb-7 pt-2 space-y-3.5 safe-bottom max-h-[82dvh] overflow-y-auto no-scrollbar">
-          {/* Notification Management — strictly interaction-driven, ZERO post-share spam */}
+          <button
+            type="button"
+            onClick={() => {
+              playSoftTap();
+              onOpenAccount();
+            }}
+            className="ios-card w-full min-h-14 px-4 py-2.5 rounded-[22px] flex items-center gap-2.5 text-left active:bg-[var(--bg-secondary)] cursor-pointer"
+          >
+            <span className="w-8 h-8 rounded-[10px] bg-[var(--warm-tint)] text-[var(--warm-accent)] flex items-center justify-center shrink-0">
+              <UserRound className="w-4 h-4" aria-hidden />
+            </span>
+            <span className="flex-1 min-w-0">
+              <span className="block text-[14px] font-semibold text-[var(--label-primary)]">Account</span>{' '}
+              <span className="block text-[11.5px] text-[var(--label-secondary)]">
+                Name, password, signed-in devices
+              </span>
+            </span>
+            <ChevronRight className="w-4 h-4 text-[var(--label-tertiary)]" aria-hidden />
+          </button>
+
+          {/* Notification Management */}
           <div className="ios-card rounded-[22px] divide-y divide-[var(--separator)] overflow-hidden">
             <div className="px-4 py-3 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
@@ -219,7 +249,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                       Push Notifications
                     </p>
                     <p className="text-[11px] text-[var(--label-secondary)]">
-                      Interactions &amp; prompts only, never post-share spam
+                      Comments, replies, new posts and the Daily Prompt. You choose which.
                     </p>
                   </div>
                 </div>
@@ -286,20 +316,22 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                 { key: 'dailyPrompt', label: 'Daily 10-Min Prompt', desc: 'Random awake-hours nudge' },
               ] as const
             ).map((item) => (
-              <div key={item.key} className="px-4 py-2.5 flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="text-[13.5px] font-semibold text-[var(--label-primary)]">
-                    {item.label}
-                  </p>
-                  <p className="text-[11px] text-[var(--label-secondary)]">{item.desc}</p>
-                </div>
-                <IosToggle
-                  checked={notifPrefs[item.key]}
-                  onChange={() => onUpdateNotifPrefs({ [item.key]: !notifPrefs[item.key] })}
-                  label={item.label}
-                />
-              </div>
+              <SwitchRow
+                key={item.key}
+                label={item.label}
+                detail={item.desc}
+                checked={notifPrefs[item.key]}
+                onChange={() => {
+                  playSoftTap();
+                  onUpdateNotifPrefs({ [item.key]: !notifPrefs[item.key] });
+                }}
+              />
             ))}
+            <NewPostsSetting
+              enabled={notifPrefs.newPosts}
+              onChange={(newPosts) => onUpdateNotifPrefs({ newPosts })}
+              friendsMap={friendsMap}
+            />
           </div>
 
           {/* Appearance & admin tools */}

@@ -1,13 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import { Clock, Loader2, RotateCcw, X } from 'lucide-react';
+import { useBackLayer } from '../utils/backStack';
 import { CapturedPhoto, CapturedVideo, prepareFile } from '../utils/captureFile';
 import { playSoftTap } from '../utils/sound';
+import { SendState } from '../utils/useSend';
 import { CaptureNote, CaptureTop, overPictureButton, PostButton } from './CaptureLayer';
 import { CapturePreview } from './CapturePreview';
 import { useAskBeforeLeaving } from './DiscardDialog';
 import { InlineCameraCaptureResult, InlineCameraViewfinder } from './InlineCameraViewfinder';
 import { Segments } from './Segments';
+import { SendCard } from './SendStatus';
 
 interface PromptAnswerSheetProps {
   /** Either answering today's Daily Prompt OR replying visually (photo/video) to a friend's prompt bit */
@@ -15,6 +18,8 @@ interface PromptAnswerSheetProps {
   targetFriendName?: string;
   question: string;
   expiresAt: number;
+  /** How far sending is, or why it failed. */
+  sendStatus?: SendState;
   onClose: () => void;
   onSeeAnswers: () => void;
   onCaptureComplete: (payload: {
@@ -50,6 +55,7 @@ export const PromptAnswerSheet: React.FC<PromptAnswerSheetProps> = ({
   targetFriendName,
   question,
   expiresAt,
+  sendStatus,
   onClose,
   onSeeAnswers,
   onCaptureComplete,
@@ -81,6 +87,11 @@ export const PromptAnswerSheet: React.FC<PromptAnswerSheetProps> = ({
     "It isn't sent yet, and it won't be kept.",
     'Keep it'
   );
+
+  useBackLayer(() => {
+    if (!submitting) leave(onClose);
+  });
+  useBackLayer(() => {}, { open: recording }); // a slip of the thumb must not end a recording
 
   const handlePhoneCamera = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const input = e.target;
@@ -179,6 +190,7 @@ export const PromptAnswerSheet: React.FC<PromptAnswerSheetProps> = ({
           durationSec={video?.durationSec}
           covered={submitting}
         >
+          <SendCard status={sendStatus} onRetry={() => void handleSend()} />
           <p className="text-center text-[12px] text-white/85">
             Won&apos;t appear on your profile · Deleted when the next prompt drops
           </p>

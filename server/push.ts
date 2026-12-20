@@ -4,6 +4,7 @@ import https from 'node:https';
 import net from 'node:net';
 import { createRequire } from 'node:module';
 import type { DatabaseSync } from 'node:sqlite';
+import { notificationPath } from './activity.ts';
 import { DEFAULT_NOTIF_PREFS, NotificationPrefs, parseNotifPrefs } from './db.ts';
 
 const require = createRequire(import.meta.url);
@@ -317,6 +318,7 @@ export class WebPushManager {
     label?: string;
     userAgent?: string;
     takeOver?: boolean;
+    sessionHash?: string;
   }): { ok: true; device: PushDeviceView } | { ok: false; status: number; error: string; reason?: string } {
     const epCheck = validatePushEndpoint(params.endpoint);
     if (!epCheck.ok) return { ok: false, status: 400, error: epCheck.error };
@@ -368,7 +370,7 @@ export class WebPushManager {
       this.db
         .prepare(
           `UPDATE push_subscriptions
-           SET user_id = ?, p256dh = ?, auth = ?, label = ?, user_agent = ?, updated_at = ?, fails = 0,
+           SET user_id = ?, p256dh = ?, auth = ?, label = ?, user_agent = ?, updated_at = ?, session_hash = ?, fails = 0,
                last_ok_at = CASE WHEN ? THEN NULL ELSE last_ok_at END,
                last_error = CASE WHEN ? THEN NULL ELSE last_error END,
                last_error_at = CASE WHEN ? THEN NULL ELSE last_error_at END,
@@ -382,6 +384,7 @@ export class WebPushManager {
           cleanLabel,
           (params.userAgent ?? '').slice(0, 240),
           now,
+          params.sessionHash ?? null,
           isTakeOver ? 1 : 0,
           isTakeOver ? 1 : 0,
           isTakeOver ? 1 : 0,
@@ -407,8 +410,8 @@ export class WebPushManager {
     this.db
       .prepare(
         `INSERT INTO push_subscriptions
-         (id, endpoint, endpoint_key, p256dh, auth, user_id, label, user_agent, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         (id, endpoint, endpoint_key, p256dh, auth, user_id, label, user_agent, created_at, updated_at, session_hash)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         id,
@@ -420,7 +423,8 @@ export class WebPushManager {
         cleanLabel,
         (params.userAgent ?? '').slice(0, 240),
         now,
-        now
+        now,
+        params.sessionHash ?? null
       );
 
     return { ok: true, device: this.getDeviceViewById(id, params.userId)! };
@@ -570,6 +574,26 @@ export class WebPushManager {
     return false;
   }
 
+  /** Hands one encrypted message to the push service of that phone. */
+  async deliver(
+    phone: { endpoint: string; p256dh: string; auth: string },
+    content: string,
+    { ttl, urgent }: { ttl?: number; urgent?: boolean }
+  ) {
+    const vapid = this.getOrCreateVapidKeys();
+    await webpush.sendNotification(
+      { endpoint: phone.endpoint, keys: { p256dh: phone.p256dh, auth: phone.auth } },
+      content,
+      {
+        TTL: ttl ?? 86400,
+        urgency: urgent ? 'high' : 'normal',
+        timeout: 8000,
+        agent: safePushHttpsAgent,
+        vapidDetails: { subject: this.subject, publicKey: vapid.publicKey, privateKey: vapid.privateKey },
+      } as Parameters<typeof webpush.sendNotification>[2]
+    );
+  }
+
   /**
    * Sends a single push payload to one subscription row with immediate 404/410 pruning
    * and DNS-rebinding-protected HTTPS agent.
@@ -580,8 +604,10 @@ export class WebPushManager {
     options?: { ttl?: number; isTest?: boolean }
   ): Promise<{ ok: boolean; gone?: boolean; error?: string; sentAt?: number }> {
     const row = this.db
-      .prepare('SELECT id, endpoint, p256dh, auth FROM push_subscriptions WHERE id = ?')
-      .get(deviceId) as { id: string; endpoint: string; p256dh: string; auth: string } | undefined;
+      .prepare('SELECT id, user_id, endpoint, p256dh, auth FROM push_subscriptions WHERE id = ?')
+      .get(deviceId) as
+      | { id: string; user_id: string; endpoint: string; p256dh: string; auth: string }
+      | undefined;
 
     if (!row) return { ok: false, gone: true, error: 'Device subscription not found' };
 
@@ -603,34 +629,17 @@ export class WebPushManager {
       return { ok: true, sentAt: now };
     }
 
-    const vapid = this.getOrCreateVapidKeys();
     const jsonPayload = JSON.stringify({
       title: payload.title.slice(0, 80),
       body: payload.body.slice(0, 240),
       tag: payload.tag.slice(0, 64),
       url: sanitizePushRelativeUrl(payload.url),
       urgent: Boolean(payload.urgent),
+      account: row.user_id, // so a tap never opens it for somebody else who signed in here since
     });
 
     try {
-      await webpush.sendNotification(
-        {
-          endpoint: row.endpoint,
-          keys: { p256dh: row.p256dh, auth: row.auth },
-        },
-        jsonPayload,
-        {
-          TTL: options?.ttl ?? 86400,
-          urgency: payload.urgent ? 'high' : 'normal',
-          timeout: 8000,
-          agent: safePushHttpsAgent,
-          vapidDetails: {
-            subject: this.subject,
-            publicKey: vapid.publicKey,
-            privateKey: vapid.privateKey,
-          },
-        } as Parameters<typeof webpush.sendNotification>[2]
-      );
+      await this.deliver(row, jsonPayload, { ttl: options?.ttl, urgent: payload.urgent });
 
       this.db
         .prepare(
@@ -660,36 +669,35 @@ export class WebPushManager {
 
   /**
    * Records an in-app notification AND dispatches Web Push strictly if the user's preferences allow it.
-   * Never invoked for plain post shares — strictly replies, @mentions, video replies, NFC connects, and Daily Prompt!
+   * New posts of friends do not come through here (see newPosts.ts): those never enter the activity list.
    */
   async notifyUser(params: {
     userId: string;
     kind: NotificationKind;
     actorId?: string | null;
     targetPostId?: string | null;
+    targetCommentId?: string | null;
+    targetResponseId?: string | null;
+    targetReplyId?: string | null;
     title: string;
     body: string;
+    /** Where a tap leads, if not to what the notification is about. */
     url?: string;
     urgent?: boolean;
   }): Promise<boolean> {
-    const userRow = this.db
-      .prepare('SELECT notif_prefs_json FROM users WHERE id = ?')
-      .get(params.userId) as { notif_prefs_json: string } | undefined;
-    if (!userRow) return false;
-
-    const prefs = parseNotifPrefs(userRow.notif_prefs_json);
-    if (!isNotifKindEnabled(prefs, params.kind)) {
-      return false;
-    }
+    if (!this.isOn(params.userId, params.kind)) return false;
 
     const notifId = `ntf_${crypto.randomBytes(8).toString('hex')}`;
     const now = Date.now();
-    const safeUrl = sanitizePushRelativeUrl(params.url);
+    const safeUrl = sanitizePushRelativeUrl(
+      params.url && params.url !== '/' ? params.url : notificationPath(params)
+    );
 
     this.db
       .prepare(
-        `INSERT INTO notifications (id, user_id, kind, actor_id, target_post_id, title, body, url, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO notifications
+         (id, user_id, kind, actor_id, target_post_id, target_comment_id, target_response_id, target_reply_id, title, body, url, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         notifId,
@@ -697,32 +705,40 @@ export class WebPushManager {
         params.kind,
         params.actorId ?? null,
         params.targetPostId ?? null,
+        params.targetCommentId ?? null,
+        params.targetResponseId ?? null,
+        params.targetReplyId ?? null,
         params.title,
         params.body,
         safeUrl,
         now
       );
 
-    const subs = this.db
-      .prepare('SELECT id FROM push_subscriptions WHERE user_id = ?')
-      .all(params.userId) as { id: string }[];
-
-    // Bounded concurrent fan-out (max 4 at a time)
-    for (let i = 0; i < subs.length; i += 4) {
-      const batch = subs.slice(i, i + 4);
-      await Promise.allSettled(
-        batch.map((s) =>
-          this.sendToDevice(s.id, {
-            title: params.title,
-            body: params.body,
-            tag: `bits-${params.kind}-${params.targetPostId ?? notifId}`,
-            url: safeUrl,
-            urgent: params.urgent,
-          })
-        )
-      );
-    }
+    await this.sendToPhones(params.userId, {
+      title: params.title,
+      body: params.body,
+      tag: `bits-${params.kind}-${params.targetPostId ?? notifId}`,
+      url: safeUrl,
+      urgent: params.urgent,
+    });
     return true;
+  }
+
+  /** Sends to every phone of this person, at most four at a time. */
+  async sendToPhones(userId: string, payload: Parameters<WebPushManager['sendToDevice']>[1]) {
+    const phones = this.db.prepare('SELECT id FROM push_subscriptions WHERE user_id = ?').all(userId) as Array<{
+      id: string;
+    }>;
+    for (let i = 0; i < phones.length; i += 4) {
+      await Promise.allSettled(phones.slice(i, i + 4).map((p) => this.sendToDevice(p.id, payload)));
+    }
+  }
+
+  private isOn(userId: string, kind: NotificationKind): boolean {
+    const row = this.db.prepare('SELECT notif_prefs_json FROM users WHERE id = ?').get(userId) as
+      | { notif_prefs_json: string }
+      | undefined;
+    return Boolean(row && isNotifKindEnabled(parseNotifPrefs(row.notif_prefs_json), kind));
   }
 
   updatePrefs(userId: string, patch: Partial<NotificationPrefs>): NotificationPrefs {
@@ -736,6 +752,7 @@ export class WebPushManager {
       videoReplies: typeof patch.videoReplies === 'boolean' ? patch.videoReplies : curr.videoReplies,
       nfcConnects: typeof patch.nfcConnects === 'boolean' ? patch.nfcConnects : curr.nfcConnects,
       dailyPrompt: typeof patch.dailyPrompt === 'boolean' ? patch.dailyPrompt : curr.dailyPrompt,
+      newPosts: typeof patch.newPosts === 'boolean' ? patch.newPosts : curr.newPosts,
     };
     this.db
       .prepare('UPDATE users SET notif_prefs_json = ? WHERE id = ?')

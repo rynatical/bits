@@ -231,7 +231,7 @@ describe('Gauntlet Security & Persistence Regression Suite (C1-C5, H1-H7, M1-M5)
       .expect(400);
   });
 
-  it('H3: persists Daily Prompt answers and visual replies, enforces 10-min window, and wipes visual replies on next trigger', async () => {
+  it('H3: persists Daily Prompt answers and visual replies, enforces 10-min window, and wipes both on next trigger', async () => {
     const trig = await request(srv.app).post('/api/prompt/trigger').set('Cookie', ryanCookies).expect(201);
     const promptId = trig.body.id;
 
@@ -262,7 +262,8 @@ describe('Gauntlet Security & Persistence Regression Suite (C1-C5, H1-H7, M1-M5)
     expect(mayaLive.body.events.map((e: { type: string }) => e.type)).toEqual(['prompt.answers']);
     expect(jordanLive.body.events).toEqual([]);
 
-    // Maya posts ephemeral visual reply
+    // Maya posts ephemeral visual reply, once the 10 minutes are up: she has not answered herself
+    srv.db.prepare('UPDATE daily_prompts SET expires_at = ? WHERE id = ?').run(Date.now() - 1000, promptId);
     const mayaUp = await request(srv.app)
       .post('/api/media/upload')
       .set('Cookie', mayaCookies)
@@ -283,20 +284,18 @@ describe('Gauntlet Security & Persistence Regression Suite (C1-C5, H1-H7, M1-M5)
       expect(Math.abs(Date.now() - item.createdAt)).toBeLessThan(60_000);
     }
 
-    // Force-expire prompt -> late answers MUST be rejected with 410 (no post-late!)
-    srv.db.prepare('UPDATE daily_prompts SET expires_at = ? WHERE id = ?').run(Date.now() - 1000, promptId);
+    // Late answers MUST be rejected with 410 (no post-late!)
     await request(srv.app)
       .post(`/api/prompt/${promptId}/responses`)
       .set('Cookie', mayaCookies)
       .send({ mediaType: 'photo', mediaKey: mayaUp.body.mediaKey })
       .expect(410);
 
-    // Next prompt trigger deletes ephemeral visual replies
+    // Next prompt trigger deletes the answers and the replies to them
     await request(srv.app).post('/api/prompt/trigger').set('Cookie', ryanCookies).expect(201);
-    const leftoverReplies = (
-      srv.db.prepare('SELECT COUNT(*) AS c FROM prompt_visual_replies').get() as { c: number }
-    ).c;
-    expect(leftoverReplies).toBe(0);
+    for (const table of ['prompt_responses', 'prompt_visual_replies']) {
+      expect(srv.db.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get()).toEqual({ c: 0 });
+    }
   });
 
   it('H4: filters /api/live events strictly to viewer circle and blocks @mentions for users outside post author circle', async () => {

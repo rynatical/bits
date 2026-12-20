@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import { motion } from 'framer-motion';
 import {
   Check,
   ChevronLeft,
@@ -7,30 +7,43 @@ import {
   EyeOff,
   Loader2,
   MessageSquareText,
+  MoreHorizontal,
   Nfc,
   Pencil,
   Play,
   Settings,
-  Shield,
   Users,
-  X,
 } from 'lucide-react';
-import { Friend } from '../types';
+import { FeedPost, Friend } from '../types';
+import { ActivityRow } from './ActivitySheet';
 import { AudioBubble, formatAudioTime } from './AudioBubble';
 import { Avatar } from './Avatar';
 import { useAskBeforeLeaving } from './DiscardDialog';
-import { MediaLightbox } from './MediaLightbox';
+import { CharactersLeft } from './FormParts';
+import { PullToRefresh, RefreshTitle } from './PullToRefresh';
 import { useDraft } from '../utils/drafts';
 import { playSoftTap } from '../utils/sound';
+import { isTooLong, TEXT_LIMITS } from '../utils/textLimits';
 import { useAuthorPosts } from '../utils/useAuthorPosts';
+import { useRefresh } from '../utils/useRefresh';
 
 interface ProfileViewProps {
   profile: Friend;
   friendsMap: Record<string, Friend>;
   isOwnProfile: boolean;
   onBack?: () => void;
+  /** The newest state of posts opened since; null once a post is gone. */
+  openedPosts?: Record<string, FeedPost | null>;
+  onOpenPost?: (post: FeedPost) => void;
   onSelectFriend: (friendId: string) => void;
   onOpenSettings?: () => void;
+  /** On your own page: the list of what friends did, and how much of it is new. */
+  onOpenActivity?: () => void;
+  unread?: number;
+  /** On a friend's page */
+  onOpenMenu?: () => void;
+  /** Loads the person again; the posts are this page's own business. */
+  onRefresh?: () => Promise<unknown>;
   /** Resolves to whether it was saved; the editor stays open if not. */
   onUpdateProfile?: (changes: { bio: string; currentVibe: string }) => Promise<boolean>;
   onExportAllData?: () => void;
@@ -44,9 +57,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   profile,
   friendsMap,
   isOwnProfile,
+  openedPosts,
+  onOpenPost,
   onBack,
   onSelectFriend,
   onOpenSettings,
+  onOpenActivity,
+  unread = 0,
+  onOpenMenu,
+  onRefresh,
   onUpdateProfile,
   onExportAllData,
   onShowToast,
@@ -57,18 +76,19 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [draft, setDraft] = useDraft<{ bio: string; vibe: string } | null>('profile', null);
   const editing = isOwnProfile && draft !== null;
   const [saving, setSaving] = useState(false);
-  const [lightboxMedia, setLightboxMedia] = useState<{
-    url?: string;
-    proxyUrl?: string;
-    videoUrl?: string;
-    durationSec?: number;
-    caption?: string;
-    timestamp: string;
-  } | null>(null);
   // Ref instead of state to avoid 120Hz scroll re-renders (Fixes M-P2-2!)
   const lastScrollTopRef = useRef(0);
 
-  const { posts, counts, status, hasMore, loadMore } = useAuthorPosts(profile.id);
+  const { posts: loadedPosts, counts: loadedCounts, status, hasMore, loadMore, reload } = useAuthorPosts(profile.id);
+  const refresh = useRefresh(() => Promise.all([reload(), onRefresh?.()]));
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const posts = loadedPosts.flatMap((p) => (openedPosts?.[p.id] === null ? [] : openedPosts?.[p.id] ?? p));
+  const gone = loadedPosts.filter((p) => openedPosts?.[p.id] === null);
+  const goneTalk = gone.filter((p) => p.type === 'discussion').length;
+  const counts = loadedCounts && {
+    bits: loadedCounts.bits - (gone.length - goneTalk),
+    talk: loadedCounts.talk - goneTalk,
+  };
   const mediaPosts = posts.filter((p) => p.type !== 'discussion' && (p.mediaUrl || p.videoUrl));
   const discussionPosts = posts.filter((p) => p.type === 'discussion');
 
@@ -118,7 +138,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     <div className="relative h-full w-full flex flex-col bg-[var(--bg-grouped)] overflow-hidden">
       {question}
       {/* Compact top navigation bar */}
-      <div className="shrink-0 px-4 pt-2 pb-2 flex items-center justify-between safe-top">
+      <div className="shrink-0 px-4 pt-2 pb-2 flex items-center justify-between gap-2 safe-top">
         {onBack ? (
           <motion.button
             type="button"
@@ -127,7 +147,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               playSoftTap();
               onBack();
             }}
-            className="tap-area h-9 px-3 rounded-full bg-[var(--bg-card)] border border-[var(--separator)] text-[13.5px] font-semibold text-[var(--label-primary)] flex items-center gap-1 cursor-pointer shadow-2xs"
+            className="tap-area shrink-0 h-9 px-3 rounded-full bg-[var(--bg-card)] border border-[var(--separator)] text-[13.5px] font-semibold text-[var(--label-primary)] flex items-center gap-1 cursor-pointer shadow-2xs"
           >
             <ChevronLeft className="w-4 h-4 -ml-1" />
             <span>Back</span>
@@ -138,12 +158,27 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </span>
         )}
 
-        <div className="flex items-center gap-1.5">
+        <div className="min-w-0 flex items-center gap-2">
           {!isOwnProfile && (
-            <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-1 rounded-full bg-[var(--bg-card)] border border-[var(--separator)] text-[var(--label-secondary)]">
-              <EyeOff className="w-3 h-3" />
-              Only shared friends shown
+            <span className="min-w-0 inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-1 rounded-full bg-[var(--bg-card)] border border-[var(--separator)] text-[var(--label-secondary)]">
+              <EyeOff className="w-3 h-3 shrink-0" />
+              <span className="truncate">Only shared friends shown</span>
             </span>
+          )}
+
+          {!isOwnProfile && onOpenMenu && (
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.9 }}
+              onClick={() => {
+                playSoftTap();
+                onOpenMenu();
+              }}
+              aria-label={`Options for ${profile.firstName}`}
+              className="tap-area shrink-0 w-9 h-9 rounded-full bg-[var(--bg-card)] border border-[var(--separator)] text-[var(--label-primary)] flex items-center justify-center cursor-pointer shadow-2xs"
+            >
+              <MoreHorizontal className="w-4 h-4" />
+            </motion.button>
           )}
 
           {isOwnProfile && onOpenSettings && (
@@ -164,19 +199,26 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       </div>
 
       {/* Scrollable Profile Body */}
+      <PullToRefresh refresh={refresh} scrollRef={scrollRef} top="calc(env(safe-area-inset-top, 0px) + 54px)" />
       <div
+        ref={scrollRef}
         onScroll={handleScroll}
         className="flex-1 min-h-0 overflow-y-auto no-scrollbar px-4 pb-24 space-y-4"
       >
+        {onOpenActivity && <ActivityRow unread={unread} onClick={onOpenActivity} />}
+
         {/* Personal Profile Hero Card */}
         <div className="ios-card rounded-[28px] p-5 space-y-4">
           <div className="flex items-start gap-3.5">
             <Avatar friend={profile} size="lg" />
             <div className="flex-1 min-w-0 pt-0.5">
               <div className="flex items-center justify-between gap-2">
-                <h2 className="font-display text-[22px] font-bold tracking-[-0.03em] text-[var(--label-primary)] truncate">
-                  {profile.name}
-                </h2>
+                <RefreshTitle
+                  refresh={refresh}
+                  className="min-w-0 font-display text-[22px] font-bold tracking-[-0.03em] text-[var(--label-primary)]"
+                >
+                  <span className="block truncate">{profile.name}</span>
+                </RefreshTitle>
                 {isOwnProfile && !editing && (
                   <button
                     type="button"
@@ -203,16 +245,17 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             <div className="space-y-2">
               <input
                 type="text"
-                maxLength={40}
+                readOnly={saving}
                 value={draft.vibe}
                 onChange={(e) => setDraft({ ...draft, vibe: e.target.value })}
                 aria-label="Right now"
                 placeholder="Right now… (optional)"
                 className="w-full h-10 rounded-[14px] bg-[var(--bg-secondary)] px-2.5 text-[16px] text-[var(--label-primary)] placeholder:text-[var(--label-tertiary)] outline-none"
               />
+              <CharactersLeft text={draft.vibe} max={TEXT_LIMITS.vibe} />
               <textarea
                 rows={2}
-                maxLength={220}
+                readOnly={saving}
                 value={draft.bio}
                 onChange={(e) => setDraft({ ...draft, bio: e.target.value })}
                 aria-label="About you"
@@ -220,6 +263,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 className="w-full rounded-[14px] bg-[var(--bg-secondary)] p-2.5 text-[16px] text-[var(--label-primary)] outline-none resize-none"
                 autoFocus
               />
+              <CharactersLeft text={draft.bio} max={TEXT_LIMITS.bio} />
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
@@ -230,9 +274,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={saving}
+                  disabled={saving || isTooLong(draft.bio, TEXT_LIMITS.bio) || isTooLong(draft.vibe, TEXT_LIMITS.vibe)}
                   onClick={() => void handleSaveProfile()}
-                  className="tap-area px-3 py-1 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] text-[12px] font-semibold flex items-center gap-1 cursor-pointer"
+                  className="tap-area px-3 py-1 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] text-[12px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50"
                 >
                   <Check className="w-3 h-3" />
                   {saving ? 'Saving…' : 'Save'}
@@ -370,16 +414,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     whileTap={{ scale: 0.96 }}
                     onClick={() => {
                       playSoftTap();
-                      if (resolvedPhotoUrl || resolvedVideoUrl) {
-                        setLightboxMedia({
-                          url: resolvedPhotoUrl,
-                          proxyUrl: p.proxyDataUrl,
-                          videoUrl: isVid ? resolvedVideoUrl : undefined,
-                          durationSec: p.durationSec,
-                          caption: p.caption,
-                          timestamp: p.timestamp,
-                        });
-                      }
+                      onOpenPost?.(p);
                     }}
                     className="relative aspect-[4/5] rounded-[20px] overflow-hidden bg-[var(--bg-secondary)] border border-[var(--separator)] cursor-pointer protected-media text-left"
                   >
@@ -429,7 +464,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           ) : (
             <div className="space-y-2.5">
               {discussionPosts.map((p) => (
-                <div key={p.id} className="ios-card rounded-[22px] p-4 space-y-2">
+                <div key={p.id} className="relative ios-card rounded-[22px] p-4 space-y-2">
+                  <button
+                    type="button"
+                    aria-label={`Open: ${p.text || 'Voice memo'}`}
+                    onClick={() => {
+                      playSoftTap();
+                      onOpenPost?.(p);
+                    }}
+                    className="absolute inset-0 rounded-[22px] cursor-pointer"
+                  />
                   <div className="flex items-center justify-between text-[11.5px]">
                     <span className="inline-flex items-center gap-1 font-semibold text-[var(--warm-accent)]">
                       <MessageSquareText className="w-3.5 h-3.5" />
@@ -441,7 +485,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     <p className="text-[15px] leading-snug text-[var(--label-primary)]">{p.text}</p>
                   )}
                   {p.voiceMemo?.audioUrl ? (
-                    <div className="pt-0.5">
+                    <div className="relative pt-0.5">
                       <AudioBubble
                         audioUrl={p.voiceMemo.audioUrl}
                         durationSec={p.voiceMemo.durationSec}
@@ -495,75 +539,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </div>
         ) : null}
       </div>
-
-      {/* Full-screen photo or video opened from the grid */}
-      <AnimatePresence>
-        {lightboxMedia && (
-          <MediaLightbox
-            photoUrl={lightboxMedia.url}
-            proxyUrl={lightboxMedia.proxyUrl}
-            videoUrl={lightboxMedia.videoUrl}
-            durationSec={lightboxMedia.durationSec}
-            alt={lightboxMedia.caption ?? ''}
-            onClose={() => setLightboxMedia(null)}
-            header={
-              <>
-                <span className="text-[13px] font-medium text-white/90 truncate">
-                  {profile.name} · {lightboxMedia.timestamp}
-                </span>
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (isOwnProfile) {
-                        const a = document.createElement('a');
-                        const targetHref = lightboxMedia.videoUrl ?? lightboxMedia.url;
-                        if (targetHref) {
-                          a.href = targetHref;
-                          a.download = `bits-original${targetHref.match(/\.[a-z0-9]+$/i)?.[0] ?? ''}`;
-                          a.click();
-                          onShowToast(
-                            lightboxMedia.videoUrl ? 'Saved your original video' : 'Saved your original photo'
-                          );
-                        }
-                      } else {
-                        onShowToast(`Protected · Only ${profile.firstName} can save this`);
-                      }
-                    }}
-                    className="h-8 px-3 rounded-full media-glass-btn text-white text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer"
-                  >
-                    {isOwnProfile ? (
-                      <>
-                        <Download className="w-3.5 h-3.5" />
-                        Save
-                      </>
-                    ) : (
-                      <>
-                        <Shield className="w-3.5 h-3.5" />
-                        Protected
-                      </>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setLightboxMedia(null)}
-                    aria-label="Close"
-                    className="w-8 h-8 rounded-full media-glass-btn text-white flex items-center justify-center cursor-pointer"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-              </>
-            }
-            footer={
-              lightboxMedia.caption && (
-                <p className="text-[14.5px] text-white/90 text-center">{lightboxMedia.caption}</p>
-              )
-            }
-          />
-        )}
-      </AnimatePresence>
     </div>
   );
 };

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
+import { BackLayer } from '../utils/backStack';
 
 export interface Question {
   title?: string;
@@ -33,6 +34,7 @@ export const DiscardDialog: React.FC<Question & { onCancel: () => void }> = ({
     }}
     className="absolute inset-0 z-[80] bg-black/60 backdrop-blur-sm flex items-center justify-center p-6"
   >
+    <BackLayer onBack={onCancel} />
     <motion.div
       initial={{ scale: 0.94, y: 8 }}
       animate={{ scale: 1, y: 0 }}

@@ -1,5 +1,6 @@
 import React from 'react';
 import { motion, useIsPresent } from 'framer-motion';
+import { useBackLayer } from '../utils/backStack';
 import { useBitVideo } from '../utils/useBitVideo';
 import { FullScreenMedia, StoppedVideoButton, VideoControls } from './FullScreenMedia';
 
@@ -28,6 +29,7 @@ export const MediaLightbox: React.FC<MediaLightboxProps> = ({
   footer,
   onClose,
 }) => {
+  useBackLayer(onClose);
   const isPresent = useIsPresent(); // silent as soon as it starts closing
   const video = useBitVideo({
     src: videoUrl,

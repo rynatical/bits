@@ -103,6 +103,7 @@ export function useSmallerVideo() {
         <StudioPanel
           key="problem"
           title="Your video is not ready yet"
+          isProblem
           detail={panel.detail}
           buttons={[{ label: 'OK', onClick: () => setPanel(null), primary: true }]}
         />

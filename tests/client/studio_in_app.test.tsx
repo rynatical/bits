@@ -3,6 +3,7 @@ import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MotionGlobalConfig } from 'framer-motion';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { bitsApi } from '../../src/api/client.ts';
 import { App } from '../../src/App.tsx';
 import type { VideoStudioPageProps } from '../../src/components/VideoStudioPage.tsx';
 import * as mediaAuth from '../../src/utils/mediaAuth.ts';
@@ -49,6 +50,11 @@ beforeEach(() => {
   URL.revokeObjectURL = vi.fn();
   vi.spyOn(mediaAuth, 'verifyMediaAuthenticity').mockResolvedValue({ ok: true, source: 'bits-camera' });
   vi.spyOn(mediaAuth, 'readCapturedVideo').mockResolvedValue({ posterUrl: 'data:image/jpeg;base64,/9j/clip', durationSec: 12 });
+  vi.spyOn(bitsApi, 'uploadMedia').mockImplementation(async (media) => ({
+    mediaKey: media.kind === 'video' ? 'v.mp4' : 'p.jpg',
+    mediaUrl: '/media/x',
+    sizeBytes: 1,
+  }));
   vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
     const path = String(input).split('?')[0];
     if (path.startsWith('blob:')) return new Response(new Blob(['finished'], { type: 'video/mp4' }));
@@ -61,7 +67,6 @@ beforeEach(() => {
       '/api/feed': { posts: [], nextCursor: null, hasMore: false },
       '/api/prompt/today': { prompt: null },
       '/api/live': { bootId: 'b', version: '1', seq: 0, reset: false, events: [] },
-      '/api/media/upload': { mediaKey: body?.kind === 'video' ? 'v.mp4' : 'p.jpg', mediaUrl: '/media/x' },
       '/api/posts': { post: { id: 'p1', authorId: 'sam', type: 'video', createdAt: 1, timestamp: 'now', commentCount: 0 } },
     };
     return new Response(JSON.stringify(answers[path] ?? { prefs: {} }), { status: 200, headers: { 'x-bits-app': '1' } });
@@ -108,9 +113,27 @@ describe('the studio in the app', () => {
     expect(container.querySelector('[inert]')).toBeNull();
   });
 
+  const finished = { videoUrl: 'blob:http://localhost/finished', posterUrl: 'data:image/jpeg;base64,/9j/x', durationSec: 8, caption: 'Evening' };
+
+  it('never uploads or posts the same video twice when sending has to be tried again', async () => {
+    const container = await openStudioFromCompose();
+    vi.spyOn(bitsApi, 'createPost').mockRejectedValueOnce(new Error('The answer got lost'));
+    let posted: boolean | undefined;
+    await act(async () => void (posted = await studio.onPublish(finished)));
+    expect(posted).toBe(false);
+    expect(studio.sendStatus).toMatchObject({ kind: 'failed' });
+    // The sheet under the studio stays quiet about it.
+    expect(container.querySelector('[inert] [role="alert"]')).toBeNull();
+    await act(async () => void (posted = await studio.onPublish(finished)));
+    expect(posted).toBe(true);
+    expect(bitsApi.uploadMedia).toHaveBeenCalledTimes(2); // the video and its first picture
+    const ids = vi.mocked(bitsApi.createPost).mock.calls.map(([post]) => post.clientId);
+    expect(ids[0]).toMatch(/\w/);
+    expect(ids[1]).toBe(ids[0]);
+  });
+
   it('posts the finished video without edits, and closes both', async () => {
     await openStudioFromCompose();
-    const finished = { videoUrl: 'blob:http://localhost/finished', posterUrl: 'data:image/jpeg;base64,/9j/x', durationSec: 8, caption: 'Evening' };
     let posted: boolean | undefined;
     await act(async () => {
       posted = await studio.onPublish(finished);
@@ -122,6 +145,7 @@ describe('the studio in the app', () => {
       videoKey: 'v.mp4',
       durationSec: 8,
       caption: 'Evening',
+      clientId: expect.any(String),
     });
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Studio' })).toBeNull());
     expect(screen.queryByRole('button', { name: 'Edit in Video Studio' })).toBeNull();

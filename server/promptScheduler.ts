@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { WebPushManager } from './push.ts';
+import { deleteWithMedia, mediaOf } from './deletion.ts';
 import type { MediaStorageManager } from './storage.ts';
 import type { LiveEventBus } from './updates.ts';
 import { activeStartHour, pickPromptTime, type PromptTimingRules } from './promptTiming.ts';
@@ -92,6 +93,34 @@ export interface PromptSchedulerPublicStatus {
 const MISSED_AFTER_MS = 10 * 60_000;
 const SCHEDULE_KEY = 'daily_prompt_schedule_v2';
 
+export interface PromptRow {
+  id: string;
+  question: string;
+  window_minutes: number;
+  triggered_at: number;
+  expires_at: number;
+}
+
+/** The latest prompt. Only this one has answers: those of earlier ones went when it started. */
+export function currentPrompt(db: DatabaseSync): PromptRow | undefined {
+  return db.prepare('SELECT * FROM daily_prompts ORDER BY triggered_at DESC, rowid DESC LIMIT 1').get() as
+    | PromptRow
+    | undefined;
+}
+
+/** While the 10 minutes run, what friends answered is only for people who have answered themselves. */
+export function isPromptLockedFor(db: DatabaseSync, userId: string): boolean {
+  const prompt = currentPrompt(db);
+  if (!prompt || Date.now() >= prompt.expires_at) return false;
+  return !db.prepare('SELECT 1 FROM prompt_responses WHERE prompt_id = ? AND author_id = ?').get(prompt.id, userId);
+}
+
+/** Whether this file is in a prompt answer or a reply to one, and not in something else its owner shared. */
+export function isOnlyInPrompt(db: DatabaseSync, mediaKey: string, ownerId: string): boolean {
+  const isIn = (table: Parameters<typeof mediaOf>[1]) => mediaOf(db, table, 'author_id = ?', ownerId).includes(mediaKey);
+  return (isIn('prompt_responses') || isIn('prompt_visual_replies')) && !isIn('posts') && !isIn('comments');
+}
+
 function hourFrom(value: number | string | undefined, fallback: number, min: number, max: number): number {
   const n = typeof value === 'number' ? value : Number.parseInt(value ?? '', 10);
   return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
@@ -119,8 +148,8 @@ function formatHourLabel(hour24: number): string {
  * - If the server was off when the prompt was due, picks a new time, or skips the day once active hours are over.
  * - Persists the daily slot in SQLite `settings_kv` so Docker/host restarts NEVER double-fire or skip a day.
  * - Never exposes the scheduled timestamp or upcoming question in advance!
- * - On trigger: deletes previous ephemeral visual replies (+ disk files), creates a fresh 10-minute prompt,
- *   fans out `"Time to share a bit of yourself. 10 minutes left."` Web Push in batches, and emits `prompt.triggered`.
+ * - On trigger: creates a fresh 10-minute prompt, deletes the answers to the earlier ones with their replies and files,
+ *   emits `prompt.triggered`, and fans out `"Time to share a bit of yourself. 10 minutes left."` Web Push in batches.
  */
 export class DailyPromptScheduler {
   private db: DatabaseSync;
@@ -256,8 +285,34 @@ export class DailyPromptScheduler {
   }
 
   /**
-   * Triggers a fresh 10-minute Daily Prompt immediately, deletes previous ephemeral visual replies + media,
-   * fans out the generic push notification (never revealing the question!), and emits `prompt.triggered`.
+   * Keeps the promise "Deleted when the next prompt drops": the answers to every other prompt go, with
+   * the replies to them and their files. `alongWith` happens in the same step, or neither does.
+   */
+  private async deleteAnswersExcept(promptId: string, alongWith: () => void = () => {}) {
+    const files = [
+      ...mediaOf(this.db, 'prompt_responses', 'prompt_id <> ?', promptId),
+      ...mediaOf(
+        this.db,
+        'prompt_visual_replies',
+        'response_id IN (SELECT id FROM prompt_responses WHERE prompt_id <> ?)',
+        promptId
+      ),
+    ];
+    await deleteWithMedia(this.db, this.storage, files, () => {
+      alongWith();
+      this.db.prepare('DELETE FROM prompt_responses WHERE prompt_id <> ?').run(promptId); // the replies go with them
+    });
+  }
+
+  /** Earlier versions kept the answers to earlier prompts. */
+  async deleteEarlierAnswers() {
+    const current = currentPrompt(this.db);
+    if (current) await this.deleteAnswersExcept(current.id);
+  }
+
+  /**
+   * Triggers a fresh 10-minute Daily Prompt immediately, deletes the answers to the earlier ones, emits
+   * `prompt.triggered`, and fans out the generic push notification (never revealing the question!).
    * A test leaves the day's own prompt as planned.
    */
   async triggerNow(
@@ -266,39 +321,19 @@ export class DailyPromptScheduler {
   ): Promise<{ id: string; secondsRemaining: number; question: string }> {
     if (opts.test) this.ensureScheduleForDate(nowMs);
 
-    const oldReplyUrls = this.db
-      .prepare('SELECT media_url, video_url FROM prompt_visual_replies')
-      .all() as Array<{ media_url: string; video_url: string | null }>;
-    this.db.prepare('DELETE FROM prompt_visual_replies').run();
-
-    for (const r of oldReplyUrls) {
-      for (const u of [r.media_url, r.video_url]) {
-        if (u?.startsWith('/media/')) {
-          const key = u.slice('/media/'.length);
-          this.db.prepare('DELETE FROM media_objects WHERE media_key = ?').run(key);
-          void this.storage.deleteMedia(key);
-        }
-      }
-    }
-
     const question = this.pickNextQuestion(nowMs);
     const id = `prompt_${crypto.randomBytes(6).toString('hex')}`;
-    const expiresAt = nowMs + 10 * 60_000;
-
-    this.db
-      .prepare(
-        'INSERT INTO daily_prompts (id, question, window_minutes, triggered_at, expires_at) VALUES (?, ?, 10, ?, ?)'
-      )
-      .run(id, question, nowMs, expiresAt);
-
-    if (!opts.test) {
-      this.saveSchedule({
-        dateKey: localDateKey(nowMs),
-        scheduledAt: nowMs,
-        triggered: true,
-        promptId: id,
-      });
-    }
+    await this.deleteAnswersExcept(id, () => {
+      this.db
+        .prepare(
+          'INSERT INTO daily_prompts (id, question, window_minutes, triggered_at, expires_at) VALUES (?, ?, 10, ?, ?)'
+        )
+        .run(id, question, nowMs, nowMs + 10 * 60_000);
+      if (!opts.test) {
+        this.saveSchedule({ dateKey: localDateKey(nowMs), scheduledAt: nowMs, triggered: true, promptId: id });
+      }
+    });
+    this.bus.publish('prompt.triggered', { promptId: id }); // the 10 minutes run: do not wait for the phones
 
     // Strictly NEVER reveal the prompt question in the push notification!
     const allUsers = this.db.prepare('SELECT id FROM users').all() as { id: string }[];
@@ -318,7 +353,6 @@ export class DailyPromptScheduler {
       );
     }
 
-    this.bus.publish('prompt.triggered', { promptId: id });
     return { id, secondsRemaining: 600, question };
   }
 

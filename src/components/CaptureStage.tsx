@@ -2,13 +2,16 @@ import React, { useRef, useState } from 'react';
 import { AnimatePresence } from 'framer-motion';
 import { CornerDownRight, Loader2, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { ComposeContext } from '../types';
+import { useBackLayer } from '../utils/backStack';
 import { CapturedPhoto, CapturedVideo, cannotOpen, prepareFile } from '../utils/captureFile';
 import { MAX_VIDEO_SEC, verifyMediaAuthenticity } from '../utils/mediaAuth';
 import { playSoftTap } from '../utils/sound';
+import { SendState } from '../utils/useSend';
 import { AuthenticityModal, AuthenticityModalState } from './AuthenticityModal';
 import { CaptureNote, CaptureTop, overPictureButton, PostButton } from './CaptureLayer';
 import { CapturePreview } from './CapturePreview';
 import { InlineCameraCaptureResult, InlineCameraViewfinder } from './InlineCameraViewfinder';
+import { SendCard } from './SendStatus';
 
 interface CaptureStageProps {
   kind: 'photo' | 'video';
@@ -21,6 +24,7 @@ interface CaptureStageProps {
   posting: boolean;
   /** True while the studio lies on top. */
   covered?: boolean;
+  sendStatus?: SendState;
   onPost: () => void;
   onCancel: () => void;
   onOpenStudio: (video: CapturedVideo) => void;
@@ -43,6 +47,7 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
   onCaption,
   posting,
   covered = false,
+  sendStatus,
   onPost,
   onCancel,
   onOpenStudio,
@@ -52,6 +57,8 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
   const [preparing, setPreparing] = useState(false);
   const [recording, setRecording] = useState(false);
   const [authModal, setAuthModal] = useState<AuthenticityModalState | null>(null);
+  useBackLayer(() => {}, { open: recording }); // a slip of the thumb must not end a recording
+  useBackLayer(() => setAuthModal(null), { open: authModal?.phase === 'failed' });
   // capture="environment" opens the phone's own camera; the other input picks an existing file
   const phoneCameraRef = useRef<HTMLInputElement>(null);
   const uploadRef = useRef<HTMLInputElement>(null);
@@ -145,6 +152,7 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
           durationSec={kind === 'video' ? video?.durationSec : undefined}
           covered={posting || covered}
         >
+          <SendCard status={sendStatus} onRetry={onPost} />
           <input
             type="text"
             value={caption}

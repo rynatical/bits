@@ -1,97 +1,107 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, motion, useDragControls } from 'framer-motion';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion, useDragControls, useReducedMotion } from 'framer-motion';
 import { Loader2, Mic, Send, Smile, Square, Video, X } from 'lucide-react';
 import { CommentGif, Friend, Reply } from '../types';
 import { AudioBubble, formatAudioTime } from './AudioBubble';
 import { Avatar } from './Avatar';
+import { CommentMenu } from './CommentMenu';
+import { CommentRow } from './CommentRow';
 import { useAskBeforeLeaving } from './DiscardDialog';
-import { AutoplayGif, GifKeyboardDrawer } from './GifKeyboardDrawer';
+import { CharactersLeft, LoadFailed } from './FormParts';
+import { GifKeyboardDrawer } from './GifKeyboardDrawer';
+import { PullToRefresh, RefreshTitle } from './PullToRefresh';
+import { SendStatus } from './SendStatus';
+import { useBackLayer } from '../utils/backStack';
+import { groupComments } from '../utils/commentThreads';
 import { useDraft } from '../utils/drafts';
 import { gifProvider } from '../utils/gifClient';
 import { playSoftTap } from '../utils/sound';
+import { isTooLong, TEXT_LIMITS } from '../utils/textLimits';
+import { useKeepPlace } from '../utils/useKeepPlace';
+import { RefreshControl } from '../utils/useRefresh';
+import { SendJob, useSend } from '../utils/useSend';
 import { useVoiceRecorder, VoiceRecording } from '../utils/useVoiceRecorder';
 
+export interface NewComment extends Omit<Reply, 'id' | 'timestamp'> {
+  /** The very comment being answered. `replyToCommentId` is the one that started the conversation. */
+  answersCommentId?: string;
+  job: SendJob;
+}
+
 interface CommentsSheetProps {
+  /** Needed to delete your own comments. */
+  postId?: string;
   /** Unsent words are kept under this name, so they are there when the same comments open again. */
   draftKey?: string;
   title?: string;
   authorFirstName: string;
   replies: Reply[];
   loading?: boolean;
+  /** Why the comments could not be loaded */
+  loadError?: string | null;
+  onRetryLoad?: () => void;
+  refresh?: RefreshControl;
+  /** Leads here once the comments are loaded, as from a notification. */
+  showCommentId?: string;
   friendsMap: Record<string, Friend>;
   currentUserId?: string;
   allowVideoReply?: boolean;
   onClose: () => void;
   onSelectFriend: (friendId: string) => void;
-  onAddReply: (reply: Omit<Reply, 'id' | 'timestamp'>) => void | boolean | Promise<void | boolean>;
+  /** Rejects, or resolves to false, when it was not sent. Nothing that was written is lost then. */
+  onAddReply: (comment: NewComment) => void | boolean | Promise<void | boolean>;
+  onDeleted?: (commentId: string, commentCount?: number) => void;
   onStartVideoReply?: () => void;
   onShowToast: (msg: string) => void;
 }
 
 interface ReplyTarget {
+  commentId: string;
   rootCommentId: string;
   displayName: string;
 }
 
-/** Highlights @handle mentions inside hidden comment text */
-function renderCommentTextWithMentions(
-  text: string,
-  friendsByHandle: Record<string, Friend>,
-  onSelectFriend: (id: string) => void
-) {
-  const parts = text.split(/(@[a-z0-9_]{2,24})/gi);
-  return parts.map((part, idx) => {
-    if (part.startsWith('@')) {
-      const handle = part.slice(1).toLowerCase();
-      const target = friendsByHandle[handle];
-      return (
-        <button
-          key={idx}
-          type="button"
-          onClick={() => {
-            if (target) onSelectFriend(target.id);
-          }}
-          className="font-semibold text-[var(--warm-accent)] cursor-pointer"
-        >
-          {part}
-        </button>
-      );
-    }
-    return <React.Fragment key={idx}>{part}</React.Fragment>;
-  });
-}
+/** Longer conversations start folded. */
+const SHOWN_ANSWERS = 2;
+const TITLE = 'font-display text-[17px] font-bold text-[var(--label-primary)]';
+const FOLD_BUTTON =
+  'relative after:absolute after:-inset-x-2 after:-top-1.5 after:-bottom-3 inline-flex items-center gap-2 text-[12px] leading-4 font-semibold text-[var(--label-secondary)] hover:text-[var(--label-primary)] cursor-pointer';
 
 /**
- * 80%-screen-height hidden Comments Sheet with Instagram-style nested replies:
- * - Lazily loaded only when tapped (instant commentCount shown on feed!)
- * - Replies nest directly underneath their parent comment (1-level clean Instagram threading + View/Hide replies)
- * - Supports @mentioning friends in your circle (with inline autocomplete)
- * - In-app GIPHY/KLIPY GIF Keyboard drawer -> inline autoplaying, non-pausable GIFs (only with a provider key)
- * - Voice replies (NEVER auto-captioned!)
+ * The comments of one post, over 80% of the screen. Answers stay below the comment that started the
+ * conversation, friends can be mentioned with @, and a comment is words, a GIF or a recording.
  */
 export const CommentsSheet: React.FC<CommentsSheetProps> = ({
+  postId,
   draftKey,
   title = 'Comments',
   authorFirstName,
   replies,
   loading = false,
+  loadError,
+  onRetryLoad,
+  refresh,
+  showCommentId,
   friendsMap,
   currentUserId,
   allowVideoReply = true,
   onClose,
   onSelectFriend,
   onAddReply,
+  onDeleted,
   onStartVideoReply,
   onShowToast,
 }) => {
   const dragControls = useDragControls();
   const [draftText, setDraftText] = useDraft(draftKey && `comment:${draftKey}`, '');
   const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
-  const [expandedThreads, setExpandedThreads] = useState<Record<string, boolean>>({});
   const [showGifDrawer, setShowGifDrawer] = useState(false);
   /** A voice comment being sent, or one that could not be sent yet. */
   const [unsentVoice, setUnsentVoice] = useState<VoiceRecording | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+  const words = useSend();
+  const voice = useSend();
+  const submitting = words.status.kind === 'sending' || voice.status.kind === 'sending';
+  const [menuFor, setMenuFor] = useState<Reply | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const gifsAvailable = gifProvider() !== null;
 
@@ -100,30 +110,71 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
     [currentUserId, friendsMap]
   );
 
-  const friendsByHandle = useMemo(() => {
-    const map: Record<string, Friend> = {};
-    for (const f of Object.values(friendsMap)) {
-      if (f.handle) map[f.handle.toLowerCase()] = f;
-    }
-    return map;
-  }, [friendsMap]);
+  const threads = useMemo(() => groupComments(replies.filter((r) => friendsMap[r.authorId])), [replies, friendsMap]);
 
-  // Group comments into Instagram-style root comments + nested replies underneath each parent
-  const { rootComments, childrenByParent } = useMemo(() => {
-    const byId = new Set(replies.map((r) => r.id));
-    const roots: Reply[] = [];
-    const children: Record<string, Reply[]> = {};
+  // What was unfolded at first stays so, also when another answer comes in
+  const [unfolded, setUnfolded] = useState<Record<string, boolean>>({});
+  const unfoldedAtFirst = useRef<Record<string, boolean>>({});
+  for (const thread of threads) {
+    unfoldedAtFirst.current[thread.id] ??= thread.comments.length - 1 <= SHOWN_ANSWERS;
+  }
+  const isUnfolded = (threadId: string) => unfolded[threadId] ?? unfoldedAtFirst.current[threadId];
 
-    for (const r of replies) {
-      if (r.replyToCommentId && byId.has(r.replyToCommentId)) {
-        if (!children[r.replyToCommentId]) children[r.replyToCommentId] = [];
-        children[r.replyToCommentId].push(r);
-      } else {
-        roots.push(r);
-      }
+  const calm = useReducedMotion();
+  const listRef = useRef<HTMLDivElement>(null);
+  const { remember, keep } = useKeepPlace(listRef);
+  const [goTo, setGoTo] = useState<{ id: string; mark: boolean; atOnce?: boolean } | null>(null);
+  const [litId, setLitId] = useState<string | null>(null);
+
+  const showComment = useCallback(
+    (id: string, atOnce = false) => {
+      const thread = threads.find((t) => t.comments.some((c) => c.id === id));
+      if (!thread) return false;
+      if (thread.comments[0].id !== id) setUnfolded((prev) => ({ ...prev, [thread.id]: true }));
+      setGoTo({ id, mark: true, atOnce });
+      return true;
+    },
+    [threads]
+  );
+
+  useLayoutEffect(() => {
+    if (!goTo) return;
+    const list = listRef.current;
+    const row = list && [...list.querySelectorAll<HTMLElement>('[data-row]')].find((el) => el.dataset.row === goTo.id);
+    if (row) {
+      list.scrollTo({
+        top: Math.max(0, row.offsetTop - (list.clientHeight - row.offsetHeight) / 2),
+        behavior: calm || goTo.atOnce ? 'instant' : 'smooth',
+      });
     }
-    return { rootComments: roots, childrenByParent: children };
-  }, [replies]);
+    if (goTo.mark) setLitId(goTo.id);
+    setGoTo(null);
+  }, [goTo, calm]);
+
+  useEffect(() => {
+    if (!litId) return;
+    const timer = window.setTimeout(() => setLitId(null), 1800);
+    return () => window.clearTimeout(timer);
+  }, [litId]);
+
+  const ledTo = useRef<string | null>(null);
+  useEffect(() => {
+    if (!showCommentId || loading || loadError || ledTo.current === showCommentId) return;
+    ledTo.current = showCommentId;
+    if (!showComment(showCommentId, true)) onShowToast("This comment isn't available any more.");
+  }, [showCommentId, loading, loadError, showComment, onShowToast]);
+
+  // Your own comment is shown as soon as it is there. It may come with the answer or the live update.
+  const waitingForOwn = useRef(false);
+  const known = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    const before = known.current;
+    known.current = new Set(replies.map((r) => r.id));
+    const own = replies.find((r) => r.authorId === resolvedAuthorId && before && !before.has(r.id));
+    if (!own || !waitingForOwn.current) return;
+    waitingForOwn.current = false;
+    setGoTo({ id: own.id, mark: false });
+  }, [replies, resolvedAuthorId]);
 
   const activeMentionQuery = useMemo(() => {
     const m = draftText.match(/(?:^|\s)@([a-z0-9_]*)$/i);
@@ -142,40 +193,44 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
       .slice(0, 5);
   }, [activeMentionQuery, friendsMap]);
 
-  const sendVoice = async (voice: VoiceRecording) => {
-    setUnsentVoice(voice);
-    setSubmitting(true);
-    try {
-      const res = await onAddReply({
-        authorId: resolvedAuthorId,
-        type: 'audio',
-        replyToCommentId: replyTarget?.rootCommentId,
-        replyToName: replyTarget?.displayName,
-        audioUrl: voice.audioUrl,
-        audioDurationSec: voice.durationSec,
-        audioBars: voice.bars,
-      });
-      if (res !== false) {
-        if (replyTarget) {
-          setExpandedThreads((prev) => ({ ...prev, [replyTarget.rootCommentId]: true }));
-        }
-        setReplyTarget(null);
-        discardVoice(voice);
-        onShowToast('Posted voice comment');
-      }
-    } catch {
-      // Parent displays error toast; the recording stays so it can be sent again
-    } finally {
-      setSubmitting(false);
-    }
+  /** Resolves to whether it was sent. If not, everything stays as it was, with a way to try again. */
+  const post = (sender: typeof words, content: Partial<Reply>) => {
+    const comment = {
+      authorId: resolvedAuthorId,
+      type: 'text' as const,
+      replyToCommentId: replyTarget?.rootCommentId,
+      replyToName: replyTarget?.displayName,
+      answersCommentId: replyTarget?.commentId,
+      ...content,
+    };
+    return sender.send(comment, async (job) => {
+      waitingForOwn.current = true;
+      const sent = await onAddReply({ ...comment, job });
+      if (sent === false) throw new Error('Your comment was not sent. Please try again.');
+      if (!replyTarget) return;
+      setUnfolded((prev) => ({ ...prev, [replyTarget.rootCommentId]: true }));
+      setReplyTarget((now) => (now === replyTarget ? null : now)); // unless another one was chosen meanwhile
+    });
   };
 
-  const discardVoice = (voice: VoiceRecording) => {
-    URL.revokeObjectURL(voice.audioUrl);
+  const sendVoice = async (recording: VoiceRecording) => {
+    setUnsentVoice(recording);
+    const sent = await post(voice, {
+      type: 'audio',
+      audioUrl: recording.audioUrl,
+      audioDurationSec: recording.durationSec,
+      audioBars: recording.bars,
+    });
+    if (sent) discardVoice(recording);
+  };
+
+  const discardVoice = (recording: VoiceRecording) => {
+    URL.revokeObjectURL(recording.audioUrl);
     setUnsentVoice(null);
+    voice.forget();
   };
 
-  const recorder = useVoiceRecorder((voice) => void sendVoice(voice), 14);
+  const recorder = useVoiceRecorder((recording) => void sendVoice(recording), 14);
 
   useEffect(() => {
     if (recorder.error) onShowToast(recorder.error);
@@ -187,6 +242,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
     "Your voice comment isn't posted yet, and it won't be kept.",
     'Keep it'
   );
+  useBackLayer(() => leave(onClose));
   const openProfile = (id: string) =>
     leave(() => {
       onClose();
@@ -211,148 +267,70 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
     inputRef.current?.focus();
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!draftText.trim() || submitting) return;
-    setSubmitting(true);
-    try {
-      const res = await onAddReply({
-        authorId: resolvedAuthorId,
-        type: 'text',
-        text: draftText.trim(),
-        replyToCommentId: replyTarget?.rootCommentId,
-        replyToName: replyTarget?.displayName,
-      });
-      if (res !== false) {
-        if (replyTarget) {
-          setExpandedThreads((prev) => ({ ...prev, [replyTarget.rootCommentId]: true }));
-        }
-        setDraftText('');
-        setReplyTarget(null);
-        playSoftTap();
-      }
-    } catch {
-      // Preserve draft on failure
-    } finally {
-      setSubmitting(false);
-    }
-  };
+  /** What "Try again" sends once more */
+  const [unsentGif, setUnsentGif] = useState<CommentGif | null>(null);
 
-  const handleSelectGif = async (gif: CommentGif) => {
-    if (submitting) return;
-    setSubmitting(true);
-    try {
-      const res = await onAddReply({
-        authorId: resolvedAuthorId,
-        type: 'gif',
-        replyToCommentId: replyTarget?.rootCommentId,
-        replyToName: replyTarget?.displayName,
-        gif,
-      });
-      if (res !== false) {
-        if (replyTarget) {
-          setExpandedThreads((prev) => ({ ...prev, [replyTarget.rootCommentId]: true }));
-        }
-        setShowGifDrawer(false);
-        setReplyTarget(null);
-        onShowToast('Sent GIF');
-      }
-    } catch {
-      // Parent reports error
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleReplyToComment = (comment: Reply, friend: Friend) => {
+  const tooLong = isTooLong(draftText, TEXT_LIMITS.comment);
+  const sendWords = async () => {
+    if (!draftText.trim() || tooLong || submitting) return;
+    setUnsentGif(null);
+    if (!(await post(words, { type: 'text', text: draftText.trim() }))) return;
+    // Only what was sent: somebody who types on does not lose those words
+    setDraftText((now) => (now.startsWith(draftText) ? now.slice(draftText.length) : now));
     playSoftTap();
-    // Instagram pattern: replying to a nested reply stays nested under the same root parent comment!
-    const rootCommentId = comment.replyToCommentId || comment.id;
-    const displayName = friend.isYou ? 'yourself' : friend.firstName;
-    setReplyTarget({ rootCommentId, displayName });
-    if (!friend.isYou && friend.handle) {
-      setDraftText((prev) =>
-        prev.includes(`@${friend.handle}`) ? prev : `@${friend.handle} ${prev}`
-      );
-    }
+  };
+
+  const sendGif = async (gif: CommentGif) => {
+    if (submitting) return;
+    setUnsentGif(gif);
+    if (!(await post(words, { type: 'gif', gif }))) return;
+    setUnsentGif(null);
+    setShowGifDrawer(false);
+  };
+
+  const answer = (comment: Reply, author: Friend) => {
+    playSoftTap();
+    setReplyTarget({
+      commentId: comment.id,
+      rootCommentId: comment.replyToCommentId || comment.id,
+      displayName: author.isYou ? 'yourself' : author.firstName,
+    });
     window.setTimeout(() => inputRef.current?.focus(), 40);
   };
 
-  const renderCommentRow = (reply: Reply, isNested: boolean) => {
-    const rAuthor = friendsMap[reply.authorId];
-    if (!rAuthor) return null;
-    return (
-      <motion.div
-        key={reply.id}
-        initial={{ opacity: 0, y: 6 }}
-        animate={{ opacity: 1, y: 0 }}
-        className="flex items-start gap-2.5"
+  const rowFor = (comment: Reply, nested: boolean) => (
+    <CommentRow
+      key={comment.id}
+      comment={comment}
+      friendsMap={friendsMap}
+      nested={nested}
+      lit={litId === comment.id}
+      onSelectFriend={openProfile}
+      onReply={() => answer(comment, friendsMap[comment.authorId])}
+      onShowOriginal={showComment}
+      onOpenMenu={postId && comment.authorId === resolvedAuthorId ? () => setMenuFor(comment) : undefined}
+      onMove={keep}
+    />
+  );
+
+  const foldRow = (threadId: string, label: string, unfold: boolean) => (
+    <div key={`${threadId}-fold`} className="ml-9 pl-3 pb-3.5 border-l border-[var(--separator)] flex">
+      <button
+        type="button"
+        onClick={() => {
+          playSoftTap();
+          setUnfolded((prev) => ({ ...prev, [threadId]: unfold }));
+        }}
+        className={FOLD_BUTTON}
       >
-        <Avatar
-          friend={rAuthor}
-          size={isNested ? 'xs' : 'sm'}
-          onClick={() => openProfile(rAuthor.id)}
-        />
-        <div className="flex-1 min-w-0">
-          <div className="flex items-baseline gap-1.5 flex-wrap">
-            <button
-              type="button"
-              onClick={() => openProfile(rAuthor.id)}
-              className={`${
-                isNested ? 'text-[13px]' : 'text-[13.5px]'
-              } font-semibold text-[var(--label-primary)] cursor-pointer`}
-            >
-              {rAuthor.isYou ? 'You' : rAuthor.firstName}
-            </button>
-            <span className="text-[11px] text-[var(--label-tertiary)]">{reply.timestamp}</span>
-          </div>
+        <span className="w-5 h-[1px] bg-[var(--label-tertiary)]/60" />
+        <span>{label}</span>
+      </button>
+    </div>
+  );
 
-          {reply.type === 'text' && reply.text && (
-            <p
-              className={`${
-                isNested ? 'text-[13.5px]' : 'text-[14.5px]'
-              } leading-snug text-[var(--label-primary)] mt-0.5 break-words`}
-            >
-              {renderCommentTextWithMentions(reply.text, friendsByHandle, openProfile)}
-            </p>
-          )}
-
-          {/* Audio reply — strictly NEVER auto-captioned */}
-          {reply.type === 'audio' && (
-            <div className="mt-1.5">
-              {reply.audioUrl ? (
-                <AudioBubble
-                  audioUrl={reply.audioUrl}
-                  durationSec={reply.audioDurationSec ?? 1}
-                  bars={reply.audioBars}
-                  compact
-                />
-              ) : (
-                <p className="text-[13px] text-[var(--label-tertiary)]">This recording is not available.</p>
-              )}
-            </div>
-          )}
-
-          {/* Official inline autoplaying, non-pausable GIF */}
-          {reply.type === 'gif' && reply.gif && (
-            <div className={`mt-1.5 ${isNested ? 'max-w-[175px]' : 'max-w-[210px]'}`}>
-              <AutoplayGif gif={reply.gif} className="w-full" />
-            </div>
-          )}
-
-          <div className="mt-1">
-            <button
-              type="button"
-              onClick={() => handleReplyToComment(reply, rAuthor)}
-              className="relative after:absolute after:-inset-x-2 after:-top-1.5 after:-bottom-3 text-[12px] font-semibold text-[var(--label-secondary)] hover:text-[var(--label-primary)] cursor-pointer"
-            >
-              Reply
-            </button>
-          </div>
-        </div>
-      </motion.div>
-    );
-  };
+  const hasWords = draftText.trim() !== '';
+  const slotButton = 'tap-area w-9 h-9 rounded-full flex items-center justify-center shrink-0 cursor-pointer';
 
   return (
     <motion.div
@@ -390,9 +368,13 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
 
           <div className="px-4 py-2 border-b border-[var(--separator)] flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
-              <h3 className="font-display text-[17px] font-bold text-[var(--label-primary)]">
-                {title}
-              </h3>
+              {refresh ? (
+                <RefreshTitle as="h3" refresh={refresh} className={TITLE}>
+                  {title}
+                </RefreshTitle>
+              ) : (
+                <h3 className={TITLE}>{title}</h3>
+              )}
               <span className="text-[12px] font-semibold text-[var(--label-tertiary)] tabular-nums">
                 {replies.length}
               </span>
@@ -430,73 +412,48 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
           </div>
         </div>
 
-        {/* Comments List with Instagram-Style Nested Reply Threads */}
-        <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar px-4 py-3.5 space-y-4">
-          {loading ? (
-            <div className="h-full flex flex-col items-center justify-center gap-2 text-[var(--label-secondary)]">
-              <Loader2 className="w-5 h-5 animate-spin text-[var(--warm-accent)]" />
-              <p className="text-[13px]">Loading comments…</p>
-            </div>
-          ) : rootComments.length === 0 ? (
-            <div className="h-full flex flex-col items-center justify-center text-center px-6 py-10">
-              <p className="text-[15px] font-semibold text-[var(--label-primary)]">
-                No comments yet
-              </p>
-              <p className="text-[13px] text-[var(--label-secondary)] mt-1">
-                Start the conversation on {authorFirstName === 'your' ? 'your' : `${authorFirstName}'s`} bit.
-              </p>
-            </div>
-          ) : (
-            rootComments.map((root) => {
-              const nested = childrenByParent[root.id] ?? [];
-              const autoShowCount = 2;
-              const isExpanded = expandedThreads[root.id] ?? nested.length <= autoShowCount;
-              const visibleNested = isExpanded ? nested : [];
-
-              return (
-                <div key={root.id} className="space-y-2.5">
-                  {renderCommentRow(root, false)}
-
-                  {nested.length > 0 && (
-                    <div className="ml-9 pl-3 border-l border-[var(--separator)] space-y-3">
-                      {!isExpanded ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            playSoftTap();
-                            setExpandedThreads((prev) => ({ ...prev, [root.id]: true }));
-                          }}
-                          className="relative after:absolute after:-inset-x-2 after:-top-1.5 after:-bottom-3 inline-flex items-center gap-2 text-[12px] font-semibold text-[var(--label-secondary)] hover:text-[var(--label-primary)] cursor-pointer"
-                        >
-                          <span className="w-5 h-[1px] bg-[var(--label-tertiary)]/60" />
-                          <span>
-                            View {nested.length} {nested.length === 1 ? 'reply' : 'replies'}
-                          </span>
-                        </button>
-                      ) : (
-                        <>
-                          {visibleNested.map((child) => renderCommentRow(child, true))}
-                          {nested.length > autoShowCount && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                playSoftTap();
-                                setExpandedThreads((prev) => ({ ...prev, [root.id]: false }));
-                              }}
-                              className="relative after:absolute after:-inset-x-2 after:-top-1.5 after:-bottom-3 inline-flex items-center gap-2 text-[12px] font-semibold text-[var(--label-tertiary)] hover:text-[var(--label-secondary)] cursor-pointer"
-                            >
-                              <span className="w-5 h-[1px] bg-[var(--label-tertiary)]/50" />
-                              <span>Hide replies</span>
-                            </button>
-                          )}
-                        </>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })
-          )}
+        <div className="relative flex-1 min-h-0">
+          {refresh && <PullToRefresh refresh={refresh} scrollRef={listRef} top="0px" />}
+          <div
+            ref={listRef}
+            data-testid="comment-list"
+            onScroll={remember}
+            className="relative h-full overflow-y-auto no-scrollbar px-4 pt-3.5 [overflow-anchor:none]"
+          >
+            {replies.length === 0 && loading ? (
+              <div className="h-full flex flex-col items-center justify-center gap-2 text-[var(--label-secondary)]">
+                <Loader2 className="w-5 h-5 animate-spin text-[var(--warm-accent)]" />
+                <p className="text-[13px]">Loading comments…</p>
+              </div>
+            ) : replies.length === 0 && loadError ? (
+              <LoadFailed message={loadError} onRetry={() => onRetryLoad?.()} />
+            ) : replies.length === 0 ? (
+              <div className="h-full flex flex-col items-center justify-center text-center px-6 py-10">
+                <p className="text-[15px] font-semibold text-[var(--label-primary)]">
+                  No comments yet
+                </p>
+                <p className="text-[13px] text-[var(--label-secondary)] mt-1">
+                  Start the conversation on {authorFirstName === 'your' ? 'your' : `${authorFirstName}'s`} bit.
+                </p>
+              </div>
+            ) : (
+              // One flat list, so a comment can come and go without touching the ones around it
+              <AnimatePresence initial={false}>
+                {threads.flatMap(({ id, comments: [first, ...answers] }) => {
+                  const open = isUnfolded(id);
+                  return [
+                    rowFor(first, false),
+                    ...(open ? answers.map((comment) => rowFor(comment, true)) : []),
+                    ...(!open
+                      ? [foldRow(id, `View ${answers.length} ${answers.length === 1 ? 'reply' : 'replies'}`, true)]
+                      : answers.length > SHOWN_ANSWERS
+                        ? [foldRow(id, 'Hide replies', false)]
+                        : []),
+                  ];
+                })}
+              </AnimatePresence>
+            )}
+          </div>
         </div>
 
         {/* @Mention Autocomplete Strip */}
@@ -527,29 +484,36 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
         <AnimatePresence>
           {showGifDrawer && (
             <GifKeyboardDrawer
-              onSelectGif={handleSelectGif}
+              onSelectGif={(gif) => void sendGif(gif)}
               onClose={() => setShowGifDrawer(false)}
             />
           )}
         </AnimatePresence>
 
-        {/* Sticky Bottom Composer */}
+        {/* The row at the bottom never moves: whatever comes with a comment is added above it */}
         <div className="shrink-0 border-t border-[var(--separator)] bg-[var(--bg-card)] px-3.5 pt-2.5 pb-4 safe-bottom space-y-2">
           {replyTarget && (
-            <div className="flex items-center justify-between px-2.5 py-1 rounded-[10px] bg-[var(--bg-secondary)] text-[11.5px] text-[var(--label-secondary)]">
-              <span>
-                Replying to{' '}
+            <div className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-[10px] bg-[var(--bg-secondary)] text-[12px] text-[var(--label-secondary)]">
+              <p className="min-w-0 truncate">
+                <span>Replying to</span>{' '}
                 <strong className="text-[var(--label-primary)]">{replyTarget.displayName}</strong>
-              </span>
+              </p>
               <button
                 type="button"
                 onClick={() => setReplyTarget(null)}
                 aria-label="Cancel reply"
-                className="tap-area text-[var(--label-tertiary)] cursor-pointer"
+                className="tap-area shrink-0 text-[var(--label-secondary)] cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
             </div>
+          )}
+
+          {recorder.recording && (
+            <p className="flex items-center gap-2 px-1 text-[12.5px] font-semibold text-[var(--label-primary)]">
+              <span className="w-2 h-2 rounded-full bg-[#c62828] animate-pulse" aria-hidden />
+              Recording <span className="tabular-nums">{formatAudioTime(recorder.seconds)}</span>
+            </p>
           )}
 
           {unsentVoice && (
@@ -560,31 +524,36 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
                 bars={unsentVoice.bars}
                 compact
               />
-              {submitting ? (
-                <Loader2 className="w-4 h-4 animate-spin text-[var(--warm-accent)]" />
-              ) : (
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => void sendVoice(unsentVoice)}
-                    className="tap-area h-8 px-3 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] text-[12px] font-semibold cursor-pointer"
-                  >
-                    Try again
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => discardVoice(unsentVoice)}
-                    aria-label="Discard voice comment"
-                    className="tap-area w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
+              {voice.status.kind !== 'sending' && (
+                <button
+                  type="button"
+                  onClick={() => discardVoice(unsentVoice)}
+                  aria-label="Discard voice comment"
+                  className="tap-area w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               )}
             </div>
           )}
+          {unsentVoice && <SendStatus status={voice.status} onRetry={() => void sendVoice(unsentVoice)} />}
+          {words.status.kind === 'failed' && (
+            <SendStatus
+              status={words.status}
+              onRetry={() => void (unsentGif ? sendGif(unsentGif) : sendWords())}
+            />
+          )}
 
-          <form onSubmit={handleSubmit} className="flex items-center gap-1.5">
+          <CharactersLeft text={draftText} max={TEXT_LIMITS.comment} />
+
+          <form
+            data-testid="composer-row"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void sendWords();
+            }}
+            className="flex items-center gap-1.5"
+          >
             {gifsAvailable && (
               <button
                 type="button"
@@ -617,43 +586,53 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
               className="flex-1 min-w-0 h-9 rounded-full bg-[var(--bg-secondary)] px-3.5 text-[16px] leading-none text-[var(--label-primary)] placeholder:text-[var(--label-tertiary)] outline-none"
             />
 
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.9 }}
-              onClick={toggleRecord}
-              aria-label={recorder.recording ? 'Stop voice comment' : 'Record voice comment'}
-              className={`tap-area h-9 rounded-full flex items-center justify-center gap-1 text-[12px] font-semibold cursor-pointer shrink-0 transition-colors ${
-                recorder.recording
-                  ? 'px-3 bg-[var(--warm-accent)] text-[var(--warm-accent-fg)]'
-                  : 'w-9 bg-[var(--bg-secondary)] text-[var(--label-secondary)]'
-              }`}
-            >
-              {recorder.recording ? (
-                <>
-                  <Square className="w-3 h-3 fill-current" />
-                  <span className="tabular-nums">{formatAudioTime(recorder.seconds)}</span>
-                </>
-              ) : (
-                <Mic className="w-4 h-4" />
-              )}
-            </motion.button>
-
-            {draftText.trim() && (
+            {hasWords && !recorder.recording ? (
               <motion.button
+                key="send"
                 type="submit"
-                initial={{ scale: 0.8, opacity: 0 }}
-                animate={{ scale: 1, opacity: 1 }}
                 whileTap={{ scale: 0.9 }}
                 aria-label="Post comment"
-                className="tap-area w-9 h-9 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] flex items-center justify-center shrink-0 cursor-pointer"
+                disabled={tooLong}
+                className={`${slotButton} bg-[var(--accent)] text-[var(--accent-fg)] disabled:opacity-40`}
               >
-                <Send className="w-3.5 h-3.5" />
+                {words.status.kind === 'sending' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Send className="w-3.5 h-3.5" />
+                )}
+              </motion.button>
+            ) : (
+              <motion.button
+                key="voice"
+                type="button"
+                whileTap={{ scale: 0.9 }}
+                onClick={toggleRecord}
+                disabled={unsentVoice !== null}
+                aria-label={recorder.recording ? 'Stop voice comment' : 'Record voice comment'}
+                className={`${slotButton} transition-colors disabled:opacity-40 ${
+                  recorder.recording
+                    ? 'bg-[var(--warm-accent)] text-[var(--warm-accent-fg)]'
+                    : 'bg-[var(--bg-secondary)] text-[var(--label-secondary)]'
+                }`}
+              >
+                {recorder.recording ? <Square className="w-3.5 h-3.5 fill-current" /> : <Mic className="w-4 h-4" />}
               </motion.button>
             )}
           </form>
         </div>
       </motion.div>
       {question}
+      <AnimatePresence>
+        {menuFor && postId && (
+          <CommentMenu
+            postId={postId}
+            comment={menuFor}
+            myId={resolvedAuthorId}
+            onClose={() => setMenuFor(null)}
+            onDeleted={(id, count) => onDeleted?.(id, count)}
+          />
+        )}
+      </AnimatePresence>
     </motion.div>
   );
 };

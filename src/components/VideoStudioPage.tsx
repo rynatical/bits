@@ -29,7 +29,9 @@ import {
 import { DragMode, TrackRow, TrimBar } from '../studio/TrackRow';
 import { startVoiceover, VoiceError, VoiceTake } from '../studio/voiceover';
 import { MAX_VIDEO_BYTES } from '../utils/mediaAuth';
+import { useBackLayer } from '../utils/backStack';
 import { playSoftTap } from '../utils/sound';
+import { SendState } from '../utils/useSend';
 import { useAskBeforeLeaving } from './DiscardDialog';
 
 export interface StudioPublishPayload {
@@ -49,6 +51,8 @@ export interface VideoStudioPageProps {
   /** Shown while the clip opens. */
   posterUrl?: string;
   initialCaption?: string;
+  /** How far sending is, or why it failed. */
+  sendStatus?: SendState;
   onBack: () => void;
   /** Resolves to whether the post went out; the studio stays open if it did not. */
   onPublish: (payload: StudioPublishPayload) => Promise<boolean>;
@@ -62,6 +66,7 @@ type Panel =
   | { kind: 'posting' }
   | { kind: 'silent' }
   | { kind: 'ready'; video: FinishedVideo }
+  | { kind: 'not-posted' }
   | { kind: 'problem'; title: string; detail: string; action: string; next: Purpose };
 
 interface VoiceState {
@@ -100,6 +105,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
   file,
   posterUrl,
   initialCaption = '',
+  sendStatus,
   onBack,
   onPublish,
   onShowToast,
@@ -129,7 +135,8 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
   const finishTakeRef = useRef<() => void>(() => {});
   const makingRef = useRef<AbortController | null>(null);
   const handingOverRef = useRef(false);
-  const finishedRef = useRef<{ project: StudioProject; video: FinishedVideo } | null>(null);
+  /** Kept with its address until it is posted or the edit changes, so sending again never posts twice. */
+  const finishedRef = useRef<{ project: StudioProject; video: FinishedVideo; url: string } | null>(null);
 
   const apply = (next: StudioProject) => {
     projectRef.current = next;
@@ -138,6 +145,11 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
   };
   const edit = (change: (p: StudioProject) => StudioProject) => {
     if (projectRef.current) apply(change(projectRef.current));
+  };
+
+  const dropFinished = () => {
+    if (finishedRef.current) URL.revokeObjectURL(finishedRef.current.url);
+    finishedRef.current = null;
   };
 
   useEffect(() => {
@@ -171,6 +183,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
       takeRef.current?.discard();
       takeRef.current = null;
       makingRef.current?.abort();
+      dropFinished();
       engine.dispose();
       engineRef.current = null;
     };
@@ -339,11 +352,11 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
   };
 
   /** Makes the video, or takes the one already made from exactly this edit. */
-  const makeVideo = async (purpose: Purpose): Promise<FinishedVideo | null> => {
+  const makeVideo = async (purpose: Purpose): Promise<{ video: FinishedVideo; url: string } | null> => {
     const engine = engineRef.current;
     const current = projectRef.current;
     if (!engine || !current || makingRef.current) return null;
-    if (finishedRef.current?.project === current) return finishedRef.current.video;
+    if (finishedRef.current?.project === current) return finishedRef.current;
     const abort = new AbortController();
     makingRef.current = abort;
     setPanel({ kind: 'making', done: 0 });
@@ -352,8 +365,10 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
         signal: abort.signal,
         onProgress: (done) => setPanel((p) => (p?.kind === 'making' ? { kind: 'making', done } : p)),
       });
-      finishedRef.current = { project: current, video };
-      return video;
+      dropFinished();
+      if (engineRef.current !== engine) return null;
+      finishedRef.current = { project: current, video, url: URL.createObjectURL(video.file) };
+      return finishedRef.current;
     } catch (err) {
       const problem = err instanceof MakeError ? err.problem : 'failed';
       setPanel(
@@ -375,8 +390,9 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
 
   const publish = once(async () => {
     playSoftTap();
-    const video = await makeVideo('publish');
-    if (!video) return;
+    const finished = await makeVideo('publish');
+    if (!finished) return;
+    const { video, url } = finished;
     if (video.file.size > MAX_VIDEO_BYTES) {
       setPanel({
         kind: 'problem',
@@ -388,29 +404,19 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
       return;
     }
     setPanel({ kind: 'posting' });
-    const url = URL.createObjectURL(video.file);
     const posted = await onPublish({
       videoUrl: url,
       posterUrl: video.posterUrl,
       durationSec: video.durationSec,
       caption: caption.trim(),
     }).catch(() => false);
-    URL.revokeObjectURL(url);
-    if (!posted) {
-      setPanel({
-        kind: 'problem',
-        title: 'Your video was not posted',
-        detail: 'It is finished and still here, so trying again is quick.',
-        action: 'Try again',
-        next: 'publish',
-      });
-    }
+    if (!posted) setPanel({ kind: 'not-posted' });
   });
 
   const exportVideo = once(async () => {
     playSoftTap();
-    const video = await makeVideo('save');
-    if (video) setPanel({ kind: 'ready', video });
+    const finished = await makeVideo('save');
+    if (finished) setPanel({ kind: 'ready', video: finished.video });
   });
 
   const saveToPhone = (video: FinishedVideo) =>
@@ -424,6 +430,12 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
   const edited =
     project !== null && (project !== untouchedRef.current || caption !== initialCaption || voice !== null);
   const { leave, question } = useAskBeforeLeaving(edited, 'Your clip is kept, but the changes you made here are not.');
+  const goBack = () => {
+    engineRef.current?.pause();
+    leave(onBack);
+  };
+  // A slip of the thumb must not end a recording.
+  useBackLayer(() => voice === null && goBack());
 
   const main = project && mainTrack(project);
   const isLong = main !== null && Number.isFinite(main.sourceSec) && main.sourceSec > MAX_FINISHED_SEC + 0.1;
@@ -456,8 +468,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
           whileTap={{ scale: 0.92 }}
           onClick={() => {
             playSoftTap();
-            engineRef.current?.pause();
-            leave(onBack);
+            goBack();
           }}
           className={`${TALL_TAP} h-8 px-2.5 rounded-full bg-white/10 text-white text-[13px] font-semibold flex items-center gap-0.5 cursor-pointer shrink-0`}
         >
@@ -772,7 +783,27 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
             ]}
           />
         )}
-        {panel?.kind === 'posting' && <StudioPanel key="posting" title="Posting your video…" buttons={[]} />}
+        {panel?.kind === 'posting' && (
+          <StudioPanel
+            key="posting"
+            title="Posting your video"
+            progress={sendStatus?.kind === 'sending' ? (sendStatus.progress ?? 0) : 0}
+            progressName="Sending"
+            buttons={[]}
+          />
+        )}
+        {panel?.kind === 'not-posted' && (
+          <StudioPanel
+            key="not-posted"
+            title="Your video was not posted"
+            isProblem
+            detail={`${sendStatus?.kind === 'failed' ? `${sendStatus.message} ` : ''}It is finished and still here, so trying again is quick.`}
+            buttons={[
+              { label: 'Keep editing', onClick: () => setPanel(null) },
+              { label: 'Try again', onClick: () => void publish(), primary: true },
+            ]}
+          />
+        )}
         {panel?.kind === 'ready' && (
           <StudioPanel
             key="ready"
@@ -788,6 +819,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
           <StudioPanel
             key="problem"
             title={panel.title}
+            isProblem
             detail={panel.detail}
             buttons={[
               { label: 'Keep editing', onClick: () => setPanel(null) },

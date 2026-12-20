@@ -6,6 +6,7 @@ import { VideoStudioPage } from '../../src/components/VideoStudioPage.tsx';
 import { MakeError, RefusedFile } from '../../src/studio/engine.ts';
 import { createProject, StudioProject } from '../../src/studio/timeline.ts';
 import { startVoiceover, VoiceError } from '../../src/studio/voiceover.ts';
+import type { SendState } from '../../src/utils/useSend.ts';
 import { saveVideo } from '../../src/studio/saveVideo.ts';
 
 // jsdom has no canvas, video or sound, so the page runs on a stand-in for the engine. What the real
@@ -72,20 +73,29 @@ const current = () => engine.project as StudioProject;
 async function openStudio(onPublish = vi.fn().mockResolvedValue(true), file?: Blob) {
   const onShowToast = vi.fn();
   const onBack = vi.fn();
-  const view = render(
+  const page = (sendStatus?: SendState) => (
     <VideoStudioPage
       videoUrl={CLIP}
       file={file}
       posterUrl="data:image/jpeg;base64,/9j/poster"
       initialCaption="Evening"
+      sendStatus={sendStatus}
       onBack={onBack}
       onPublish={onPublish}
       onShowToast={onShowToast}
     />
   );
+  const view = render(page());
   await screen.findByRole('button', { name: 'Record Voiceover' });
-  return { ...view, onPublish, onShowToast, onBack };
+  const sending = (status: SendState) => view.rerender(page(status));
+  return { ...view, onPublish, onShowToast, onBack, sending };
 }
+/** What Android's back button and the back swipe do. */
+const pressBack = async () => {
+  await act(() => new Promise((r) => setTimeout(r, 30)));
+  window.history.back();
+  await act(() => new Promise((r) => setTimeout(r, 60)));
+};
 
 const click = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }));
 const slide = (label: string, value: number) =>
@@ -248,7 +258,7 @@ describe('VideoStudioPage', () => {
   });
 
   it('publishes one finished video, without sending the edits along to be applied twice', async () => {
-    const { onPublish } = await openStudio();
+    const { onPublish, unmount } = await openStudio();
     click('Light');
     slide('Brightness', 12);
     slide('Contrast', -5);
@@ -268,6 +278,7 @@ describe('VideoStudioPage', () => {
       durationSec: 8.2,
       caption: 'Evening',
     });
+    unmount();
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:http://localhost/finished');
   });
 
@@ -312,6 +323,94 @@ describe('VideoStudioPage', () => {
     click('Try again');
     await waitFor(() => expect(onPublish).toHaveBeenCalledTimes(2));
     expect(engine.make).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends the very same file again when posting failed, so it is never posted twice', async () => {
+    let n = 0;
+    URL.createObjectURL = vi.fn(() => `blob:http://localhost/finished-${++n}`);
+    const onPublish = vi.fn().mockResolvedValue(false);
+    await openStudio(onPublish);
+    click('Publish');
+    await screen.findByText('Your video was not posted');
+    click('Try again');
+    await waitFor(() => expect(onPublish).toHaveBeenCalledTimes(2));
+    expect(onPublish.mock.calls[1][0]).toEqual(onPublish.mock.calls[0][0]);
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+
+    await screen.findByText('Your video was not posted');
+    click('Keep editing');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    click('Light');
+    slide('Brightness', 12);
+    click('Publish');
+    await waitFor(() => expect(onPublish).toHaveBeenCalledTimes(3));
+    expect(onPublish.mock.calls[2][0].videoUrl).toBe('blob:http://localhost/finished-2');
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:http://localhost/finished-1');
+  });
+
+  it('shows how far sending is, and why it failed', async () => {
+    let answer!: (posted: boolean) => void;
+    const { sending } = await openStudio(vi.fn(() => new Promise<boolean>((r) => (answer = r))));
+    click('Publish');
+    await screen.findByRole('dialog', { name: 'Posting your video' });
+    sending({ kind: 'sending', progress: 0.42 });
+    expect(screen.getByRole('progressbar', { name: 'Sending' })).toHaveAttribute('aria-valuenow', '42');
+    expect(screen.getByText('Sending 42%')).toBeInTheDocument();
+    sending({ kind: 'failed', message: 'You are offline.' });
+    await act(async () => answer(false));
+    expect(await screen.findByText(/You are offline\./)).toBeInTheDocument();
+  });
+
+  describe('with the back button or back swipe of the phone', () => {
+    it('asks before dropping an edit, and leaves an untouched one at once', async () => {
+      const { onBack } = await openStudio();
+      click('Light');
+      slide('Brightness', 12);
+      await pressBack();
+      expect(screen.getByText('Discard this?')).toBeInTheDocument();
+      expect(onBack).not.toHaveBeenCalled();
+      click('Discard');
+      expect(onBack).toHaveBeenCalledTimes(1);
+      cleanup();
+
+      const untouched = await openStudio();
+      await pressBack();
+      expect(untouched.onBack).toHaveBeenCalledTimes(1);
+    });
+
+    it('stops making the video, and stays in the studio', async () => {
+      engine.make.mockImplementation(
+        ({ signal }: { signal: AbortSignal }) =>
+          new Promise((_, reject) => signal.addEventListener('abort', () => reject(new MakeError('cancelled'))))
+      );
+      const { onBack } = await openStudio();
+      click('Publish');
+      await screen.findByRole('dialog', { name: 'Making your video' });
+      await pressBack();
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expect(onBack).not.toHaveBeenCalled();
+    });
+
+    it('never ends a voiceover or a post that is on its way', async () => {
+      const discard = vi.fn();
+      vi.mocked(startVoiceover).mockResolvedValue({ startSec: 2, finish: vi.fn(), discard });
+      const { onBack } = await openStudio(vi.fn(() => new Promise<boolean>(() => {})));
+      click('Record Voiceover');
+      await screen.findByRole('button', { name: /Stop Voiceover/ });
+      await pressBack();
+      expect(screen.getByRole('button', { name: /Stop Voiceover/ })).toBeInTheDocument();
+      expect(discard).not.toHaveBeenCalled();
+      expect(screen.queryByText('Discard this?')).toBeNull();
+      cleanup();
+
+      const posting = await openStudio(vi.fn(() => new Promise<boolean>(() => {})));
+      click('Publish');
+      await screen.findByRole('dialog', { name: 'Posting your video' });
+      await pressBack();
+      expect(screen.getByRole('dialog', { name: 'Posting your video' })).toBeInTheDocument();
+      expect(posting.onBack).not.toHaveBeenCalled();
+      expect(onBack).not.toHaveBeenCalled();
+    });
   });
 
   it('posts once, however often Publish or Try again is tapped', async () => {

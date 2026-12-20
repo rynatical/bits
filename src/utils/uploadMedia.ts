@@ -19,18 +19,17 @@ const FALLBACK_TYPE = { photo: 'image/jpeg', video: 'video/mp4', audio: 'audio/m
 export async function uploadLocalMediaIfNeeded(
   url: string | undefined,
   kind: 'photo' | 'video' | 'audio',
-  proxyDataUrl?: string
+  proxyDataUrl?: string,
+  onProgress?: (fraction: number) => void
 ): Promise<{ mediaKey?: string; mediaUrl?: string }> {
   if (!url) return {};
   if (url.startsWith('data:image/')) {
     const comma = url.indexOf(',');
     const mimeType = url.slice(5, comma).split(';')[0] || 'image/jpeg';
-    const up = await bitsApi.uploadMedia({
-      kind: 'photo',
-      mimeType,
-      dataBase64: url.slice(comma + 1),
-      proxyDataUrl,
-    });
+    const up = await bitsApi.uploadMedia(
+      { kind: 'photo', mimeType, dataBase64: url.slice(comma + 1), proxyDataUrl },
+      onProgress
+    );
     return { mediaKey: up.mediaKey, mediaUrl: up.mediaUrl };
   }
   if (url.startsWith('blob:')) {
@@ -41,7 +40,10 @@ export async function uploadLocalMediaIfNeeded(
       });
     // A recorder reports "audio/mp4;codecs=..."; the server matches the bare type.
     const mimeType = blob.type.split(';')[0] || FALLBACK_TYPE[kind];
-    const up = await bitsApi.uploadMedia({ kind, mimeType, dataBase64: await blobToBase64(blob), proxyDataUrl });
+    const up = await bitsApi.uploadMedia(
+      { kind, mimeType, dataBase64: await blobToBase64(blob), proxyDataUrl },
+      onProgress
+    );
     return { mediaKey: up.mediaKey, mediaUrl: up.mediaUrl };
   }
   return { mediaUrl: url };
