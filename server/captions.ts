@@ -50,6 +50,11 @@ export class CaptionWriter {
     this.url = opts.url?.trim().replace(/\/+$/, '') || undefined;
   }
 
+  /** Whether there is a speech service at all. It may still be down for a while. */
+  get isSetUp(): boolean {
+    return this.url !== undefined;
+  }
+
   /** Captions every waiting post, one at a time. Safe to call at any moment. */
   sweep() {
     if (!this.url || this.abort.signal.aborted) return;

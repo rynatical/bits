@@ -35,7 +35,7 @@ export const NfcConnectSheet: React.FC<NfcConnectSheetProps> = ({ onClose, onSho
     setLoading(true);
     setError(null);
     bitsApi
-      .createNfcInvite('Connected in person via NFC', true)
+      .createNfcInvite('Invite link', true)
       .then((res) => {
         if (!cancelled) {
           setInviteUrl(res.invite.url);

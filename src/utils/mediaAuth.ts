@@ -291,7 +291,7 @@ export async function readCapturedVideo(
       if (settled) return;
       settled = true;
       window.clearTimeout(timer);
-      const unreadable = video.videoWidth === 0;
+      const unreadable = video.videoWidth === 0 || undefined;
       const durationSec = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : undefined;
       video.pause();
       video.removeAttribute('src');
@@ -299,18 +299,23 @@ export async function readCapturedVideo(
       URL.revokeObjectURL(objUrl);
       resolve({ posterUrl, durationSec, unreadable });
     };
-    // A large file takes a moment to open; once it is open, the poster is worth only a short wait.
-    let timer = window.setTimeout(() => finish(undefined), 10_000);
+    let timer = 0;
+    const waitFor = (ms: number, orElse = () => finish(undefined)) => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(orElse, ms);
+    };
+    // The cover is worth only a short wait. A large file that is still opening gets a little longer.
+    waitFor(3500, () => (video.videoWidth > 0 ? finish(undefined) : waitFor(6500)));
 
     video.muted = true;
     video.playsInline = true;
-    video.preload = 'metadata';
+    video.preload = 'auto';
     video.onloadedmetadata = () => {
-      window.clearTimeout(timer);
       if (video.videoWidth === 0) finish(undefined); // only its sound can be played here
-      else timer = window.setTimeout(() => finish(undefined), 3500);
+      else waitFor(3500);
     };
-    video.onloadeddata = () => {
+    /** The frame that is there now. Chrome may say "loadeddata" too early: then the canvas stays see-through. */
+    const draw = (): string | undefined => {
       try {
         const { width: w, height: h } = savedPictureSize({
           width: video.videoWidth || 720,
@@ -322,15 +327,21 @@ export async function readCapturedVideo(
         const ctx = canvas.getContext('2d');
         if (ctx) {
           ctx.drawImage(video, 0, 0, w, h);
+          if (ctx.getImageData(w >> 1, h >> 1, 1, 1).data[3] === 0) return undefined;
           const raw = canvas.toDataURL('image/jpeg', 0.74);
-          finish(embedBitsSignatureInJpegDataUrl(raw, `poster=video|res=${w}x${h}`));
-          return;
+          return embedBitsSignatureInJpegDataUrl(raw, `poster=video|res=${w}x${h}`);
         }
       } catch {
         // no poster; the video itself still plays
       }
-      finish(undefined);
+      return undefined;
     };
+    video.onloadeddata = () => {
+      const poster = draw();
+      if (poster) finish(poster);
+      else video.currentTime = Math.min(0.1, (video.duration || 0.2) / 2); // has to bring a frame
+    };
+    video.onseeked = () => finish(draw());
     video.onerror = () => finish(undefined);
     video.src = objUrl;
   });

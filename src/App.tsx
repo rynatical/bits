@@ -193,6 +193,7 @@ export function App() {
   const [unreachable, setUnreachable] = useState(false);
   const [startAttempt, setStartAttempt] = useState(0);
   const [firstAccount, setFirstAccount] = useState(false);
+  const [writesCaptions, setWritesCaptions] = useState(false);
   const [currentUser, setCurrentUser] = useState<ApiUser | null>(null);
   const [unauthedScreen, setUnauthedScreen] = useState<'landing' | 'auth'>(() =>
     window.location.pathname === '/welcome' ? 'landing' : 'auth'
@@ -471,6 +472,7 @@ export function App() {
         if (user) await hydrateUserData(user);
         if (!active) return;
         setFirstAccount(health?.firstAccount === true);
+        setWritesCaptions(health?.writesCaptions === true);
         setCurrentUser(user);
         setBooting(false);
       } catch {
@@ -1363,17 +1365,18 @@ export function App() {
         <NfcInviteView
           code={nfcInviteCode}
           accentColor={darkMode ? activePalette.accentDark : activePalette.accentLight}
-          isSignedIn={Boolean(currentUser)}
-          onProceedToSignup={(inv) => {
+          myId={currentUser?.id ?? null}
+          isFriend={(id) => Boolean(friendsMap[id])}
+          onProceedToSignup={(inv, mode) => {
             setPendingSignupInvite(inv);
             setUnauthedScreen('auth');
-            setAuthInitialMode('register');
+            setAuthInitialMode(mode);
           }}
           onConnected={async (friendName) => {
             window.history.replaceState({}, '', '/');
             setNfcInviteCode(null);
             if (currentUser) await hydrateUserData(currentUser);
-            showToast(`Added ${friendName} to your circle`);
+            showToast(`${friendName} is in your circle now`);
           }}
           onCancel={() => {
             window.history.replaceState({}, '', '/');
@@ -1416,13 +1419,11 @@ export function App() {
               await hydrateUserData(user);
               setCurrentUser(user);
               setPendingSignupInvite(null);
-              if (nfcInviteCode) {
+              if (connectedWith) {
                 window.history.replaceState({}, '', '/');
                 setNfcInviteCode(null);
-              }
-              if (connectedWith) {
-                showToast(`Welcome! Connected mutually with ${connectedWith.displayName}`);
-              }
+                showToast(`You and ${connectedWith.displayName} are friends now`);
+              } // otherwise an invite is still open, and says what is the matter with it
             }}
           />
         )}
@@ -1847,7 +1848,7 @@ export function App() {
           ))}
         </AnimatePresence>
 
-        {/* Frosted Toast, over everything, sheets included */}
+        {/* Toast, over everything, sheets included. Solid, as it may lie on a picture or on text */}
         {createPortal(
         <AnimatePresence>
           {toast && (
@@ -1859,7 +1860,7 @@ export function App() {
               role="status"
               className="pointer-events-none fixed top-14 inset-x-0 mx-auto w-full max-w-[430px] px-4 z-[90] flex justify-center safe-top"
             >
-              <div className="glass-pill rounded-full px-4 py-2 text-[12.5px] font-semibold text-[var(--label-primary)] text-center max-w-[330px]">
+              <div className="rounded-[20px] bg-[var(--bg-card)] border border-[var(--separator)] shadow-[var(--shadow-float)] px-4 py-2 text-[13px] font-semibold text-[var(--label-primary)] text-center max-w-[330px]">
                 {toast}
               </div>
             </motion.div>
@@ -2051,6 +2052,7 @@ export function App() {
                 forget();
               }}
               sendStatus={studioSession ? undefined : sendStatus}
+              writesCaptions={writesCaptions}
               onPublishDiscussion={handlePublishDiscussion}
               onPublishPhoto={handlePublishPhoto}
               onPublishVideoQuick={handlePublishVideoQuick}

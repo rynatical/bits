@@ -154,7 +154,7 @@ export const DebugTools: React.FC<{
         onAction={() =>
           onAsk({
             title: 'Send to everyone?',
-            text: 'All members get a notification right now, whatever time it is for them, and 10 minutes to answer. The current prompt and its replies go away.',
+            text: "All members get a notification right now, whatever time it is for them, and 10 minutes to answer. Everybody's answers to the current prompt, and the replies to them, are deleted for good.",
             confirmLabel: 'Send to everyone',
             cancelLabel: 'Cancel',
             onConfirm: () => void sendPrompt(),

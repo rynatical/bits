@@ -351,7 +351,7 @@ describe('ComposeSheet voice memo records the microphone', () => {
     fireEvent.click(stop);
 
     await screen.findByRole('button', { name: /Remove voice memo/i });
-    expect(screen.getByText(/caption is added after you post/i)).toBeInTheDocument();
+    expect(screen.queryByText(/caption/i)).toBeNull(); // this server has nothing that could write one
     expect(vi.mocked(URL.createObjectURL).mock.calls[0][0]).toMatchObject({ type: 'audio/mp4' }); // no codec list
     fireEvent.click(postButton());
     await waitFor(() => expect(onPublishDiscussion).toHaveBeenCalledTimes(1));

@@ -2,7 +2,7 @@
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { GifKeyboardDrawer } from '../../src/components/GifKeyboardDrawer.tsx';
+import { AutoplayGif, GifKeyboardDrawer } from '../../src/components/GifKeyboardDrawer.tsx';
 
 const gif = (id: string) => ({
   id,
@@ -71,5 +71,57 @@ describe('GIF drawer spends as few provider calls as it can', () => {
     render(<GifKeyboardDrawer onSelectGif={vi.fn()} onClose={vi.fn()} />);
     await wait(0);
     expect(screen.getByText(/GIFs are busy right now. Try again later/i)).toBeInTheDocument();
+  });
+
+  it.each([
+    ['GIFs are busy right now.', { ok: false, status: 429 }],
+    ["Couldn't load GIFs.", { ok: false, status: 500 }],
+  ])('offers to try again: %s', async (problem, bad) => {
+    fetchFn.mockResolvedValueOnce(bad);
+    render(<GifKeyboardDrawer onSelectGif={vi.fn()} onClose={vi.fn()} />);
+    await wait(0);
+    expect(screen.getByText(problem, { exact: false })).toBeInTheDocument();
+    await wait(60_000);
+    expect(asked(fetchFn)).toEqual(['trending']); // never by itself: calls are scarce
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await wait(0);
+    expect(screen.getByLabelText('trending')).toBeInTheDocument();
+    expect(screen.queryByText(problem, { exact: false })).toBeNull();
+    expect(asked(fetchFn)).toEqual(['trending', 'trending']);
+  });
+});
+
+describe('a GIF that does not load', () => {
+  const full = { id: 'g', title: 'Happy dance', provider: 'klipy', mp4Url: 'https://static.klipy.com/g.mp4', webpUrl: 'https://static.klipy.com/g.webp', width: 200, height: 150 } as const;
+
+  beforeEach(() => {
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockReturnValue(undefined);
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockReturnValue(undefined);
+  });
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it('falls back to its picture, and then to words instead of an empty box', () => {
+    const { container, rerender } = render(<AutoplayGif gif={full} />);
+    fireEvent.error(container.querySelector('video')!);
+    const picture = screen.getByAltText('Happy dance');
+    expect(picture).toHaveAttribute('src', full.webpUrl);
+    expect(screen.queryByText("This GIF doesn't load")).toBeNull();
+    fireEvent.error(picture);
+    expect(screen.getByText("This GIF doesn't load")).toBeInTheDocument();
+    expect(container.querySelector('video, img')).toBeNull();
+
+    rerender(<AutoplayGif gif={{ ...full, id: 'h', mp4Url: 'https://static.klipy.com/h.mp4' }} />);
+    expect(container.querySelector('video')).toHaveAttribute('src', 'https://static.klipy.com/h.mp4');
+  });
+
+  it('says so at once when there is no picture either', () => {
+    const { container } = render(<AutoplayGif gif={{ ...full, webpUrl: '' }} />);
+    fireEvent.error(container.querySelector('video')!);
+    expect(screen.getByText("This GIF doesn't load")).toBeInTheDocument();
   });
 });
