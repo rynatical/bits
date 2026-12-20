@@ -55,6 +55,8 @@ export class StudioEngine {
   private position = 0;
   /** Set while playing: the audio clock's reading when the timeline stood at second 0. */
   private origin: number | null = null;
+  /** The same for the time of day, in seconds; set only while the finished file is recorded. */
+  private recordingOrigin: number | null = null;
   private loops = true;
   /** Counts play, pause and seek, so a slow start knows when it has been overtaken. */
   private turn = 0;
@@ -153,6 +155,15 @@ export class StudioEngine {
     return this.origin === null ? this.position : this.mixer.ctx.currentTime - this.origin;
   }
 
+  /**
+   * The second the picture shows. Recorders stamp pictures by the time of day but count sound by
+   * samples. When a busy phone holds the sound up, it leaves no gap in the file, so there the
+   * pictures go by the time of day; waiting for the sound would put them behind it.
+   */
+  private shownNow(): number {
+    return this.recordingOrigin === null ? this.now() : performance.now() / 1000 - this.recordingOrigin;
+  }
+
   private pictureOf = (track: StudioTrack): LayerPicture | undefined => {
     const source = track.sourceId ? this.sources.get(track.sourceId) : undefined;
     if (source?.photo) return { image: source.photo, width: source.width, height: source.height };
@@ -176,9 +187,10 @@ export class StudioEngine {
     if (this.startingTurn === this.turn) return;
     const playing = this.origin !== null;
     const end = mainTrack(project).end;
-    let t = this.now();
-    const ended = playing && t >= end;
-    t = clampToFinished(project, t);
+    const heard = this.now();
+    const shown = this.shownNow();
+    const ended = playing && Math.min(heard, shown) >= end;
+    const t = clampToFinished(project, shown);
     for (const track of project.tracks) {
       const layer = this.layers.get(track.id);
       if (!layer) continue;
@@ -188,7 +200,7 @@ export class StudioEngine {
       else if (t < track.start && t > track.start - CUE_AHEAD_SEC) layer.hush(track.offset);
       else if (!layer.video.paused) layer.hush(track.offset);
     }
-    if (playing) this.mixer.follow(soundCues(project, t));
+    if (playing) this.mixer.follow(soundCues(project, clampToFinished(project, heard)));
     if (playing || this.dirty) {
       this.dirty = !this.draw(t);
     }
@@ -230,7 +242,9 @@ export class StudioEngine {
     if (mainLayer) await Promise.race([mainLayer.start(), new Promise((r) => window.setTimeout(r, 1500))]);
     if (turn !== this.turn || this.disposed) return false;
     const running = mainLayer ? mainLayer.video.currentTime - mediaTimeAt(main, t) : 0;
-    this.origin = this.mixer.ctx.currentTime - t - (running > 0 && running < 0.2 ? running : 0);
+    const from = t + (running > 0 && running < 0.2 ? running : 0);
+    this.origin = this.mixer.ctx.currentTime - from;
+    if (this.making) this.recordingOrigin = performance.now() / 1000 - from;
     this.startingTurn = -1;
     onStart?.();
     this.startSounds();
@@ -240,6 +254,7 @@ export class StudioEngine {
   private halt() {
     this.position = this.now();
     this.origin = null;
+    this.recordingOrigin = null;
     this.mixer.stop();
     this.dirty = true;
   }

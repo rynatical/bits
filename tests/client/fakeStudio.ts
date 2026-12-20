@@ -170,6 +170,8 @@ export function installStudioFakes() {
   };
   return {
     advance,
+    /** Time passes, but the phone is too busy to go on with the sound. */
+    stall: (sec: number) => vi.advanceTimersByTimeAsync(sec * 1000),
     settle: () => vi.advanceTimersByTimeAsync(0),
     restore: () => {
       vi.useRealTimers();

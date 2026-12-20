@@ -113,6 +113,15 @@ describe('the preview', () => {
     expect(videos.layers[0].at).toBeLessThan(3);
   });
 
+  it('waits with the picture when the sound is held up, so they are seen and heard together', async () => {
+    await open();
+    void engine.play();
+    await fakes.advance(1);
+    const before = videos.layers[0].at;
+    await fakes.stall(0.2);
+    expect(videos.layers[0].at).toBeCloseTo(before, 1);
+  });
+
   it('is heard the moment a sound is muted, moved or turned down while it plays', async () => {
     const project = await open();
     void engine.play();
@@ -193,6 +202,23 @@ describe('the finished file', () => {
     await fakes.advance(0.3);
     expect(canvas.drawnBeforeStream).toBeGreaterThan(0);
     run.abort.abort();
+  });
+
+  // Recorders stamp pictures by the time of day, but count sound by samples: sound that was held up
+  // leaves no gap in the file, so the pictures may not wait for it.
+  it('keeps picture and sound together in the file when the phone holds the sound up', async () => {
+    await open();
+    const run = make();
+    await fakes.advance(1);
+    const before = videos.layers[0].at;
+    await fakes.stall(0.2);
+    expect(videos.layers[0].at - before).toBeCloseTo(0.2, 1);
+    await fakes.advance(1);
+    expect(videos.layers[0].at - before).toBeCloseTo(1.2, 1);
+    await fakes.advance(9.9);
+    expect(run.video).toBeUndefined(); // the pictures are through, the last of the sound is not
+    await fakes.advance(0.3);
+    expect(run.video!.durationSec).toBe(12);
   });
 
   it('stops everything when cancelled, and can be made again', async () => {
