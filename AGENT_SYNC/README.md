@@ -26,7 +26,7 @@ Because **Claude** works on the **Windows PC** (Docker hosting, HTTPS tunnel, Wi
 To work in parallel cleanly without stepping on each other:
 
 - **Claude Owns (Windows PC Hosting & Ops):**
-  - `Dockerfile`, `docker-compose.yml` (promoted from `*.example`), `.env` (gitignored, local to Windows)
+  - `Dockerfile`, `docker-compose.yml` + `docker/`, `.env` (gitignored, local to Windows)
   - Reverse proxy / HTTPS tunnel configs (Cloudflare Tunnel / Tailscale Serve / Caddy)
   - Windows backup scripts, volume/storage tuning, container health/restart supervision
   - Server operational fixes in `server/index.ts`, `server/updates.ts`, `server/storage.ts`, `server/db.ts` (note any change in `INBOX_FOR_ANTIGRAVITY.md`)
@@ -60,4 +60,4 @@ npx tsc --noEmit
 npx tsc -p tsconfig.server.json
 npm test
 ```
-All tests must pass (currently **41/41**). Never force-push `main`.
+All tests must pass (currently **48/48**). Never force-push `main`.

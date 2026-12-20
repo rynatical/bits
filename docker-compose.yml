@@ -32,6 +32,27 @@ services:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
 
+  # Once a day: verified database snapshot + new media, copied to another disk.
+  backup:
+    image: bits-server
+    pull_policy: never
+    container_name: bits-backup
+    depends_on: [bits]
+    init: true
+    restart: always
+    entrypoint: ["node", "/usr/local/lib/bits/backup.mjs"]
+    environment:
+      TZ: ${TZ:-America/Los_Angeles}
+      BITS_BACKUP_KEEP: ${BITS_BACKUP_KEEP:-14}
+    volumes:
+      - bits_data:/data
+      - "${BITS_BACKUP_DIR:?Set BITS_BACKUP_DIR in .env}:/backup"
+    network_mode: none
+    healthcheck: { disable: true }
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+
 volumes:
   bits_data:
     name: bits_data

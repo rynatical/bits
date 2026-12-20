@@ -1,3 +1,4 @@
-# The image only needs the entrypoint; keeps .env and data out of the build context.
+# The image only needs these two scripts; keeps .env and data out of the build context.
 *
 !docker/entrypoint.sh
+!docker/backup.mjs

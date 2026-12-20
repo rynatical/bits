@@ -10,6 +10,7 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/*
 
 COPY docker/entrypoint.sh /usr/local/bin/bits-entrypoint
+COPY docker/backup.mjs /usr/local/lib/bits/backup.mjs
 RUN chmod 755 /usr/local/bin/bits-entrypoint \
   && mkdir -p /app /data \
   && chown node:node /app /data

@@ -81,8 +81,9 @@ bits/
 │
 ├── .env.example                 # Complete Windows server environment variable reference
 ├── .env.deploy.example          # Mac `scripts/ship.mjs` local deployment env reference (gitignored)
-├── Dockerfile.example           # Production Node 24 multi-layer Docker image (no native C++ compile needed!)
-└── docker-compose.example.yml   # Windows Docker Desktop compose config with named WSL2 volume for SQLite WAL
+├── Dockerfile                   # Node 24 + git runtime image (the app is cloned into a volume, not baked in)
+├── docker-compose.yml           # Windows Docker Desktop host: server + daily backup
+└── docker/                      # Entrypoint, backup script and host notes (README.md)
 ```
 
 ---
@@ -108,11 +109,12 @@ BITS_SEED_DEMO=0 PORT=3000 npm run server
 
 ## 4. Windows Docker Deployment Checklist (For Claude)
 
+> **Done 2026-12-19.** How the host actually runs, updates, backs up and recovers: [`docker/README.md`](./docker/README.md).
+
 When setting up the Windows home server:
 
-1. **Rename example files & create `.env`**:
+1. **Create `.env`**:
    - Copy `.env.example` → `.env` and fill in `BITS_PUBLIC_ORIGIN`, `BITS_VAPID_SUBJECT`, and optional `VITE_GIPHY_API_KEY`.
-   - Copy `Dockerfile.example` → `Dockerfile` and `docker-compose.example.yml` → `docker-compose.yml`.
 2. **CRITICAL — SQLite WAL Volume on Windows Docker Desktop**:
    - **ALWAYS** mount `/data` to a **named Docker volume** (`bits_data:/data`, which lives on WSL2 Linux ext4) — **NEVER** bind-mount `C:\Users\...\data:/data` over Windows NTFS/9p, because SQLite WAL shared-memory (`-shm`) locking can corrupt or throw `SQLITE_IOERR` on NTFS bind mounts.
    - To back up `/data` to Windows safely, periodically copy from the container (`docker exec bits-server ...` or sqlite online backup) rather than live-mounting NTFS.
