@@ -7,7 +7,8 @@ import { motion } from 'framer-motion';
  */
 export const CaptureTop: React.FC<{
   leaveLabel: string;
-  leave: React.ReactNode;
+  /** A word, or an icon in a round button. */
+  leave: string | React.ReactElement;
   onLeave: () => void;
   disabled?: boolean;
   /** In the middle of the row. */
@@ -22,13 +23,15 @@ export const CaptureTop: React.FC<{
         disabled={disabled}
         onClick={onLeave}
         aria-label={leaveLabel}
-        className="justify-self-start min-w-11 h-11 px-3.5 rounded-full bg-black/45 backdrop-blur-md text-white text-[13.5px] font-semibold flex items-center justify-center cursor-pointer disabled:opacity-50"
+        className={`justify-self-start h-11 rounded-full bg-black/45 backdrop-blur-md text-white text-[13.5px] font-semibold flex items-center justify-center cursor-pointer disabled:opacity-50 ${
+          typeof leave === 'string' ? 'px-3.5' : 'w-11'
+        }`}
       >
         {leave}
       </button>
       {children}
     </div>
-    {below && <div className="mt-2.5 px-4 [&>*]:pointer-events-auto">{below}</div>}
+    {below && <div className="mt-2.5 mx-4 px-3.5 py-2.5 rounded-[18px] bg-black/45 backdrop-blur-md">{below}</div>}
   </div>
 );
 
