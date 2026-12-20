@@ -22,13 +22,15 @@ interface TryingOptions {
   onFail?: (err: unknown) => void;
   /** For what is asked all the time anyway: while it fails, never more often than usual. */
   shortestMs?: number;
+  /** Begins with a pause instead of at once. */
+  firstAfterMs?: number;
 }
 
 /**
  * Does `work` now, and again for as long as it fails: with growing pauses, at once when that is worth it
  * (see `onWorthTrying`), never two at a time, and not while nobody looks at the app.
  */
-export function keepTrying(work: () => Promise<unknown>, { onFail, shortestMs = 0 }: TryingOptions = {}): Trying {
+export function keepTrying(work: () => Promise<unknown>, { onFail, shortestMs = 0, firstAfterMs = 0 }: TryingOptions = {}): Trying {
   let failures = 0;
   let timer = 0;
   let stopped = false;
@@ -46,8 +48,11 @@ export function keepTrying(work: () => Promise<unknown>, { onFail, shortestMs = 
       const asked = (err as { retryAfterMs?: number } | null)?.retryAfterMs ?? 0;
       const pause = Math.max(asked, shortestMs, pauseAfter(++failures));
       // What it waited for may have come while this try was still stuck in the dead line
-      timer = window.setTimeout(() => isLookedAt() && void now(), worthTrying ? 0 : pause);
+      tryIn(worthTrying ? 0 : pause);
     }
+  };
+  const tryIn = (ms: number) => {
+    timer = window.setTimeout(() => isLookedAt() && void now(), ms);
   };
   const now = (): Promise<void> => {
     if (stopped) return Promise.resolve();
@@ -65,7 +70,8 @@ export function keepTrying(work: () => Promise<unknown>, { onFail, shortestMs = 
     stopListening();
   };
 
-  void now();
+  if (firstAfterMs > 0) tryIn(firstAfterMs);
+  else void now();
   return { now, stop };
 }
 

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { MediaTrouble, useMediaFile } from './mediaFile';
 import { usePageVisible } from './pageVisibility';
 import type { PictureSize } from './pictureShape';
 import {
@@ -33,13 +34,20 @@ export interface BitVideo {
   playing: boolean;
   /** On screen but standing still: the person paused it, or the browser refused to start it. */
   stopped: boolean;
+  /** On screen and meant to play, but there is nothing to play yet. */
+  loading: boolean;
+  /** Why it can't be shown; null while it can. */
+  trouble: MediaTrouble | null;
   failed: boolean;
   /** 0..1, where the video really is. */
   progress: number;
   soundOn: boolean;
   togglePlay: () => void;
   toggleSound: () => void;
+  tryAgain: () => Promise<unknown>;
 }
+
+const NETWORK_ERROR = 2; // MediaError.MEDIA_ERR_NETWORK: it had begun to load
 
 /** Plays one video by the shared rules: only on screen, one at a time, one sound choice for all. */
 export function useBitVideo({
@@ -54,19 +62,26 @@ export function useBitVideo({
   const [el, setEl] = useState<HTMLVideoElement | null>(null);
   const [size, setSize] = useState<PictureSize | null>(null);
   const [stopped, setStopped] = useState(false);
-  const [failed, setFailed] = useState(false);
+  /** There is nothing (more) to play: the data is still on its way, or the line has broken. */
+  const [starved, setStarved] = useState(true);
   const [progress, setProgress] = useState(0);
   const [soundBlocked, setSoundBlocked] = useState(false);
 
   const pageVisible = usePageVisible();
   const soundWanted = useSyncExternalStore(subscribeSoundChoice, getSoundChoice) ?? soundByDefault;
   const onScreen = active && !covered && pageVisible;
+  const { trouble, round, loaded, failed: reportFailure, alive, tryAgain } = useMediaFile(src, {
+    expected: onScreen && starved && !stopped,
+    showsLife: true,
+  });
 
   const onScreenRef = useRef(onScreen);
   onScreenRef.current = onScreen;
   const durationRef = useRef(durationSec);
   durationRef.current = durationSec;
   const pausedByPersonRef = useRef(false);
+  /** Fetched anew, a video goes on from here. */
+  const goOnAtRef = useRef(0);
   /** Bumped on every start and stop, so a slow play() cannot act on a card that was left. */
   const runRef = useRef(0);
 
@@ -78,6 +93,10 @@ export function useBitVideo({
       if (video.videoWidth > 0 && video.videoHeight > 0) {
         setSize({ width: video.videoWidth, height: video.videoHeight });
       }
+    };
+    const goOn = () => {
+      if (goOnAtRef.current > 0) video.currentTime = goOnAtRef.current;
+      goOnAtRef.current = 0;
     };
     const readProgress = () => {
       const total = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : durationRef.current;
@@ -91,10 +110,21 @@ export function useBitVideo({
       if (onScreenRef.current) setStopped(false);
       else video.pause();
     };
-    const onError = () => setFailed(true);
+    const onError = () => {
+      setStarved(true);
+      reportFailure(video.error?.code === NETWORK_ERROR);
+    };
+    const onData = () => setStarved(false);
 
     const events: Array<[string, () => void]> = [
       ['loadedmetadata', readSize],
+      ['loadedmetadata', goOn],
+      ['loadedmetadata', loaded],
+      ['loadeddata', onData],
+      ['playing', onData],
+      ['timeupdate', onData],
+      ['waiting', () => setStarved(true)],
+      ['progress', alive],
       ['resize', readSize],
       ['timeupdate', readProgress],
       ['pause', onPause],
@@ -111,15 +141,16 @@ export function useBitVideo({
 
     return () => {
       runRef.current++;
+      goOnAtRef.current = 0;
       events.forEach(([name, fn]) => video.removeEventListener(name, fn));
       releaseVideo(video);
       setEl(null);
       setSize(null);
       setStopped(false);
-      setFailed(false);
+      setStarved(true);
       setProgress(0);
     };
-  }, [src, host]);
+  }, [src, host, loaded, reportFailure, alive]);
 
   useLayoutEffect(() => {
     if (!el) return;
@@ -152,10 +183,21 @@ export function useBitVideo({
           }
         }
       }
-      if (video.paused) setStopped(true);
+      // With an error it is not standing still: it waits for its file
+      if (video.paused && !video.error) setStopped(true);
     },
     [soundByDefault]
   );
+
+  const lastRound = useRef(round);
+  useLayoutEffect(() => {
+    if (round === lastRound.current) return;
+    lastRound.current = round;
+    if (!el || !src) return;
+    goOnAtRef.current = el.currentTime || goOnAtRef.current;
+    el.src = src;
+    if (onScreenRef.current && !pausedByPersonRef.current) void start(el);
+  }, [round, el, src, start]);
 
   useEffect(() => {
     if (!active) {
@@ -201,16 +243,20 @@ export function useBitVideo({
     if (on && el.paused && !pausedByPersonRef.current) void start(el);
   }, [el, soundOn, start]);
 
+  const failed = trouble !== null;
   return {
     hostRef,
     hasVideo: Boolean(src),
     size,
     playing: onScreen && !stopped && !failed,
     stopped: onScreen && stopped && !failed,
+    loading: onScreen && starved && !stopped && !failed,
+    trouble,
     failed,
     progress,
     soundOn,
     togglePlay,
     toggleSound,
+    tryAgain,
   };
 }

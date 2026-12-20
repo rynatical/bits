@@ -207,10 +207,10 @@ describe('FeedCard picture', () => {
 
   it('does not build up a blurred copy strip by strip when there is no placeholder', () => {
     const { container } = render(card(photoPost()));
-    const [background, photo] = imgs(container, '/media/photo.jpg');
-    expect(background).toHaveClass('blur-2xl', 'opacity-0');
+    const [photo, ...others] = imgs(container, '/media/photo.jpg');
+    expect(others).toEqual([]);
     arrive(photo, 1280, 720);
-    expect(background).not.toHaveClass('opacity-0');
+    expect(imgs(container, '/media/photo.jpg')[0]).toHaveClass('blur-2xl');
   });
 
   it('works for older posts that have no placeholder', () => {

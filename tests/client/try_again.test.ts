@@ -143,6 +143,16 @@ describe('trying until it works', () => {
     trying.stop();
   });
 
+  it('can begin with a pause, which a tap ends', async () => {
+    const work = failing();
+    const trying = keepTrying(work, { firstAfterMs: 10_000 });
+    await after(9000);
+    expect(work).not.toHaveBeenCalled();
+    void trying.now();
+    expect(work).toHaveBeenCalledOnce();
+    trying.stop();
+  });
+
   it('never asks more often than usual for what is asked all the time', async () => {
     const work = failing();
     const trying = keepTrying(work, { shortestMs: 5000 });
