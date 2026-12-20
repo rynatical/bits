@@ -328,6 +328,7 @@ export class MediaStorageManager {
     }
   }
 
+  /** Fails when the file is there and cannot be removed. */
   async deleteMedia(mediaKey: string) {
     if (!/^[a-f0-9]{32}\.[a-z0-9]{2,5}$/.test(mediaKey)) return;
     if (this.memCache.has(mediaKey)) {
@@ -339,8 +340,8 @@ export class MediaStorageManager {
       const st = await fsp.stat(diskPath);
       await fsp.unlink(diskPath);
       this.diskUsageBytes = Math.max(0, this.diskUsageBytes - st.size);
-    } catch {
-      // already absent
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err; // already gone is fine
     }
   }
 

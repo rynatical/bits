@@ -48,6 +48,17 @@ describe('Your account', () => {
       expect(circle.body.friends.map((f: { displayName: string }) => f.displayName)).toContain('Ana Maria');
     });
 
+    it('never keeps characters that turn the text around it, at sign-up and later', async () => {
+      const trick = 'Ana\u202e gnp.\u2066x\u2069\u202a\u202b\u202c\u202d\u2067\u2068\nHost';
+      const eva = await request(w.srv.app)
+        .post('/api/auth/register')
+        .send({ handle: 'eva', displayName: trick, password: PASSWORD, inviteCode: await w.invite(w.ben) })
+        .expect(201);
+      expect(eva.body.user.displayName).toBe('Ana gnp. x Host');
+      const saved = await w.call(w.ben, 'patch', '/api/profile').send({ displayName: trick }).expect(200);
+      expect(saved.body.user.displayName).toBe('Ana gnp. x Host');
+    });
+
     it('refuses an empty name, cuts a very long one, and leaves the name alone when only the bio changes', async () => {
       await w.call(w.ana, 'patch', '/api/profile').send({ displayName: '   ' }).expect(400);
       const long = await w.call(w.ana, 'patch', '/api/profile').send({ displayName: 'x'.repeat(80) }).expect(200);
@@ -73,7 +84,7 @@ describe('Your account', () => {
       await change(null, PASSWORD, 'A whole new one').expect(401);
       expect(await isSignedIn(tablet)).toBe(true);
 
-      await change(w.ben, PASSWORD, 'A whole new one').expect(200, { ok: true, signedOut: 1 });
+      await change(w.ben, PASSWORD, 'A whole new one').expect(200, { ok: true, signedOut: 1, invitesCancelled: 2 });
 
       expect(await isSignedIn(w.ben)).toBe(true);
       expect(await isSignedIn(tablet)).toBe(false);
@@ -93,6 +104,65 @@ describe('Your account', () => {
       await w.call(w.ben, 'post', '/api/auth/recovery-code').send({ password: PASSWORD }).expect(429);
       await w.call(w.ben, 'post', '/api/account/delete').send({ password: PASSWORD }).expect(429);
       await change(w.cleo, PASSWORD, 'A whole new one').expect(200); // other people are not held up
+    });
+  });
+
+  describe('open invites, when somebody else may have had the account', () => {
+    const invitedBy = async (who: Person) => {
+      const waiting = await w.invite(who);
+      const res = await w
+        .call(null, 'post', '/api/waitlist')
+        .send({ appleIdEmail: `friend-of-${who.handle}@example.com`, inviteCode: waiting })
+        .expect(201);
+      return { code: await w.invite(who), waitlistClaimToken: res.body.claimToken as string };
+    };
+    const signUp = (handle: string, way: object) =>
+      w.call(null, 'post', '/api/auth/register').send({ handle, displayName: 'New', password: PASSWORD, ...way });
+
+    it.each([
+      [
+        'the password is changed',
+        async () => {
+          const res = await w
+            .call(w.ben, 'post', '/api/auth/password')
+            .send({ currentPassword: PASSWORD, newPassword: 'A new one 1' })
+            .expect(200);
+          expect(res.body).toEqual({ ok: true, signedOut: 1, invitesCancelled: 4 });
+        },
+      ],
+      [
+        'the recovery code is used',
+        async () => {
+          const made = await w.call(w.ben, 'post', '/api/auth/recovery-code').send({ password: PASSWORD }).expect(200);
+          await w
+            .call(null, 'post', '/api/auth/recover')
+            .send({ handle: 'ben', recoveryCode: made.body.recoveryCode, newPassword: 'A new one 1' })
+            .expect(200);
+        },
+      ],
+    ])('all end once %s, so nobody joins the circle with one from before', async (_what, secure) => {
+      const thief = await w.signInAgain(w.ben);
+      const bens = await invitedBy(thief);
+      const anas = await invitedBy(w.ana);
+      await secure();
+
+      await w.call(null, 'get', `/api/nfc/invites/${bens.code}`).expect(404);
+      await w.call(w.dan, 'post', `/api/nfc/invites/${bens.code}/accept`).expect(404);
+      expect((await signUp('eva', { inviteCode: bens.code })).status).toBe(403);
+      expect((await signUp('finn', { waitlistClaimToken: bens.waitlistClaimToken })).status).toBe(403);
+
+      // Those of others still work, and so does a new one
+      expect((await signUp('gus', { waitlistClaimToken: anas.waitlistClaimToken })).body.connectedWith.handle).toBe('ana');
+      expect((await signUp('hana', { inviteCode: anas.code })).body.connectedWith.handle).toBe('ana');
+      const again = await w.call(null, 'post', '/api/auth/login').send({ handle: 'ben', password: 'A new one 1' }).expect(200);
+      const code = await w.invite({ ...w.ben, cookies: cookiesOf(again) });
+      expect((await signUp('iris', { inviteCode: code })).body.connectedWith.handle).toBe('ben');
+    });
+
+    it('stay when only a device is signed out', async () => {
+      const code = await w.invite(w.ben);
+      await w.call(w.ben, 'delete', '/api/auth/sessions').expect(200);
+      await w.call(null, 'get', `/api/nfc/invites/${code}`).expect(200);
     });
   });
 
@@ -290,7 +360,7 @@ describe('Your account', () => {
       const comments = await w.call(w.ana, 'get', `/api/posts/${anasPost}/comments`).expect(200);
       expect(comments.body.comments.map((c: { id: string }) => c.id)).toEqual([cleosComment]);
       const reply = await w.call(w.ana, 'get', `/api/posts/${cleosReply}`).expect(200);
-      expect(reply.body.post.replyingTo).toEqual({ originalInCircle: false, originalDeleted: true });
+      expect(reply.body.post.replyingTo).toEqual({ originalInCircle: false });
 
       // No trace of the person in any table
       const tables = w.srv.db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all() as { name: string }[];

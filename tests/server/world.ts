@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -204,6 +205,29 @@ export class World {
       })
     );
   }
+}
+
+/**
+ * Stops the server in the middle of something: the next check or hashing of this password or code
+ * waits until `goOn`. Everything else goes on, also another one with the same secret.
+ */
+export function holdNext(secret: string): { reached: Promise<void>; goOn: () => void } {
+  const scrypt = crypto.scrypt as (...args: any[]) => void;
+  let arrived = () => {};
+  let goOn = () => {};
+  const reached = new Promise<void>((done) => (arrived = done));
+  const released = new Promise<void>((done) => (goOn = done));
+  let taken = false;
+  vi.spyOn(crypto, 'scrypt').mockImplementation(((text: string, salt: unknown, size: number, options: unknown, done: any) => {
+    const isIt = !taken && text === secret;
+    taken ||= isIt;
+    scrypt(text, salt, size, options, (...result: unknown[]) => {
+      if (!isIt) return done(...result);
+      arrived();
+      void released.then(() => done(...result));
+    });
+  }) as never);
+  return { reached, goOn };
 }
 
 export function cookiesOf(res: request.Response): string[] {

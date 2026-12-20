@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { areConnected, getCircleIds } from './db.ts';
+import { areConnected } from './db.ts';
+import { asTyped, circleWithSelf, readerFor, readJson, wordsFor } from './handles.ts';
 
 /**
  * One rule for comments: you only ever see people in your own circle. Anyone else is "someone",
@@ -11,66 +12,103 @@ export type ReplyTo =
   | { kind: 'hidden' }
   | { kind: 'deleted' };
 
-/** Finds handles behind a bracket or quote too. The letters before an @ in an email address rule it out. */
-const HANDLE_RE = /(?<![a-z0-9_])@([a-z0-9_]{2,24})(?![a-z0-9_])/gi;
-const SOMEONE = '@someone';
-
 /** New on every start: names for hidden conversations mean nothing outside this viewer's app. */
 const THREAD_SECRET = crypto.randomBytes(32);
 
-export function circleWithSelf(db: DatabaseSync, userId: string): Set<string> {
-  return new Set([userId, ...getCircleIds(db, userId)]);
+interface CommentRow {
+  id: string;
+  author_id: string;
+  handle: string;
+  display_name: string;
+  type: 'text' | 'audio' | 'gif';
+  text: string | null;
+  reply_to_comment_id: string | null;
+  reply_to_target_id: string | null;
+  reply_to_author_id: string | null;
+  reply_to_name: string | null;
+  audio_json: string | null;
+  gif_json: string | null;
+  created_at: number;
 }
 
-/** A text as this viewer may read it, and the handles in it that they know. */
-export function wordsFor(
-  db: DatabaseSync,
-  visible: Set<string>,
-  text: string
-): { text: string; mentions: string[] } {
-  const byHandle = db.prepare('SELECT id FROM users WHERE handle = ?');
-  const mentions = new Set<string>();
-  const shown = text.replace(HANDLE_RE, (typed: string, handle: string) => {
-    const person = byHandle.get(handle) as { id: string } | undefined;
-    if (!person) return typed;
-    if (!visible.has(person.id)) return SOMEONE;
-    mentions.add(handle.toLowerCase());
-    return typed;
+/** All comments under a post, oldest first. */
+function commentsOf(db: DatabaseSync, postId: string): CommentRow[] {
+  return db
+    .prepare(
+      `SELECT c.*, u.handle, u.display_name FROM comments c JOIN users u ON u.id = c.author_id
+       WHERE c.post_id = ? ORDER BY c.created_at ASC, c.rowid ASC`
+    )
+    .all(postId) as unknown as CommentRow[];
+}
+
+type OldReply = Pick<CommentRow, 'author_id' | 'text' | 'reply_to_comment_id' | 'reply_to_name'>;
+
+/**
+ * Replies from the version before only keep the top comment of their conversation, and the first
+ * name of whoever was answered. Most texts also begin with the @handle. Returns the last comment
+ * of everybody this fits. Only when that is one person, it is known who was answered.
+ */
+function couldAnswer(reply: OldReply, before: CommentRow[]): CommentRow[] {
+  const inThread = before.filter((c) => (c.reply_to_comment_id ?? c.id) === reply.reply_to_comment_id);
+  const people = [...new Map(inThread.map((c) => [c.author_id, c])).values()];
+  const name = reply.reply_to_name?.trim().toLowerCase();
+  const handle = /^@([a-z0-9_]+)/i.exec(reply.text ?? '')?.[1].toLowerCase();
+
+  const named = people.filter((c) => {
+    const fullName = c.display_name.trim().toLowerCase();
+    return name === 'yourself' ? c.author_id === reply.author_id : name === fullName || name === fullName.split(/\s+/)[0];
   });
-  return { text: shown, mentions: [...mentions] };
+  const called = people.filter((c) => c.handle === handle);
+  if (!name && !called.length) return people;
+  if (!named.length) return called; // the name may have changed since
+  return called.length ? named.filter((c) => called.includes(c)) : named;
 }
 
-/** Replaces the handle of somebody who deleted their account in what others wrote. */
-export function forgetHandle(db: DatabaseSync, handle: string) {
-  const forget = (text: string) =>
-    text.replace(HANDLE_RE, (typed: string, found: string) => (found.toLowerCase() === handle ? SOMEONE : typed));
-  const written = [['comments', 'text'], ['posts', 'text'], ['posts', 'caption'], ['notifications', 'body']];
-  for (const [table, column] of written) {
-    const rows = db
-      .prepare(`SELECT id, ${column} AS words FROM ${table} WHERE instr(lower(${column}), ?) > 0`)
-      .all(`@${handle}`) as Array<{ id: string; words: string }>;
-    const save = db.prepare(`UPDATE ${table} SET ${column} = ? WHERE id = ?`);
-    for (const row of rows) save.run(forget(row.words), row.id);
-  }
-  // Two columns of older versions that nothing reads any more
-  db.prepare('UPDATE comments SET mentions_json = NULL, reply_to_name = NULL').run();
-}
-
-/** The comment somebody answers. One they cannot see is treated like one that does not exist. */
+/**
+ * The comment somebody answers. One they cannot see is treated like one that does not exist.
+ * `fromOlderApp` is what an app sends that does not know yet which comment in a conversation it was.
+ */
 export function findReplyTarget(
   db: DatabaseSync,
   postId: string,
   viewerId: string,
-  commentId: unknown
-): { id: string; authorId: string; topId: string } | null {
+  commentId: unknown,
+  fromOlderApp?: { name: string; text: string | null }
+): { topId: string; id: string | null; authorId: string | null } | null {
   if (typeof commentId !== 'string') return null;
-  const row = db
-    .prepare('SELECT id, author_id, reply_to_comment_id FROM comments WHERE id = ? AND post_id = ?')
-    .get(commentId.trim(), postId) as
-    | { id: string; author_id: string; reply_to_comment_id: string | null }
-    | undefined;
+  const all = commentsOf(db, postId);
+  const row = all.find((c) => c.id === commentId.trim());
   if (!row || !areConnected(db, viewerId, row.author_id)) return null;
-  return { id: row.id, authorId: row.author_id, topId: row.reply_to_comment_id ?? row.id };
+  if (row.reply_to_comment_id) return { topId: row.reply_to_comment_id, id: row.id, authorId: row.author_id };
+  if (!fromOlderApp) return { topId: row.id, id: row.id, authorId: row.author_id };
+  const fits = couldAnswer(
+    { author_id: viewerId, text: fromOlderApp.text, reply_to_comment_id: row.id, reply_to_name: fromOlderApp.name },
+    all.filter((c) => areConnected(db, viewerId, c.author_id))
+  );
+  const only = fits.length === 1 ? fits[0] : null;
+  return { topId: row.id, id: only?.id ?? null, authorId: only?.author_id ?? null };
+}
+
+/**
+ * Call it before a comment is deleted, so that the replies to it neither forget whom they answered
+ * nor seem to answer somebody else. `keepAuthor` is off when the whole account goes.
+ */
+export function rememberWhoWasAnswered(db: DatabaseSync, commentId: string, keepAuthor: boolean) {
+  const gone = db.prepare('SELECT post_id, author_id FROM comments WHERE id = ?').get(commentId) as
+    | { post_id: string; author_id: string }
+    | undefined;
+  if (!gone) return;
+  const author = keepAuthor ? gone.author_id : null;
+  db.prepare('UPDATE comments SET reply_to_author_id = ? WHERE reply_to_target_id = ?').run(author, commentId);
+
+  const all = commentsOf(db, gone.post_id);
+  const save = db.prepare('UPDATE comments SET reply_to_target_id = ?, reply_to_author_id = ? WHERE id = ?');
+  all.forEach((reply, i) => {
+    if (!reply.reply_to_comment_id || reply.reply_to_target_id) return;
+    const fits = couldAnswer(reply, all.slice(0, i));
+    // It was not clear who of several it was, and must not become clear only because one is gone
+    if (fits.some((c) => c.id === commentId)) save.run(commentId, fits.length === 1 ? author : null, reply.id);
+  });
 }
 
 export function countVisibleComments(db: DatabaseSync, postId: string, visible: Set<string>): number {
@@ -86,46 +124,51 @@ export function countVisibleComments(db: DatabaseSync, postId: string, visible: 
 /** The comments under a post that this viewer may see, oldest first. */
 export function listComments(db: DatabaseSync, postId: string, viewerId: string, onlyId?: string) {
   const visible = circleWithSelf(db, viewerId);
-  const all = db
-    .prepare('SELECT * FROM comments WHERE post_id = ? ORDER BY created_at ASC, rowid ASC')
-    .all(postId) as Record<string, unknown>[];
-  const authorOf = new Map(all.map((r) => [r.id as string, r.author_id as string]));
-  const canSee = (commentId: string) => visible.has(authorOf.get(commentId) ?? '');
+  const read = readerFor(db, visible);
+  const all = commentsOf(db, postId);
+  const byId = new Map(all.map((c) => [c.id, c]));
+  const canSee = (commentId: string) => visible.has(byId.get(commentId)?.author_id ?? '');
+
+  /** Whom this answers, or nothing when that is not clear: no name is better than a wrong one. */
+  const replyToOf = (c: CommentRow): ReplyTo | undefined => {
+    if (!c.reply_to_comment_id) return undefined;
+    let target = byId.get(c.reply_to_target_id ?? '');
+    if (!c.reply_to_target_id) {
+      const fits = couldAnswer(c, all.slice(0, all.indexOf(c)));
+      if (fits.length !== 1) return undefined;
+      target = fits[0];
+    }
+    if (target && visible.has(target.author_id)) {
+      return { kind: 'visible', commentId: target.id, authorId: target.author_id };
+    }
+    // To everybody else it stays "someone": that it is gone would be news about a stranger
+    return !target && visible.has(c.reply_to_author_id ?? '') ? { kind: 'deleted' } : { kind: 'hidden' };
+  };
 
   return all
-    .filter((r) => visible.has(r.author_id as string) && (!onlyId || r.id === onlyId))
-    .map((r) => {
-      const id = r.id as string;
-      const topId = r.reply_to_comment_id as string | null;
-      const audio = r.audio_json ? JSON.parse(r.audio_json as string) : undefined;
-      const words = r.text ? wordsFor(db, visible, r.text as string) : undefined;
-
-      let replyTo: ReplyTo | undefined;
-      if (topId) {
-        const targetId = (r.reply_to_target_id as string | null) ?? topId;
-        const authorId = authorOf.get(targetId);
-        if (!authorId) replyTo = { kind: 'deleted' };
-        else if (visible.has(authorId)) replyTo = { kind: 'visible', commentId: targetId, authorId };
-        else replyTo = { kind: 'hidden' };
-      }
+    .filter((c) => visible.has(c.author_id) && (!onlyId || c.id === onlyId))
+    .map((c) => {
+      const { id, reply_to_comment_id: topId } = c;
+      const audio = c.audio_json ? JSON.parse(c.audio_json) : undefined;
+      const words = c.text ? wordsFor(db, visible, c.text) : undefined;
 
       return {
         id,
-        authorId: r.author_id as string,
-        type: r.type as 'text' | 'audio' | 'gif',
+        authorId: c.author_id,
+        type: c.type,
         // Your own words stay as you typed them: changing them would tell you whose handle exists
-        text: r.author_id === viewerId ? ((r.text as string | null) ?? undefined) : words?.text,
+        text: c.author_id === viewerId ? (c.text ?? undefined) : words?.text,
         mentions: words?.mentions ?? [],
         /** Comments with the same threadId belong together, at the place of the first of them. */
         threadId: !topId ? id : canSee(topId) ? topId : hiddenThreadName(viewerId, topId),
-        replyTo,
+        replyTo: replyToOf(c),
         /** The top comment of the conversation, if this viewer can see it. Older apps group by it. */
         replyToCommentId: topId && canSee(topId) ? topId : undefined,
         audioUrl: audio?.audioUrl as string | undefined,
         audioDurationSec: audio?.durationSec as number | undefined,
         audioBars: audio?.bars as number[] | undefined,
-        gif: r.gif_json ? JSON.parse(r.gif_json as string) : undefined,
-        createdAt: Number(r.created_at),
+        gif: c.gif_json ? readJson(c.gif_json, c.author_id === viewerId ? asTyped : read) : undefined,
+        createdAt: Number(c.created_at),
       };
     });
 }

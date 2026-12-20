@@ -8,14 +8,17 @@ import {
   endSession,
   extractSessionToken,
   generateRecoveryCode,
+  getAuthenticatedUser,
   hashSecretAsync,
   hashSessionToken,
+  lockOthersOut,
   SlidingWindowLimiter,
   verifySecretAsync,
 } from './auth.ts';
-import { forgetHandle } from './comments.ts';
-import { getCircleIds, orderedPair } from './db.ts';
+import { rememberWhoWasAnswered } from './comments.ts';
+import { getCircleIds, inTransaction, orderedPair } from './db.ts';
 import { deleteWithMedia, mediaOf } from './deletion.ts';
+import { retireHandle } from './handles.ts';
 import type { MediaStorageManager } from './storage.ts';
 import type { LiveEventBus } from './updates.ts';
 
@@ -40,25 +43,49 @@ export function cleanDisplayName(raw: string): string {
 }
 
 export function mountAccountRoutes(app: Express, { db, storage, bus, limiter, requireAuth, isSecureReq }: Context) {
-  /** Asks for the password again. One limit for every route that does, so none of them helps guessing. */
-  async function confirmPassword(req: AuthedRequest, res: Response, password: unknown): Promise<boolean> {
+  const passwordHashOf = (userId: string) =>
+    (db.prepare('SELECT password_hash FROM users WHERE id = ?').get(userId) as { password_hash: string } | undefined)
+      ?.password_hash;
+
+  const refusePassword = (res: Response) =>
+    // 403, not 401: the person is still signed in
+    void res.status(403).json({ error: 'That password is not right', code: 'WRONG_PASSWORD' });
+
+  /**
+   * Checking and hashing take a moment, in which this device can be signed out or the password be
+   * changed somewhere else. So ask this after every wait, right before saving.
+   */
+  function isStillAllowed(req: AuthedRequest, res: Response, checkedHash: string): boolean {
+    if (!getAuthenticatedUser(db, req)) {
+      res.status(401).json({ error: 'Authentication required' });
+      return false;
+    }
+    if (passwordHashOf(req.user!.id) !== checkedHash) {
+      refusePassword(res);
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Asks for the password again and returns the hash it matched, or null after refusing. One limit
+   * for every route that does, so none of them helps guessing.
+   */
+  async function confirmPassword(req: AuthedRequest, res: Response, password: unknown): Promise<string | null> {
     const rl = limiter.check(`password:${req.user!.id}`, 10, 60_000);
     if (!rl.allowed) {
       res
         .status(429)
         .setHeader('Retry-After', String(rl.retryAfterSec))
         .json({ error: 'Too many attempts. Wait a minute and try again.' });
-      return false;
+      return null;
     }
-    const row = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(req.user!.id) as
-      | { password_hash: string }
-      | undefined;
-    if (!(await verifySecretAsync(typeof password === 'string' ? password : '', row?.password_hash))) {
-      // 403, not 401: the person is still signed in
-      res.status(403).json({ error: 'That password is not right', code: 'WRONG_PASSWORD' });
-      return false;
+    const stored = passwordHashOf(req.user!.id);
+    if (!stored || !(await verifySecretAsync(typeof password === 'string' ? password : '', stored))) {
+      refusePassword(res);
+      return null;
     }
-    return true;
+    return isStillAllowed(req, res, stored) ? stored : null;
   }
 
   app.post('/api/auth/password', requireAuth, async (req: AuthedRequest, res) => {
@@ -67,18 +94,34 @@ export function mountAccountRoutes(app: Express, { db, storage, bus, limiter, re
       res.status(400).json({ error: 'The new password needs 8 to 128 characters' });
       return;
     }
-    if (!(await confirmPassword(req, res, req.body?.currentPassword))) return;
+    const checked = await confirmPassword(req, res, req.body?.currentPassword);
+    if (!checked) return;
     const hash = await hashSecretAsync(next);
-    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, req.user!.id);
-    res.json({ ok: true, signedOut: endOtherSessions(db, req.user!.id, sessionHashOf(req)) });
+    if (!isStillAllowed(req, res, checked)) return;
+    const ended = inTransaction(db, () => {
+      db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, req.user!.id);
+      return lockOthersOut(db, req.user!.id, sessionHashOf(req));
+    });
+    res.json({ ok: true, ...ended });
   });
 
   app.post('/api/auth/recovery-code', requireAuth, async (req: AuthedRequest, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    if (!(await confirmPassword(req, res, req.body?.password))) return;
+    const { recovery_code_hash: before } = db
+      .prepare('SELECT recovery_code_hash FROM users WHERE id = ?')
+      .get(req.user!.id) as { recovery_code_hash: string };
+    const checked = await confirmPassword(req, res, req.body?.password);
+    if (!checked) return;
     const recoveryCode = generateRecoveryCode();
     const hash = await hashSecretAsync(recoveryCode);
-    db.prepare('UPDATE users SET recovery_code_hash = ? WHERE id = ?').run(hash, req.user!.id);
+    if (!isStillAllowed(req, res, checked)) return;
+    const saved = db
+      .prepare('UPDATE users SET recovery_code_hash = ? WHERE id = ? AND recovery_code_hash IS ?')
+      .run(hash, req.user!.id, before);
+    if (Number(saved.changes) === 0) {
+      res.status(409).json({ error: 'A new recovery code was made just now. Use that one, or try again.' });
+      return;
+    }
     res.json({ recoveryCode });
   });
 
@@ -113,7 +156,7 @@ export function mountAccountRoutes(app: Express, { db, storage, bus, limiter, re
       res.status(404).json({ error: 'That device is not signed in any more' });
       return;
     }
-    endSession(db, row.token_hash);
+    endSession(db, req.user!.id, row.token_hash);
     res.json({ ok: true });
   });
 
@@ -145,7 +188,10 @@ export function mountAccountRoutes(app: Express, { db, storage, bus, limiter, re
       ).run(id, id);
       db.prepare('UPDATE posts SET replying_to_author_id = NULL WHERE replying_to_author_id = ?').run(id);
       db.prepare('DELETE FROM waitlist_signups WHERE joined_user_id = ?').run(id);
-      forgetHandle(db, handle);
+      const comments = db.prepare('SELECT id FROM comments WHERE author_id = ?').all(id) as Array<{ id: string }>;
+      for (const comment of comments) rememberWhoWasAnswered(db, comment.id, false);
+      db.prepare('UPDATE comments SET reply_to_author_id = NULL WHERE reply_to_author_id = ?').run(id);
+      retireHandle(db, handle);
       db.prepare('DELETE FROM users WHERE id = ?').run(id); // everything else hangs off this row
     });
     for (const friend of friends) {

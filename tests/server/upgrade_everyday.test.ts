@@ -54,7 +54,8 @@ const V4 = `
   INSERT INTO comments (id, post_id, author_id, type, text, created_at) VALUES
     ('cmt_1', 'post_1', 'u_b', 'text', 'First', 20), ('cmt_2', 'post_1', 'u_b', 'text', 'Second', 30);
   INSERT INTO comments (id, post_id, author_id, type, text, reply_to_comment_id, reply_to_name, created_at) VALUES
-    ('cmt_3', 'post_1', 'u_a', 'text', 'Answer', 'cmt_2', 'Ben', 35);
+    ('cmt_3', 'post_1', 'u_a', 'text', 'Answer', 'cmt_2', 'Ben', 35),
+    ('cmt_4', 'post_1', 'u_b', 'text', '@ana Thanks', 'cmt_2', 'Ana', 36);
   INSERT INTO daily_prompts VALUES ('prompt_1', 'Where are you?', 10, 40, 50);
   INSERT INTO prompt_responses VALUES ('pr_1', 'prompt_1', 'u_a', 'photo', '/media/x.jpg', NULL, NULL, 41);
   INSERT INTO prompt_visual_replies VALUES ('pvr_1', 'pr_1', 'u_b', 'photo', '/media/y.jpg', NULL, 42);
@@ -147,9 +148,14 @@ describe('Upgrading a database people already use', () => {
       // New posts of friends are on without anybody having to switch them on
       const prefs = await as(request(srv.app).get('/api/notifications/prefs')).expect(200);
       expect(prefs.body).toMatchObject({ prefs: { newPosts: true }, postsOffFor: [] });
-      // Replies from before know the top comment only, and that is who they answer
+      // Replies from before only point to the top comment, which is not always the one they answer
       const old = await as(request(srv.app).get('/api/posts/post_1/comments')).expect(200);
-      expect(old.body.comments[2].replyTo).toEqual({ kind: 'visible', commentId: 'cmt_2', authorId: 'u_b' });
+      expect(old.body.comments.map((c: { replyTo: unknown }) => c.replyTo)).toEqual([
+        undefined,
+        undefined,
+        { kind: 'visible', commentId: 'cmt_2', authorId: 'u_b' },
+        { kind: 'visible', commentId: 'cmt_3', authorId: 'u_a' },
+      ]);
       await as(request(srv.app).delete('/api/posts/post_1/comments/cmt_1')).expect(403); // Ben wrote it
       await request(srv.app)
         .delete('/api/posts/post_1/comments/cmt_1')

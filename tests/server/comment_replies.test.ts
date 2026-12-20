@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { Person, World } from './world.ts';
+import { PASSWORD, Person, World } from './world.ts';
 
 /**
  * Ben knows Ana and Dan. Ana and Dan do not know each other, so on Ben's posts each of them
@@ -122,6 +122,29 @@ describe('Replies between people who do not share the same friends', () => {
     expect((await w.activity(w.dan)).notifications).toEqual([]);
   });
 
+  it('never points to a comment under another post', async () => {
+    const elsewhere = await w.comment(w.cleo, await w.post(w.ben, { type: 'discussion', text: 'Other' }), 'Over here');
+    w.srv.db.exec('DELETE FROM notifications');
+    const sent = await w
+      .call(w.ana, 'post', `/api/posts/${postId}/comments`)
+      .send({ type: 'text', text: 'Hm', replyToCommentId: elsewhere })
+      .expect(201);
+    expect([sent.body.comment.replyTo, sent.body.comment.threadId]).toEqual([undefined, sent.body.comment.id]);
+    expect((await w.activity(w.cleo)).notifications).toEqual([]);
+  });
+
+  it('does not tell somebody who sees "someone" that this person deleted the comment or the account', async () => {
+    const dan1 = await w.comment(w.dan, postId, 'One');
+    await reply(w.ben, dan1, 'Yes');
+    await reply(w.ben, await w.comment(w.dan, postId, 'Two'), 'And yes');
+    const before = (await read(w.ana)).text;
+    await w.call(w.dan, 'delete', `/api/posts/${postId}/comments/${dan1}`).expect(200);
+    expect((await read(w.ana)).text).toBe(before);
+    expect((await comments(w.ben))[0].replyTo).toEqual({ kind: 'deleted' });
+    await w.call(w.dan, 'post', '/api/account/delete').send({ password: PASSWORD }).expect(200);
+    expect((await read(w.ana)).text).toBe(before);
+  });
+
   it('says so when the original was deleted, and keeps the rest of the conversation together', async () => {
     const cleo1 = await w.comment(w.cleo, postId, 'Hi');
     const ben1 = await reply(w.ben, cleo1, 'Hello');
@@ -163,14 +186,14 @@ describe('Replies between people who do not share the same friends', () => {
     for (const secret of ['ben', w.ben.id, ben1]) expect(res.text.toLowerCase()).not.toContain(secret.toLowerCase());
   });
 
-  it('leaves your own words, other words with an @, and email addresses as they were typed', async () => {
-    await w.comment(w.ana, postId, 'Ask @dan or @nobody_here, or write to soup@dan.example');
+  it('leaves your own words, other words with an @, and ordinary email addresses as they were typed', async () => {
+    await w.comment(w.ana, postId, 'Ask @dan or @nobody_here, or write to soup@kitchen.example');
     // Ana typed it herself. Changing it would tell her that a person called dan exists.
     expect((await comments(w.ana))[0]).toMatchObject({
-      text: 'Ask @dan or @nobody_here, or write to soup@dan.example',
+      text: 'Ask @dan or @nobody_here, or write to soup@kitchen.example',
       mentions: [],
     });
-    expect((await comments(w.cleo))[0].text).toBe('Ask @someone or @nobody_here, or write to soup@dan.example');
+    expect((await comments(w.cleo))[0].text).toBe('Ask @someone or @nobody_here, or write to soup@kitchen.example');
     expect((await comments(w.ben))[0].mentions).toEqual(['dan']);
   });
 
@@ -213,6 +236,163 @@ describe('Replies between people who do not share the same friends', () => {
       .call(null, 'post', '/api/auth/register')
       .send({ handle: 'Someone', displayName: 'X', password: 'Password123!', inviteCode: await w.invite(w.ana) });
     expect(res.status).toBe(409);
+  });
+});
+
+/**
+ * The version before kept only the top comment of a conversation with a reply, and the first name
+ * of whoever was answered. The app put "@handle " in front of the text, which people could remove.
+ */
+describe('Who a reply from the version before was for', () => {
+  let w: World;
+  let postId: string;
+  let clock = 1000;
+  beforeEach(async () => {
+    w = await World.create();
+    await w.befriend(w.cleo, w.dan); // so Dan is a stranger to Ana only
+    postId = await w.post(w.ben, { type: 'discussion', text: 'Who is coming?' });
+  });
+  afterEach(() => w.close());
+
+  /** Stores a comment the way that version did. */
+  const old = (who: Person, text: string | null, top?: string, name?: string) => {
+    const id = `cmt_old${clock}`;
+    w.srv.db
+      .prepare(
+        `INSERT INTO comments (id, post_id, author_id, type, text, mentions_json, reply_to_comment_id, reply_to_name, audio_json, gif_json, created_at)
+         VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, NULL, ?)`
+      )
+      .run(
+        id, postId, who.id, text === null ? 'audio' : 'text', text, top ?? null, name ?? null,
+        text === null ? '{"audioUrl":"/media/x.m4a","durationSec":2,"bars":[]}' : null, clock++
+      );
+    return id;
+  };
+  const labelsFor = async (who: Person) =>
+    Object.fromEntries(
+      (await w.call(who, 'get', `/api/posts/${postId}/comments`).expect(200)).body.comments.map((c: any) => [c.id, c.replyTo])
+    );
+  const to = (commentId: string, who: Person) => ({ kind: 'visible', commentId, authorId: who.id });
+  const someone = { kind: 'hidden' };
+
+  it('is the person who was named, not the one who started the conversation', async () => {
+    const cleo1 = old(w.cleo, 'Me');
+    const ben1 = old(w.ben, '@cleo great', cleo1, 'Cleo');
+    const dan1 = old(w.dan, '@ben me too', cleo1, 'Ben');
+    const ana1 = old(w.ana, 'And me', cleo1, 'Ben'); // took the handle out
+    const ben2 = old(w.ben, null, cleo1, 'Dan'); // a recording
+    const cleo2 = old(w.cleo, 'So many!', cleo1, 'yourself');
+
+    expect(await labelsFor(w.cleo)).toEqual({
+      [cleo1]: undefined,
+      [ben1]: to(cleo1, w.cleo),
+      [dan1]: to(ben1, w.ben),
+      [ana1]: to(ben1, w.ben),
+      [ben2]: to(dan1, w.dan),
+      [cleo2]: to(cleo1, w.cleo),
+    });
+    // Ana does not know Dan
+    expect(await labelsFor(w.ana)).toEqual({
+      [cleo1]: undefined,
+      [ben1]: to(cleo1, w.cleo),
+      [ana1]: to(ben1, w.ben),
+      [ben2]: someone,
+      [cleo2]: to(cleo1, w.cleo),
+    });
+  });
+
+  it('is found by the last thing that person said before it', async () => {
+    const cleo1 = old(w.cleo, 'Me');
+    old(w.ben, 'One', cleo1, 'Cleo');
+    const ben2 = old(w.ben, 'Two', cleo1, 'Cleo');
+    const ana1 = old(w.ana, '@ben both?', cleo1, 'Ben');
+    old(w.ben, 'Three', cleo1, 'Ana');
+    expect((await labelsFor(w.ana))[ana1]).toEqual(to(ben2, w.ben));
+  });
+
+  it('is left open when two people fit, and the handle settles it when it is there', async () => {
+    const other = await w.join('benny', 'Ben Other');
+    await w.befriend(w.ben, other);
+    await w.befriend(w.ana, other);
+    const cleo1 = old(w.cleo, 'Me');
+    old(w.ben, 'Hi', cleo1, 'Cleo');
+    const benny1 = old(other, 'Ho', cleo1, 'Cleo');
+    const which = old(w.ana, 'Nice', cleo1, 'Ben');
+    const clear = old(w.ana, '@benny nice', cleo1, 'Ben');
+    const labels = await labelsFor(w.ana);
+    expect([labels[which], labels[clear]]).toEqual([undefined, to(benny1, other)]);
+  });
+
+  it('is left open when the name and the handle do not fit together, or nothing fits', async () => {
+    const cleo1 = old(w.cleo, 'Me');
+    const ben1 = old(w.ben, 'Hi', cleo1, 'Cleo');
+    const both = old(w.ana, '@ben look what she wrote', cleo1, 'Cleo');
+    const nobody = old(w.ana, 'Hm', cleo1, 'Zoe');
+    const renamed = old(w.ana, '@ben Hm', cleo1, 'Benjamin'); // he has changed his name since
+    const labels = await labelsFor(w.ana);
+    expect([labels[both], labels[nobody], labels[renamed]]).toEqual([undefined, undefined, to(ben1, w.ben)]);
+  });
+
+  it('stays the same when what it answers is deleted: nobody else takes that place', async () => {
+    const other = await w.join('benny', 'Ben Other');
+    await w.befriend(w.ben, other);
+    await w.befriend(w.ana, other);
+    const cleo1 = old(w.cleo, 'Me');
+    const ben1 = old(w.ben, 'Hi', cleo1, 'Cleo');
+    const dan1 = old(w.dan, 'Hey', cleo1, 'Cleo');
+    old(other, 'Ho', cleo1, 'Cleo');
+    const toBen = old(w.ana, '@ben nice', cleo1, 'Ben');
+    const unclear = old(w.ana, 'Nice', cleo1, 'Ben');
+    const toCleo = old(w.ben, '@cleo nice', cleo1, 'Cleo');
+    const toDan = old(w.cleo, '@dan nice', cleo1, 'Dan');
+    for (const [who, id] of [[w.ben, ben1], [w.dan, dan1], [w.cleo, cleo1]] as const) {
+      await w.call(who, 'delete', `/api/posts/${postId}/comments/${id}`).expect(200);
+    }
+    const deleted = { kind: 'deleted' };
+    const anas = await labelsFor(w.ana);
+    expect([anas[toBen], anas[unclear], anas[toCleo]]).toEqual([deleted, someone, deleted]);
+    expect(anas[toDan]).toEqual(someone); // she does not know him, so she does not learn that he deleted something
+    expect((await labelsFor(w.ben))[toDan]).toEqual(deleted);
+  });
+
+  it('stays the same when that person deletes their account', async () => {
+    const other = await w.join('benny', 'Ben Other');
+    for (const friend of [w.ben, w.ana, w.cleo]) await w.befriend(friend, other);
+    const cleo1 = old(w.cleo, 'Me');
+    old(other, 'Ho', cleo1, 'Cleo');
+    old(w.dan, 'Hey', cleo1, 'Cleo');
+    const toBenny = old(w.ana, '@benny nice', cleo1, 'Ben');
+    const toDan = old(w.cleo, 'Nice', cleo1, 'Dan');
+    const newToBenny = await w.comment(w.ana, postId, {
+      type: 'text', text: 'New', replyToCommentId: await w.comment(other, postId, 'New one'),
+    });
+    old(w.ben, 'I am the other one', cleo1, 'Cleo');
+    for (const who of [other, w.dan]) {
+      await w.call(who, 'post', '/api/account/delete').send({ password: PASSWORD }).expect(200);
+    }
+    const labels = await labelsFor(w.cleo);
+    expect([labels[toBenny], labels[toDan], labels[newToBenny]]).toEqual([someone, someone, someone]);
+  });
+
+  it('is found at once for an app that is still the old one', async () => {
+    const cleo1 = await w.comment(w.cleo, postId, 'Me');
+    const ana1 = await w.comment(w.ana, postId, { type: 'text', text: 'Me too', replyToCommentId: cleo1 });
+    w.srv.db.exec('DELETE FROM notifications');
+    const send = async (text: string, replyToName: string) =>
+      (
+        await w
+          .call(w.ben, 'post', `/api/posts/${postId}/comments`)
+          .send({ type: 'text', text, replyToCommentId: cleo1, replyToName })
+          .expect(201)
+      ).body.comment;
+
+    expect((await send('@ana great', 'Ana')).replyTo).toEqual(to(ana1, w.ana));
+    expect((await send('Great', 'Cleo')).replyTo).toEqual(to(cleo1, w.cleo));
+    const unclear = await send('Hm', 'Zoe');
+    expect([unclear.replyTo, unclear.threadId]).toEqual([undefined, cleo1]);
+    const heard = async (who: Person) => (await w.activity(who)).notifications.map((n) => n.body);
+    expect(await heard(w.ana)).toEqual(['Ben Friend mentioned you in a comment']);
+    expect(await heard(w.cleo)).toEqual(['Ben Friend replied to your comment: "Great"']);
   });
 });
 

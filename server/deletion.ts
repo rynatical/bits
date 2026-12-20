@@ -2,8 +2,9 @@ import type { Express, RequestHandler, Response } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import type { AuthedRequest } from './app.ts';
 import type { CaptionWriter } from './captions.ts';
-import { circleWithSelf, countVisibleComments } from './comments.ts';
+import { countVisibleComments, rememberWhoWasAnswered } from './comments.ts';
 import { areConnected, inTransaction } from './db.ts';
+import { circleWithSelf } from './handles.ts';
 import type { MediaStorageManager } from './storage.ts';
 import type { LiveEventBus } from './updates.ts';
 
@@ -44,8 +45,8 @@ export function mediaOf(db: DatabaseSync, table: MediaTable, where: string, ...p
 }
 
 /**
- * Deletes rows and, once that is final, the files only they used. A file that another post, comment
- * or prompt answer still shows stays.
+ * Deletes rows, and then those of `files` that no other row uses. From the moment the rows are gone
+ * nobody can open the files, so the person hears "deleted" also when the disk needs another try.
  */
 export async function deleteWithMedia(
   db: DatabaseSync,
@@ -53,16 +54,38 @@ export async function deleteWithMedia(
   files: string[],
   deleteRows: () => void
 ) {
-  const unused = inTransaction(db, () => {
+  inTransaction(db, () => {
     deleteRows();
     const tables = Object.keys(MEDIA_COLUMNS) as MediaTable[];
     const used = files.length ? new Set(tables.flatMap((table) => mediaOf(db, table, '1'))) : new Set<string>();
-    const gone = files.filter((key) => !used.has(key));
     const forget = db.prepare('DELETE FROM media_objects WHERE media_key = ?');
-    for (const key of gone) forget.run(key);
-    return gone;
+    for (const key of files) {
+      if (used.has(key)) continue;
+      forget.run(key);
+      queueRemoval(db, key);
+    }
   });
-  for (const key of unused) await storage.deleteMedia(key);
+  await removeQueuedFiles(db, storage, files);
+}
+
+export function queueRemoval(db: DatabaseSync, mediaKey: string) {
+  db.prepare('INSERT OR IGNORE INTO media_removals (media_key, queued_at) VALUES (?, ?)').run(mediaKey, Date.now());
+}
+
+/** Removes the files on the list, or only those of `files` that are on it. What fails stays there for the next try. */
+export async function removeQueuedFiles(db: DatabaseSync, storage: MediaStorageManager, files?: string[]) {
+  const queued = db
+    .prepare('SELECT media_key FROM media_removals WHERE media_key NOT IN (SELECT media_key FROM media_objects)')
+    .all() as Array<{ media_key: string }>;
+  for (const { media_key: key } of queued) {
+    if (files && !files.includes(key)) continue;
+    try {
+      await storage.deleteMedia(key);
+      db.prepare('DELETE FROM media_removals WHERE media_key = ?').run(key);
+    } catch (err) {
+      console.error(`[bits] Could not remove the deleted file ${key}, will try again:`, err);
+    }
+  }
 }
 
 interface Context {
@@ -149,6 +172,7 @@ export function mountDeletionRoutes(app: Express, { db, storage, bus, captions, 
     if (refuse(req, res, seesPost || row?.author_id === myId ? row?.author_id : undefined, 'Comment')) return;
 
     await deleteWithMedia(db, storage, mediaOf(db, 'comments', 'id = ?', commentId), () => {
+      rememberWhoWasAnswered(db, commentId, true);
       db.prepare('DELETE FROM notifications WHERE target_comment_id = ?').run(commentId);
       db.prepare('DELETE FROM comments WHERE id = ?').run(commentId); // replies to it stay
     });
