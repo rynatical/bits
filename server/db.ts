@@ -107,7 +107,8 @@ export function openBitsDatabase(dataDir: string): DatabaseSync {
       mime_type TEXT NOT NULL,
       auth_source TEXT NOT NULL,
       size_bytes INTEGER NOT NULL,
-      created_at INTEGER NOT NULL
+      created_at INTEGER NOT NULL,
+      client_id TEXT -- made up by the phone for one save of a profile picture, to recognise it by
     );
     CREATE INDEX IF NOT EXISTS idx_media_owner ON media_objects(owner_id);
 
@@ -248,6 +249,9 @@ export function openBitsDatabase(dataDir: string): DatabaseSync {
   const userColumns = db.prepare("SELECT name FROM pragma_table_info('users')").all() as { name: string }[];
   if (!userColumns.some((c) => c.name === 'avatar_key')) {
     db.exec('ALTER TABLE users ADD COLUMN avatar_key TEXT;');
+  }
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('media_objects') WHERE name = 'client_id'").get()) {
+    db.exec('ALTER TABLE media_objects ADD COLUMN client_id TEXT;');
   }
 
   db.exec('PRAGMA user_version = 5;');

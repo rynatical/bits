@@ -26,12 +26,19 @@ const TECHNICAL = /jpe?g|png|px|\bKB\b|\bMB\b|upload|server|crop|avatar|HTTP|fet
 const button = (name: string | RegExp) => screen.queryByRole('button', { name });
 const tap = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }));
 
+interface Sent {
+  method: string;
+  url: string;
+  body: unknown;
+  signal?: AbortSignal | null;
+  saveId: string | null;
+}
 /** What each change gets, in order; the last one stays. Requests go through the app's own client. */
-type Answer = (signal?: AbortSignal | null) => Promise<Response>;
+type Answer = (request: Sent) => Promise<Response>;
 let answers: Answer[];
-/** What the server says when asked who you are. */
-let you: Answer;
-let requests: { method: string; url: string; body: unknown; signal?: AbortSignal | null }[];
+/** What the server says when asked for the picture it has now. */
+let now: () => Promise<Response>;
+let requests: Sent[];
 const sent = (method: string) => requests.filter((r) => r.method === method);
 
 const bits = (status: number, body: unknown): Answer => async () =>
@@ -41,12 +48,19 @@ const notBits = (status: number, body: string): Answer => async () => new Respon
 const noConnection: Answer = async () => {
   throw new TypeError('Failed to fetch');
 };
-const hangs: Answer = (signal) =>
+const SAVES: Answer = (request) => bits(200, { user: SAVED, saveId: request.saveId })(request);
+const hangs: Answer = ({ signal }) =>
   new Promise((_, reject) => {
     const stopped = () => reject(new DOMException('The user aborted a request.', 'AbortError'));
     if (signal?.aborted) stopped();
     signal?.addEventListener('abort', stopped);
   });
+
+const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { 'x-bits-app': '1' } });
+/** The server got the last picture this phone sent, but the phone never heard of it. */
+const HAS_OURS = async () => json({ user: SAVED, saveId: sent('PUT').at(-1)!.saveId });
+/** Somebody saved a picture on another phone with the same account. */
+const HAS_ANOTHER = async () => json({ user: { id: 'maya', avatarUrl: '/media/other.jpg' }, saveId: 'the-other-phone' });
 
 /** jsdom has no image decoder, canvas or layout: these stand in for them. */
 const CIRCLE = { left: 40, top: 200, width: 300, height: 300 };
@@ -55,12 +69,15 @@ let canvases: HTMLCanvasElement[];
 const JPEG = new Blob(['only pixels'], { type: 'image/jpeg' });
 
 beforeEach(() => {
-  answers = [bits(200, { user: SAVED })];
+  answers = [SAVES];
   requests = [];
   vi.stubGlobal('fetch', (url: string, init: RequestInit = {}) => {
-    if (url === '/api/auth/me') return you(init.signal);
-    requests.push({ method: init.method ?? 'GET', url, body: init.body, signal: init.signal });
-    return (answers.length > 1 ? answers.shift()! : answers[0])(init.signal);
+    const method = init.method ?? 'GET';
+    if (method === 'GET' && url === '/api/profile/avatar') return now();
+    const saveId = new Headers(init.headers).get('X-Bits-Save-Id');
+    const request = { method, url, body: init.body, signal: init.signal, saveId };
+    requests.push(request);
+    return (answers.length > 1 ? answers.shift()! : answers[0])(request);
   });
   let photos = 0;
   URL.createObjectURL = vi.fn(() => `blob:http://localhost/photo-${++photos}`);
@@ -91,7 +108,7 @@ afterEach(() => {
 });
 
 function open(person = MAYA) {
-  you = bits(200, { user: { id: person.id, avatarUrl: person.avatarUrl } });
+  now = async () => json({ user: { id: person.id, avatarUrl: person.avatarUrl } });
   const props = { person, onClose: vi.fn(), onSaved: vi.fn() };
   return { ...props, ...render(<EditAvatarSheet {...props} />) };
 }
@@ -263,7 +280,7 @@ describe('saving the picture', () => {
     ['a text comes from in front of bits', notBits(429, '{"error":"rate_limited: zone 4f2a"}'), LATER],
     ['the sign-in has ended', bits(401, { error: 'Authentication required' }), "You're signed out. Sign in again to change your picture."],
   ])('keeps the photo and says what to do when %s', async (_when, answer, words) => {
-    answers = [answer, bits(200, { user: SAVED })];
+    answers = [answer, SAVES];
     const { onSaved, onClose } = open(WITH_PICTURE);
     choosePhoto();
     tap('Save');
@@ -383,10 +400,8 @@ describe('removing the picture', () => {
 });
 
 describe('a request that hangs', () => {
-  const SAYS_SAVED: Answer = bits(200, { user: SAVED });
-
   it('stops saving on Cancel, and can save the same photo after all', async () => {
-    answers = [hangs, bits(200, { user: SAVED })];
+    answers = [hangs, SAVES];
     const { onSaved, onClose } = open(WITH_PICTURE);
     choosePhoto();
     tap('Save');
@@ -423,9 +438,10 @@ describe('a request that hangs', () => {
   it.each(['Keep editing', 'Discard'])('shows the new picture when the server had it before Cancel (%s)', async (reply) => {
     answers = [hangs];
     const { onSaved } = open(WITH_PICTURE);
-    you = SAYS_SAVED;
+    now = HAS_OURS;
     choosePhoto();
     tap('Save');
+    await waitFor(() => expect(sent('PUT')).toHaveLength(1));
     tap('Cancel');
     tap(reply);
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith(SAVED));
@@ -436,14 +452,15 @@ describe('a request that hangs', () => {
     answers = [hangs];
     const { onSaved } = open();
     const asked = vi.fn(() => new Promise<Response>((resolve) => (late = resolve)));
-    you = asked;
+    now = asked;
     choosePhoto();
     tap('Save');
+    await waitFor(() => expect(sent('PUT')).toHaveLength(1));
     tap('Cancel');
     tap('Discard');
     await waitFor(() => expect(asked).toHaveBeenCalledOnce());
     choosePhoto();
-    await act(async () => late(await SAYS_SAVED()));
+    await act(async () => late(await HAS_OURS()));
     expect(onSaved).not.toHaveBeenCalled();
     expect(thePhoto()).toBeInTheDocument();
   });
@@ -456,7 +473,7 @@ describe('a request that hangs', () => {
     tap('Save');
     await waitFor(() => expect(sent('PUT')).toHaveLength(1));
     unmount(); // signed out meanwhile: this must not bring the person back
-    await act(async () => late(await SAYS_SAVED()));
+    await act(async () => late(await SAVES(sent('PUT')[0])));
     expect(onSaved).not.toHaveBeenCalled();
   });
 
@@ -472,7 +489,7 @@ describe('a request that hangs', () => {
       expect(button('Save')).toBeEnabled();
       expect(onSaved).not.toHaveBeenCalled();
 
-      you = SAYS_SAVED;
+      now = HAS_OURS;
       tap('Save');
       await act(async () => void (await vi.advanceTimersByTimeAsync(30_000)));
       expect(onSaved).toHaveBeenCalledWith(SAVED);
@@ -490,6 +507,101 @@ describe('a request that hangs', () => {
     tap('Close');
     expect(onClose).toHaveBeenCalledOnce();
     expect(sent('DELETE')[0].signal?.aborted).toBe(true);
+  });
+});
+
+describe('two phones with the same account', () => {
+  const FAILED = "Your picture couldn't be saved. Check your connection and try again.";
+
+  it.each([
+    ['its own id', HAS_ANOTHER],
+    ['no id, from an older version of the app', async () => json({ user: { id: 'maya', avatarUrl: '/media/other.jpg' } })],
+  ])('keeps the photo when the connection drops and the other phone saved one with %s', async (_id, theirs) => {
+    answers = [noConnection, SAVES];
+    const { onSaved, onClose } = open(WITH_PICTURE);
+    const asked = (now = vi.fn(theirs));
+    choosePhoto('camera');
+    tap('Save');
+    expect((await screen.findByRole('alert')).textContent).toBe(FAILED);
+    await waitFor(() => expect(asked).toHaveBeenCalledOnce());
+    await act(async () => {});
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(thePhoto()).toBeInTheDocument();
+
+    tap('Save');
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(SAVED));
+    const [first, second] = sent('PUT').map((r) => r.saveId);
+    expect(second).not.toBe(first); // or the first save would pass for the second one
+  });
+
+  it('keeps the photo when the save takes too long and the other phone saved one meanwhile', async () => {
+    vi.useFakeTimers();
+    try {
+      answers = [hangs];
+      const { onSaved } = open(WITH_PICTURE);
+      now = HAS_ANOTHER;
+      choosePhoto('camera');
+      tap('Save');
+      await act(async () => void (await vi.advanceTimersByTimeAsync(31_000)));
+      expect(screen.getByRole('alert').textContent).toBe(FAILED);
+      expect(onSaved).not.toHaveBeenCalled();
+      expect(thePhoto()).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the photo when the other phone replaced it before the answer came', async () => {
+    answers = [() => HAS_ANOTHER()];
+    const { onSaved } = open(WITH_PICTURE);
+    choosePhoto();
+    tap('Save');
+    expect((await screen.findByRole('alert')).textContent).toBe("Your picture couldn't be saved. Try again.");
+    expect(button('Save')).toBeEnabled();
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(thePhoto()).toBeInTheDocument();
+  });
+
+  it.each<[string, Answer, string]>([
+    ['the request fails', noConnection, "Your picture couldn't be removed. Check your connection and try again."],
+    ['the answer comes', () => HAS_ANOTHER(), "Your picture couldn't be removed. Try again."],
+  ])('does not call a picture removed when there is a new one by the time %s', async (_when, answer, words) => {
+    answers = [answer];
+    const { onSaved, onClose } = open(WITH_PICTURE);
+    now = HAS_ANOTHER;
+    tap('Remove picture');
+    tap('Remove');
+    expect((await screen.findByRole('alert')).textContent).toBe(words);
+    await act(async () => {});
+    expect([onSaved, onClose].map((fn) => fn.mock.calls.length)).toEqual([0, 0]);
+    expect(button('Remove picture')).toBeEnabled();
+  });
+
+  it('calls it removed when only the answer got lost', async () => {
+    answers = [noConnection];
+    const { onSaved } = open(WITH_PICTURE);
+    now = async () => json({ user: REMOVED });
+    tap('Remove picture');
+    tap('Remove');
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(REMOVED));
+  });
+
+  it('leaves it to the second try when news about the first one comes late', async () => {
+    let late = (_: Response) => {};
+    answers = [noConnection, hangs];
+    const { onSaved } = open(WITH_PICTURE);
+    now = () => new Promise((resolve) => (late = resolve));
+    choosePhoto();
+    tap('Save');
+    await screen.findByRole('alert');
+    fireEvent.change(screen.getByRole('slider', { name: 'Zoom' }), { target: { value: '2' } }); // not the same picture any more
+    const arrived = HAS_OURS();
+    tap('Save');
+    await waitFor(() => expect(sent('PUT')).toHaveLength(2));
+    await act(async () => late(await arrived));
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(button(/Saving/)).toBeInTheDocument();
   });
 });
 

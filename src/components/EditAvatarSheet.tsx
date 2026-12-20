@@ -1,13 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion, useDragControls } from 'framer-motion';
 import { Camera, Image as ImageIcon, Loader2, Trash2, X } from 'lucide-react';
-import { ApiUser, bitsApi, BitsApiError } from '../api/client';
+import { ApiUser, AvatarAnswer, bitsApi, BitsApiError } from '../api/client';
 import { Friend } from '../types';
 import { CENTERED, coverSize, Crop, drawAvatar, MAX_ZOOM, moveCrop, PhotoSize, zoomCrop } from '../utils/avatarCrop';
 import { playSoftTap } from '../utils/sound';
 import { DiscardDialog, useAskBeforeLeaving } from './DiscardDialog';
 
 const SAVE_TIMEOUT_MS = 30_000;
+
+const newSaveId = () =>
+  Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('');
 
 interface EditAvatarSheetProps {
   person: Friend;
@@ -53,21 +56,27 @@ export const EditAvatarSheet: React.FC<EditAvatarSheetProps> = ({ person, onClos
     setPhotoUrl(URL.createObjectURL(file));
   };
 
-  const run = async (what: 'saved' | 'removed', request: (signal: AbortSignal) => Promise<{ user: ApiUser }>) => {
+  const run = async (
+    what: 'saved' | 'removed',
+    request: (saveId: string, signal: AbortSignal) => Promise<AvatarAnswer>
+  ) => {
     if (running.current) return;
     const abort = new AbortController();
     running.current = abort;
     playSoftTap();
     setError(null);
     setBusy(true);
-    const before = person.avatarUrl;
-    const done = (user: ApiUser) => {
+    const saveId = newSaveId();
+    /** Finishes if this very change is what the server has now, and not one made on another phone. */
+    const finish = (now: AvatarAnswer): boolean => {
+      if (what === 'saved' ? now.saveId !== saveId : now.user.avatarUrl) return false;
       const { open, photoUrl: placing } = here.current;
-      if (open && (!placing || placing === photoUrl)) onSaved(user); // closes the sheet, so not over a newer photo
+      if (open && (!placing || placing === photoUrl)) onSaved(now.user); // closes the sheet, so not over a newer photo
+      return true;
     };
     const timer = window.setTimeout(() => abort.abort(), SAVE_TIMEOUT_MS);
     try {
-      done((await request(abort.signal)).user);
+      if (!finish(await request(saveId, abort.signal))) throw new Error('Another phone changed it since');
     } catch (err: unknown) {
       if (running.current === abort) {
         running.current = null;
@@ -76,8 +85,8 @@ export const EditAvatarSheet: React.FC<EditAvatarSheetProps> = ({ person, onClos
       }
       if (!(err instanceof BitsApiError) || err.status !== 0) return;
       // Stopped, or no answer: the server may have done it all the same
-      const now = await bitsApi.me().catch(() => null);
-      if (now && now.user.avatarUrl !== before) done(now.user);
+      const now = await bitsApi.getAvatar().catch(() => null);
+      if (now && !running.current) finish(now);
     } finally {
       window.clearTimeout(timer);
     }
@@ -169,7 +178,9 @@ export const EditAvatarSheet: React.FC<EditAvatarSheetProps> = ({ person, onClos
               setError("That photo couldn't be opened. Try another one.");
             }}
             onSave={(photo, crop) =>
-              void run('saved', async (signal) => bitsApi.setAvatar(await drawAvatar(photo, crop), signal))
+              void run('saved', async (saveId, signal) =>
+                bitsApi.setAvatar(await drawAvatar(photo, crop), saveId, signal)
+              )
             }
           />
         ) : (
@@ -225,7 +236,7 @@ export const EditAvatarSheet: React.FC<EditAvatarSheetProps> = ({ person, onClos
             onCancel={() => setAskRemove(false)}
             onConfirm={() => {
               setAskRemove(false);
-              void run('removed', (signal) => bitsApi.removeAvatar(signal));
+              void run('removed', (_saveId, signal) => bitsApi.removeAvatar(signal));
             }}
           />
         )}

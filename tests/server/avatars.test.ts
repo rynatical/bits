@@ -7,37 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BitsServerInstance, createBitsServer } from '../../server/app.ts';
 import { cleanAvatarJpeg, MAX_AVATAR_BYTES } from '../../server/avatars.ts';
 import { openBitsDatabase } from '../../server/db.ts';
-import { registerUnconnected } from './helpers.ts';
-
-const segment = (marker: number, payload: Buffer | string) => {
-  const body = Buffer.from(payload);
-  const head = Buffer.from([0xff, marker, 0, 0]);
-  head.writeUInt16BE(body.length + 2, 2);
-  return Buffer.concat([head, body]);
-};
-const JFIF = segment(0xe0, Buffer.from('JFIF\0\x01\x01\0\0\x01\0\x01\0\0', 'latin1'));
-const SOI = Buffer.from([0xff, 0xd8]);
-const EOI = Buffer.from([0xff, 0xd9]);
-
-/** A JPEG with the right structure. `note` makes two of them differ; `extra` goes before the image data. */
-function jpeg({ width = 512, height = 512, note = 'a', extra = [] as Buffer[] } = {}) {
-  const size = Buffer.alloc(15);
-  size[0] = 8;
-  size.writeUInt16BE(height, 1);
-  size.writeUInt16BE(width, 3);
-  return Buffer.concat([
-    SOI,
-    JFIF,
-    ...extra,
-    segment(0xdb, Buffer.alloc(65, 1)),
-    segment(0xc0, size),
-    segment(0xc4, Buffer.alloc(20)),
-    segment(0xda, Buffer.alloc(10)),
-    Buffer.from(`pixels-${note}`),
-    Buffer.from([0xff, 0x00, 0xff, 0xd0, 0x12]), // escaped 0xff and a restart marker inside the image data
-    EOI,
-  ]);
-}
+import { jpeg, registerUnconnected, segment } from './helpers.ts';
 
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64)]);
 
@@ -138,6 +108,52 @@ describe('Profile pictures', () => {
 
     expect(files()).toEqual([path.basename((await me(noor)).avatarUrl)]);
     expect(records()).toEqual({ c: 1 });
+  });
+
+  it('says which save made the current picture, so a phone without an answer can tell its own from another one', async () => {
+    const current = async () =>
+      (await request(srv.app).get('/api/profile/avatar').set('Cookie', noor).expect(200).expect('Cache-Control', 'no-store')).body;
+    expect((await current()).saveId).toBeUndefined();
+
+    const one = await put(noor, jpeg({ note: 'one' })).set('X-Bits-Save-Id', 'phone-one-1').expect(200);
+    expect(one.body.saveId).toBe('phone-one-1');
+    expect(await current()).toEqual(one.body);
+    expect(one.body.user).toEqual(await me(noor));
+
+    await srv.close(); // an update restarts the server, which is when answers get lost
+    srv = createBitsServer({ dataDir: tmpDir, pushOffline: true });
+    expect((await current()).saveId).toBe('phone-one-1');
+
+    const two = await put(noor, jpeg({ note: 'two' })).set('X-Bits-Save-Id', 'phone-two-1').expect(200);
+    expect(await current()).toMatchObject({ saveId: 'phone-two-1', user: { avatarUrl: two.body.user.avatarUrl } });
+
+    const removed = await request(srv.app).delete('/api/profile/avatar').set('Cookie', noor).expect(200);
+    expect(removed.body).not.toHaveProperty('saveId');
+    expect(await current()).toEqual(removed.body);
+  });
+
+  it.each([
+    ['an older version of the app, which sends no id', undefined],
+    ['something that is not an id', 'x'.repeat(65)],
+    ['something that is not an id', 'a id; with=more'],
+  ])('saves the picture of %s, without taking it for the save before', async (_who, id) => {
+    await put(noor, jpeg({ note: 'one' })).set('X-Bits-Save-Id', 'phone-one-1').expect(200);
+    const next = put(noor, jpeg({ note: 'two' }));
+    const { body } = await (id ? next.set('X-Bits-Save-Id', id) : next).expect(200);
+
+    expect(body.user.avatarUrl).toBe((await me(noor)).avatarUrl);
+    expect(body).not.toHaveProperty('saveId');
+  });
+
+  it('tells only the person themselves which save it was', async () => {
+    await put(noor, jpeg()).set('X-Bits-Save-Id', 'phone-one-1').expect(200);
+
+    await request(srv.app).get('/api/profile/avatar').expect(401);
+    for (const path of ['/api/circle', '/api/live?since=x:0', '/api/auth/me', `/api/nfc/invites/${await inviteFrom(noor)}`]) {
+      const seen = await request(srv.app).get(path).set('Cookie', maya).expect(200);
+      expect(JSON.stringify(seen.body)).not.toContain('phone-one-1');
+    }
+    expect((await request(srv.app).get('/api/profile/avatar').set('Cookie', maya).expect(200)).body.user.handle).toBe('maya');
   });
 
   it('goes back to initials when removed, and deletes the file and record', async () => {
@@ -280,7 +296,7 @@ describe('Profile pictures', () => {
     expect(cleanAvatarJpeg(jpeg({ extra }))?.equals(jpeg({ extra }))).toBe(true);
   });
 
-  it('adds the picture column to a schema v4 database without touching the people in it', () => {
+  it('adds the picture columns to a schema v4 database without touching the people and media in it', () => {
     const dir = path.join(tmpDir, 'v4');
     fs.mkdirSync(dir);
     const v4 = new DatabaseSync(path.join(dir, 'bits.db'));
@@ -289,16 +305,22 @@ describe('Profile pictures', () => {
       bio TEXT NOT NULL DEFAULT '', current_vibe TEXT NOT NULL DEFAULT '', avatar_gradient TEXT NOT NULL DEFAULT 'grey',
       password_hash TEXT NOT NULL, recovery_code_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'member',
       notif_prefs_json TEXT NOT NULL, created_at INTEGER NOT NULL);
+      CREATE TABLE media_objects (
+        media_key TEXT PRIMARY KEY, owner_id TEXT NOT NULL, kind TEXT NOT NULL, mime_type TEXT NOT NULL,
+        auth_source TEXT NOT NULL, size_bytes INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
       INSERT INTO users (id, handle, display_name, bio, password_hash, recovery_code_hash, notif_prefs_json, created_at)
       VALUES ('u1', 'maya', 'Maya', 'Hello', 'x', 'y', '{}', 7);
+      INSERT INTO media_objects VALUES ('a.jpg', 'u1', 'photo', 'image/jpeg', 'camera', 9, 7);
       PRAGMA user_version = 4;`);
     const before = v4.prepare('SELECT * FROM users').all();
+    const media = v4.prepare('SELECT * FROM media_objects').all();
     v4.close();
 
     openBitsDatabase(dir).close();
     const db = openBitsDatabase(dir); // and opening it again must not fail
 
     expect(db.prepare('SELECT * FROM users').all()).toEqual(before.map((row) => ({ ...row, avatar_key: null })));
+    expect(db.prepare('SELECT * FROM media_objects').all()).toEqual(media.map((row) => ({ ...row, client_id: null })));
     db.close();
   });
 });

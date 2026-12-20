@@ -92,6 +92,13 @@ export interface ApiUser {
   notifPrefs?: NotificationPrefs;
 }
 
+/** You, with the profile picture the server has now. */
+export interface AvatarAnswer {
+  user: ApiUser;
+  /** The id a phone made up for the save this picture came from. */
+  saveId?: string;
+}
+
 export function apiUserToFriend(u: ApiUser, isYou = false): Friend {
   return {
     id: u.id,
@@ -140,15 +147,16 @@ export const bitsApi = {
   logout: () => apiFetch<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
   updateProfile: (body: { bio?: string; currentVibe?: string }) =>
     apiFetch<{ user: ApiUser }>('/api/profile', { method: 'PATCH', body: JSON.stringify(body) }),
-  setAvatar: (jpeg: Blob, signal?: AbortSignal) =>
-    apiFetch<{ user: ApiUser }>('/api/profile/avatar', {
+  getAvatar: () => apiFetch<AvatarAnswer>('/api/profile/avatar', { cache: 'no-store' }),
+  setAvatar: (jpeg: Blob, saveId: string, signal?: AbortSignal) =>
+    apiFetch<AvatarAnswer>('/api/profile/avatar', {
       method: 'PUT',
-      headers: { 'Content-Type': 'image/jpeg' },
+      headers: { 'Content-Type': 'image/jpeg', 'X-Bits-Save-Id': saveId },
       body: jpeg,
       signal,
     }),
   removeAvatar: (signal?: AbortSignal) =>
-    apiFetch<{ user: ApiUser }>('/api/profile/avatar', { method: 'DELETE', signal }),
+    apiFetch<AvatarAnswer>('/api/profile/avatar', { method: 'DELETE', signal }),
 
   // Circle & NFC
   getCircle: () =>

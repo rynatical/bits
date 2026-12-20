@@ -82,6 +82,14 @@ export function mountAvatarRoutes(app: Express, deps: AvatarRouteDeps) {
   const { db, storage, bus, limiter, requireAuth, publicUser } = deps;
   const userId = (req: Request) => (req as Request & { user: { id: string } }).user.id;
 
+  /** The person, and which save their picture came from: a phone that got no answer asks whether it was its own. */
+  function current(ownerId: string) {
+    const picture = db
+      .prepare('SELECT m.client_id FROM users u JOIN media_objects m ON m.media_key = u.avatar_key WHERE u.id = ?')
+      .get(ownerId) as { client_id: string | null } | undefined;
+    return { user: publicUser(ownerId), saveId: picture?.client_id ?? undefined };
+  }
+
   /** Points the person at their new picture (null: initials), then deletes the old one's record and file. */
   async function replaceAvatar(ownerId: string, nextKey: string | null) {
     // Read here, not from the session: another phone may have changed it while this one was uploading.
@@ -116,6 +124,11 @@ export function mountAvatarRoutes(app: Express, deps: AvatarRouteDeps) {
         .json({ error: tooLarge ? 'This picture is too large.' : "This picture didn't arrive. Try again." });
     });
 
+  app.get('/api/profile/avatar', requireAuth, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(current(userId(req)));
+  });
+
   // The body is the JPEG itself: upright, square, at most 1024 px a side.
   app.put('/api/profile/avatar', requireAuth, limitChanges, readJpeg, async (req, res) => {
     const picture = Buffer.isBuffer(req.body) ? cleanAvatarJpeg(req.body) : null;
@@ -123,14 +136,16 @@ export function mountAvatarRoutes(app: Express, deps: AvatarRouteDeps) {
       res.status(400).json({ error: "This file isn't a picture bits can use. Try another one." });
       return;
     }
+    const sentId = req.get('X-Bits-Save-Id') ?? ''; // older versions of the app send none
+    const saveId = /^[\w-]{8,64}$/.test(sentId) ? sentId : null;
     try {
       const saved = await storage.saveVerifiedMedia(picture, 'image/jpeg', 'photo');
       db.prepare(
-        `INSERT INTO media_objects (media_key, owner_id, kind, mime_type, auth_source, size_bytes, created_at)
-         VALUES (?, ?, 'photo', ?, ?, ?, ?)`
-      ).run(saved.mediaKey, userId(req), saved.mimeType, AVATAR_AUTH_SOURCE, saved.sizeBytes, Date.now());
+        `INSERT INTO media_objects (media_key, owner_id, kind, mime_type, auth_source, size_bytes, created_at, client_id)
+         VALUES (?, ?, 'photo', ?, ?, ?, ?, ?)`
+      ).run(saved.mediaKey, userId(req), saved.mimeType, AVATAR_AUTH_SOURCE, saved.sizeBytes, Date.now(), saveId);
       await replaceAvatar(userId(req), saved.mediaKey);
-      res.json({ user: publicUser(userId(req)) });
+      res.json(current(userId(req)));
     } catch (err: unknown) {
       const status = (err as { statusCode?: number }).statusCode;
       res.status(status ?? 500).json({
@@ -141,7 +156,7 @@ export function mountAvatarRoutes(app: Express, deps: AvatarRouteDeps) {
 
   app.delete('/api/profile/avatar', requireAuth, async (req, res) => {
     await replaceAvatar(userId(req), null);
-    res.json({ user: publicUser(userId(req)) });
+    res.json(current(userId(req)));
   });
 
   // For the invite page, which people see before they have an account. Not kept by the browser, so it
