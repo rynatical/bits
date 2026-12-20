@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
-import { Check, Copy, Loader2, Nfc, QrCode, Smartphone, X } from 'lucide-react';
+import { Check, Copy, Loader2, Nfc, Share, X } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { bitsApi } from '../api/client';
 import { playNfcSuccessChime, playSoftTap } from '../utils/sound';
@@ -11,20 +11,20 @@ interface NfcConnectSheetProps {
 }
 
 /**
- * Cross-platform iPhone & Android NFC Connect Sheet:
- * - Generates a real signed `/connect/<code>` invite link on the server
- * - On Android Chrome: writes the universal NFC URL directly to a physical NFC tag or peer via Web NFC (NDEFReader)
- * - On iPhone & Android: displays a scannable QR + copyable NFC link so anyone (even without an account!)
- *   can tap/scan -> create an account -> automatically join your mutual circle!
+ * Invite sheet for iPhone & Android:
+ * - Creates a real `/connect/<code>` invite link on the server
+ * - Shows it as a QR code, and offers to copy it and to share it with the phone's share menu
+ * - On Android Chrome: writes the link to a physical NFC tag via Web NFC (NDEFReader)
+ * Anyone (even without an account) can open it -> create an account -> join your circle.
  */
 export const NfcConnectSheet: React.FC<NfcConnectSheetProps> = ({ onClose, onShowToast }) => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [inviteUrl, setInviteUrl] = useState<string>('');
   const [copied, setCopied] = useState(false);
-  const [nfcStatus, setNfcStatus] = useState<'idle' | 'writing' | 'written' | 'unsupported'>('idle');
-  const [showQr, setShowQr] = useState(true);
+  const [writingTag, setWritingTag] = useState(false);
 
+  const canShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
   const webNfcSupported = typeof window !== 'undefined' && 'NDEFReader' in window;
 
   const loadInvite = React.useCallback(() => {
@@ -42,7 +42,7 @@ export const NfcConnectSheet: React.FC<NfcConnectSheetProps> = ({ onClose, onSho
       .catch((err: unknown) => {
         if (!cancelled) {
           setInviteUrl('');
-          setError(err instanceof Error ? err.message : 'Could not create NFC invite link');
+          setError(err instanceof Error ? err.message : 'Could not create an invite link');
           setLoading(false);
         }
       });
@@ -59,33 +59,35 @@ export const NfcConnectSheet: React.FC<NfcConnectSheetProps> = ({ onClose, onSho
     try {
       await navigator.clipboard.writeText(inviteUrl);
     } catch {
-      // ignore
+      onShowToast("Copying isn't possible here. Let them scan the code.");
+      return;
     }
     setCopied(true);
-    onShowToast('NFC invite link copied');
+    onShowToast('Invite link copied');
     window.setTimeout(() => setCopied(false), 2000);
+  };
+
+  const handleShareLink = () => {
+    playSoftTap();
+    // Rejects when the person closes the share menu: nothing to report
+    navigator.share({ title: 'Join me on bits', url: inviteUrl }).catch(() => {});
   };
 
   const handleWriteNfc = async () => {
     if (!inviteUrl) return;
-    if (!webNfcSupported) {
-      setNfcStatus('unsupported');
-      onShowToast('iPhone uses NFC background tag reading or QR — share/write link to your NFC tag');
-      return;
-    }
     try {
-      setNfcStatus('writing');
+      setWritingTag(true);
       const NdefCtor = (window as unknown as { NDEFReader: new () => { write: (msg: unknown) => Promise<void> } }).NDEFReader;
       const writer = new NdefCtor();
       await writer.write({
         records: [{ recordType: 'url', data: inviteUrl }],
       });
       playNfcSuccessChime();
-      setNfcStatus('written');
-      onShowToast('NFC tag programmed with your circle invite!');
+      onShowToast('Your invite is on the tag');
     } catch {
-      setNfcStatus('idle');
-      onShowToast('Hold an NFC tag near the back of your Android phone to write');
+      onShowToast("Couldn't write the tag. Turn on NFC, allow it, and hold the tag to the back of your phone.");
+    } finally {
+      setWritingTag(false);
     }
   };
 
@@ -112,10 +114,10 @@ export const NfcConnectSheet: React.FC<NfcConnectSheetProps> = ({ onClose, onSho
         <div className="flex items-center justify-between">
           <div>
             <h3 className="font-display text-[19px] font-bold text-[var(--label-primary)]">
-              Connect in Person (NFC)
+              Add a Friend
             </h3>
             <p className="text-[12px] text-[var(--label-secondary)]">
-              Works on both iPhone &amp; Android — even if they don&apos;t have an account yet
+              Works on iPhone and Android, even if they don&apos;t have an account yet
             </p>
           </div>
           <motion.button
@@ -153,61 +155,61 @@ export const NfcConnectSheet: React.FC<NfcConnectSheetProps> = ({ onClose, onSho
           <div className="space-y-3.5">
             {/* QR / NFC Visual Stage */}
             <div className="ios-card rounded-[24px] p-5 flex flex-col items-center gap-3 text-center">
-              {showQr ? (
-                <div className="p-3.5 rounded-[20px] bg-white">
-                  <QRCodeSVG value={inviteUrl} size={168} level="M" />
-                </div>
-              ) : (
-                <div className="w-24 h-24 rounded-full bg-[var(--warm-tint)] text-[var(--warm-accent)] flex items-center justify-center">
-                  <Nfc className="w-11 h-11" />
-                </div>
-              )}
+              <div className="p-3.5 rounded-[20px] bg-white">
+                <QRCodeSVG value={inviteUrl} size={168} level="M" />
+              </div>
 
               <p className="font-mono text-[11px] text-[var(--label-secondary)] break-all px-2">
                 {inviteUrl}
               </p>
 
               <p className="text-[12px] text-[var(--label-secondary)] leading-snug max-w-[280px]">
-                When a friend taps your NFC tag or scans this code, they&apos;ll connect mutually
-                with you — or create an account and auto-connect right after signup.
+                A friend who scans this code can connect with you, or create an account and be
+                connected right away. It works for 14 days.
               </p>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
+            <div className="flex gap-2">
               <motion.button
                 type="button"
                 whileTap={{ scale: 0.96 }}
                 onClick={handleCopyLink}
-                className="h-11 rounded-full bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] text-[13px] font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                className="flex-1 h-11 rounded-full bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] text-[13px] font-bold flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-                <span>{copied ? 'Copied Link' : 'Copy NFC Link'}</span>
+                <span>{copied ? 'Copied' : 'Copy Link'}</span>
               </motion.button>
 
-              <motion.button
-                type="button"
-                whileTap={{ scale: 0.96 }}
-                onClick={webNfcSupported ? handleWriteNfc : () => setShowQr((s) => !s)}
-                className="h-11 rounded-full bg-[var(--bg-secondary)] text-[var(--label-primary)] text-[13px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                {webNfcSupported ? (
-                  <>
-                    <Nfc className="w-4 h-4 text-[var(--warm-accent)]" />
-                    <span>{nfcStatus === 'writing' ? 'Hold Tag…' : 'Write NFC Tag'}</span>
-                  </>
-                ) : (
-                  <>
-                    {showQr ? <Smartphone className="w-4 h-4" /> : <QrCode className="w-4 h-4" />}
-                    <span>{showQr ? 'iPhone NFC Tip' : 'Show QR'}</span>
-                  </>
-                )}
-              </motion.button>
+              {canShare && (
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.96 }}
+                  onClick={handleShareLink}
+                  className="flex-1 h-11 rounded-full bg-[var(--bg-secondary)] text-[var(--label-primary)] text-[13px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Share className="w-4 h-4" />
+                  <span>Share Link</span>
+                </motion.button>
+              )}
+
+              {webNfcSupported && (
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.96 }}
+                  disabled={writingTag}
+                  onClick={handleWriteNfc}
+                  className="flex-1 h-11 rounded-full bg-[var(--bg-secondary)] text-[var(--label-primary)] text-[13px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Nfc className="w-4 h-4 text-[var(--warm-accent)]" />
+                  <span>{writingTag ? 'Hold Tag…' : 'Write NFC Tag'}</span>
+                </motion.button>
+              )}
             </div>
 
             {!webNfcSupported && (
               <p className="text-[11px] text-[var(--label-tertiary)] text-center px-2">
-                On iPhone: write this URL onto any NTAG215 sticker (e.g. NFC Tools app) for instant
-                background tap-to-connect, or let friends scan the QR directly.
+                To use an NFC sticker, write this link onto it with an app such as NFC Tools. Friends
+                can then tap it with their phone.
               </p>
             )}
           </div>

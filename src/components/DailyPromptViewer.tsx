@@ -10,7 +10,6 @@ import {
   Flame,
   Lock,
   Play,
-  Shield,
   Volume2,
   VolumeX,
   X,
@@ -18,6 +17,10 @@ import {
 import { DailyPrompt, Friend, PromptResponse, PromptVisualReply } from '../types';
 import { Avatar } from './Avatar';
 import { playSoftTap } from '../utils/sound';
+import { formatAudioTime } from './AudioBubble';
+
+const MISSED_TEXT =
+  'You missed the 10 minutes, so you can look and reply with a photo or video, but not answer.';
 
 interface DailyPromptViewerProps {
   prompt: DailyPrompt;
@@ -42,7 +45,7 @@ function formatCountdown(totalSec: number): string {
  * Pure In-The-Moment Daily Prompt Viewer:
  * - Zero notes/captions, zero text comments
  * - Replies are strictly Photo or Video only (ephemeral — deleted at next prompt, never shown on your profile!)
- * - Once 10m window expires: strictly "See answers" (no late posting)
+ * - Once the 10 minutes are over nobody can answer any more; everyone can look and reply
  */
 export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
   prompt,
@@ -61,7 +64,6 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
   );
   const [direction, setDirection] = useState(0);
   const [muted, setMuted] = useState(false);
-  const [videoProgress, setVideoProgress] = useState(0);
   const [inspectingVisualReply, setInspectingVisualReply] = useState<PromptVisualReply | null>(
     null
   );
@@ -80,20 +82,13 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
 
   const windowOpen = secondsRemaining > 0;
   const isLocked = windowOpen && !hasUserAnswered;
+  const missedIt = !windowOpen && !hasUserAnswered;
   const current = prompt.responses[index];
   const author = current ? friendsMap[current.authorId] : undefined;
 
   useEffect(() => {
-    setVideoProgress(0);
     setInspectingVisualReply(null);
-    if (!current || current.mediaType !== 'video' || isLocked) return;
-    const totalMs = (current.durationSec ?? 10) * 1000;
-    const stepMs = 100;
-    const id = window.setInterval(() => {
-      setVideoProgress((p) => (p + stepMs / totalMs >= 1 ? 0 : p + stepMs / totalMs));
-    }, stepMs);
-    return () => window.clearInterval(id);
-  }, [current?.id, isLocked]);
+  }, [current?.id]);
 
   // Fixes C-P2-2: NEVER deadlock returning null when responses is empty (fresh server / newly triggered prompt!)
   const hasVisibleResponse = Boolean(current && author);
@@ -107,17 +102,13 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
   };
 
   const handleSaveTap = () => {
-    if (!current || !author) return;
-    if (author.isYou) {
-      const a = document.createElement('a');
-      const isVid = current.mediaType === 'video' && Boolean(current.videoUrl);
-      a.href = isVid ? current.videoUrl! : current.mediaUrl;
-      a.download = isVid ? `bits-prompt-${current.id}.mp4` : `bits-prompt-${current.id}.jpg`;
-      a.click();
-      onShowToast(isVid ? 'Saved your original video' : 'Saved your original photo');
-    } else {
-      onShowToast(`Protected · Only ${author.firstName} can save or screenshot this`);
-    }
+    if (!current) return;
+    const url = current.videoUrl ?? current.mediaUrl;
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `bits-prompt-${current.id}${url.match(/\.[a-z0-9]+$/i)?.[0] ?? ''}`;
+    a.click();
+    onShowToast('Saving a copy');
   };
 
   const activeVideoSrc = current?.videoUrl;
@@ -154,9 +145,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
                       i < index
                         ? '100%'
                         : i === index
-                          ? current!.mediaType === 'video'
-                            ? `${Math.max(8, videoProgress * 100)}%`
-                            : '100%'
+                          ? '100%'
                           : '0%',
                   }}
                   transition={{ duration: 0.2 }}
@@ -209,14 +198,15 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {!isLocked && author && (
+            {!isLocked && author?.isYou && (
               <motion.button
                 type="button"
                 whileTap={{ scale: 0.9 }}
                 onClick={handleSaveTap}
+                aria-label="Save a copy"
                 className="w-8 h-8 rounded-full bg-white/15 backdrop-blur-md text-white flex items-center justify-center cursor-pointer"
               >
-                {author.isYou ? <Download className="w-4 h-4" /> : <Shield className="w-4 h-4" />}
+                <Download className="w-4 h-4" />
               </motion.button>
             )}
             <motion.button
@@ -281,10 +271,11 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
           !isLocked && (
             <div className="relative z-20 mx-6 rounded-[28px] bg-[#161614]/90 border border-white/15 p-6 text-center text-white max-w-[320px] space-y-2.5">
               <Eye className="w-6 h-6 text-[var(--warm-accent-dark)] mx-auto" />
-              <h3 className="font-display text-[19px] font-bold">No answers yet</h3>
+              <h3 className="font-display text-[19px] font-bold">No answers</h3>
               <p className="text-[13px] text-white/70 leading-relaxed">
-                Nobody in your circle captured a moment for today&apos;s prompt yet.
+                No one in your circle answered this prompt in time.
               </p>
+              {missedIt && <p className="text-[13px] text-white/70 leading-relaxed">{MISSED_TEXT}</p>}
             </div>
           )
         )}
@@ -362,7 +353,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
             className="absolute bottom-3 right-3.5 z-10 flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/55 backdrop-blur-md text-white text-[11px] font-medium cursor-pointer"
           >
             {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
-            <span>0:{String(current.durationSec ?? 10).padStart(2, '0')} Video</span>
+            <span>{current.durationSec ? `${formatAudioTime(current.durationSec)} Video` : 'Video'}</span>
           </button>
         )}
       </div>
@@ -370,12 +361,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
       {/* Bottom Ephemeral Photo/Video Replies Tray (ZERO text notes or text comments!) */}
       {!isLocked && hasVisibleResponse && current && author && (
         <div className="relative z-20 bg-gradient-to-t from-black via-black/92 to-black/60 px-4 pt-3 pb-5 safe-bottom space-y-3">
-          {!windowOpen && !hasUserAnswered && (
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/12 text-[11px] font-medium text-white/80">
-              <Eye className="w-3 h-3" />
-              Window ended · Seeing answers only
-            </div>
-          )}
+          {missedIt && <p className="text-[12.5px] leading-snug text-white/75">{MISSED_TEXT}</p>}
 
           {/* Visual Photo/Video Replies Strip */}
           {current.visualReplies.length > 0 && (

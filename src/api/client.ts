@@ -95,8 +95,7 @@ export function apiUserToFriend(u: ApiUser, isYou = false): Friend {
     bio: u.bio || '',
     currentVibe: u.currentVibe,
     avatarGradient: u.avatarGradient,
-    metViaNfcDate: isYou ? 'Account Protected' : 'Connected',
-    metContext: isYou ? 'PQ-Hybrid + Recovery Code' : 'Connected in person via NFC',
+    metViaNfcDate: '',
     mutualFriendIds: [],
     role: u.role,
     notifPrefs: u.notifPrefs,
@@ -112,7 +111,6 @@ export const bitsApi = {
     displayName: string;
     password: string;
     inviteCode?: string;
-    appleIdEmail?: string;
     waitlistClaimToken?: string;
   }) =>
     apiFetch<{
@@ -139,7 +137,7 @@ export const bitsApi = {
   getCircle: () =>
     apiFetch<{
       friends: Array<
-        ApiUser & { metContext: string; metViaNfcDate: string; mutualFriendIds: string[] }
+        ApiUser & { metViaNfcDate: string; mutualFriendIds: string[] }
       >;
     }>('/api/circle'),
   createNfcInvite: (label?: string) =>
@@ -165,6 +163,8 @@ export const bitsApi = {
     displayName?: string;
     deviceType?: 'ios' | 'android';
     inviteCode?: string;
+    /** From an earlier sign-up on this phone, so it can collect several inviters. */
+    waitlistClaimToken?: string;
   }) =>
     apiFetch<{
       ok: boolean;
@@ -204,6 +204,14 @@ export const bitsApi = {
     apiFetch<{ posts: FeedPost[]; nextCursor: number | null; hasMore: boolean }>(
       `/api/feed?limit=${limit}${cursor ? `&cursor=${cursor}` : ''}`
     ),
+  /** One person's posts, newest first, with how many there are in total. */
+  getPostsBy: (authorId: string, cursor?: number | null, limit = 20) =>
+    apiFetch<{
+      posts: FeedPost[];
+      nextCursor: number | null;
+      hasMore: boolean;
+      counts: { bits: number; talk: number };
+    }>(`/api/feed?author=${encodeURIComponent(authorId)}&limit=${limit}${cursor ? `&cursor=${cursor}` : ''}`),
   getPost: (id: string) => apiFetch<{ post: FeedPost }>(`/api/posts/${encodeURIComponent(id)}`),
   createPost: (body: Record<string, unknown>) =>
     apiFetch<{ post: FeedPost }>('/api/posts', { method: 'POST', body: JSON.stringify(body) }),
@@ -371,6 +379,15 @@ export const bitsApi = {
       cache: 'no-store',
       background: true,
     }),
+  /** Says whether a new server still waits for its first account. */
+  health: () => apiFetch<{ version: string; firstAccount?: boolean }>('/healthz', { cache: 'no-store' }),
+  getAdminStatus: () =>
+    apiFetch<{
+      version: string;
+      uptimeSec: number;
+      cache: { cachedItems: number; cachedBytes: number; diskUsageBytes: number };
+      prompt: { enabled: boolean; awakeHoursLabel: string; todayState: string };
+    }>('/api/admin/status', { cache: 'no-store' }),
   getUpdateStatus: () => apiFetch<UpdateStatusInfo>('/api/updates/status', { cache: 'no-store' }),
   checkUpdates: () => apiFetch<UpdateStatusInfo>('/api/updates/check', { method: 'POST' }),
   applyUpdate: (opts?: { dryRun?: boolean; force?: boolean }) =>
