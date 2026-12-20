@@ -4,7 +4,7 @@ import path from 'node:path';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createBitsServer, BitsServerInstance } from '../../server/app.ts';
-import { registerUnconnected } from './helpers.ts';
+import { registerUnconnected, uploadVoice } from './helpers.ts';
 
 function makeSignedFakeJpeg(): Buffer {
   // Minimal JPEG SOI + COM marker containing BITS_VERIFIED_V1 + EOI
@@ -30,7 +30,6 @@ describe('Feed, Lazy Comments, @Mentions, GIF Allowlist, Video Reply Privacy & M
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bits-feed-test-'));
     srv = createBitsServer({
       dataDir: tmpDir,
-      seedDemoData: false,
       pushOffline: true,
     });
 
@@ -153,6 +152,16 @@ describe('Feed, Lazy Comments, @Mentions, GIF Allowlist, Video Reply Privacy & M
       })
       .expect(400);
 
+    // Only the two official providers exist; a file served by the app itself is not a GIF
+    await request(srv.app)
+      .post(`/api/posts/${postId}/comments`)
+      .set('Cookie', ryanCookies)
+      .send({
+        type: 'gif',
+        gif: { provider: 'bits-demo', id: 'local_loop', mp4Url: '/videos-720p/walk-720p.mp4', title: 'Local' },
+      })
+      .expect(400);
+
     // Official GIPHY CDN URL MUST succeed
     const good = await request(srv.app)
       .post(`/api/posts/${postId}/comments`)
@@ -175,13 +184,15 @@ describe('Feed, Lazy Comments, @Mentions, GIF Allowlist, Video Reply Privacy & M
   });
 
   it('enforces Talk 60s audio cap and strips autoCaption on audio comment replies', async () => {
+    const audioKey = await uploadVoice(srv, ryanCookies);
+
     // Talk > 60s MUST be rejected
     await request(srv.app)
       .post('/api/posts')
       .set('Cookie', ryanCookies)
       .send({
         type: 'discussion',
-        voiceMemo: { durationSec: 65, bars: [40, 60], autoCaption: 'too long' },
+        voiceMemo: { audioKey, durationSec: 65, bars: [40, 60], autoCaption: 'too long' },
       })
       .expect(400);
 
@@ -191,7 +202,7 @@ describe('Feed, Lazy Comments, @Mentions, GIF Allowlist, Video Reply Privacy & M
       .set('Cookie', ryanCookies)
       .send({
         type: 'discussion',
-        voiceMemo: { durationSec: 45, bars: [30, 70, 50], autoCaption: 'Heading over soon!' },
+        voiceMemo: { audioKey, durationSec: 45, bars: [30, 70, 50], autoCaption: 'Heading over soon!' },
       })
       .expect(201);
     expect(audioTalk.body.post.voiceMemo.autoCaption).toBe('Heading over soon!');
@@ -202,12 +213,50 @@ describe('Feed, Lazy Comments, @Mentions, GIF Allowlist, Video Reply Privacy & M
       .set('Cookie', mayaCookies)
       .send({
         type: 'audio',
+        audioKey: await uploadVoice(srv, mayaCookies),
         audioDurationSec: 8,
         audioBars: [20, 60, 80],
         autoCaption: 'should never be stored',
       })
       .expect(201);
     expect(audioComment.body.comment.autoCaption).toBeUndefined();
+  });
+
+  it('only accepts voice memos and voice comments that carry a recording the sender uploaded, and friends can play them', async () => {
+    const ryanAudio = await uploadVoice(srv, ryanCookies);
+    const mayaAudio = await uploadVoice(srv, mayaCookies);
+    const photo = await request(srv.app)
+      .post('/api/media/upload')
+      .set('Cookie', ryanCookies)
+      .send({ kind: 'photo', mimeType: 'image/jpeg', dataBase64: makeSignedFakeJpeg().toString('base64') })
+      .expect(201);
+
+    const talk = (voiceMemo: Record<string, unknown>) =>
+      request(srv.app).post('/api/posts').set('Cookie', ryanCookies).send({ type: 'discussion', voiceMemo });
+    await talk({ durationSec: 5, bars: [40] }).expect(400); // no sound
+    await talk({ audioKey: mayaAudio, durationSec: 5, bars: [40] }).expect(400); // someone else's recording
+    await talk({ audioKey: photo.body.mediaKey, durationSec: 5, bars: [40] }).expect(400); // not a recording
+    const posted = await talk({ audioKey: ryanAudio, durationSec: 5, bars: [40] }).expect(201);
+    expect(posted.body.post.voiceMemo.audioUrl).toBe(`/media/${ryanAudio}`);
+
+    const heard = await request(srv.app).get(`/media/${ryanAudio}`).set('Cookie', mayaCookies).expect(200);
+    expect(heard.headers['content-type']).toContain('audio/mp4');
+
+    const reply = (extra: Record<string, unknown>) =>
+      request(srv.app)
+        .post(`/api/posts/${posted.body.post.id}/comments`)
+        .set('Cookie', mayaCookies)
+        .send({ type: 'audio', audioDurationSec: 3, audioBars: [50], ...extra });
+    await reply({}).expect(400);
+    await reply({ audioKey: ryanAudio }).expect(400);
+    const replied = await reply({ audioKey: mayaAudio }).expect(201);
+    expect(replied.body.comment.audioUrl).toBe(`/media/${mayaAudio}`);
+
+    const listed = await request(srv.app)
+      .get(`/api/posts/${posted.body.post.id}/comments`)
+      .set('Cookie', ryanCookies)
+      .expect(200);
+    expect(listed.body.comments[0].audioUrl).toBe(`/media/${mayaAudio}`);
   });
 
   it('redacts video reply original poster when original poster is outside viewer circle', async () => {

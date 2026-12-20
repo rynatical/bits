@@ -42,7 +42,6 @@ bits/
 │   ├── promptScheduler.ts       # Automatic random awake-hours Daily Prompt scheduler (SQLite-persisted, no double-fires)
 │   ├── push.ts                  # GC Hub-pattern Web Push: atomic VAPID row, SSRF + private-IP DNS agent, 16-hex endpointKey masking, 404/410 pruning
 │   ├── updates.ts               # GC Hub-pattern LiveEventBus (in-memory) + GitUpdateManager (env-var GITHUB_TOKEN, dirty/busy/blocking guards)
-│   ├── seed.ts                  # Opt-in demo circle seeder (ONLY runs when BITS_SEED_DEMO=1)
 │   └── crypto/pqc.ts            # Hybrid ML-KEM-768 (FIPS-203) + X25519 + HKDF-SHA256 + AES-256-GCM handshake & at-rest envelope
 │
 ├── AGENT_SYNC/                  # Shared async coordination folder between Antigravity (Mac) & Claude (Windows PC)
@@ -71,9 +70,7 @@ bits/
 ├── public/
 │   ├── sw.js                    # Zero-fetch-caching Service Worker: Web Push, notificationclick, pushsubscriptionchange
 │   ├── manifest.webmanifest     # Standalone PWA manifest (separate `any` and `maskable` icons)
-│   ├── icons/                   # Opaque 180×180 Apple Touch Icon, 192/512 PWA icons, 96×96 white-on-transparent Android badge
-│   ├── photos-720p/             # Local 720p medium-light sample photos (used only when BITS_SEED_DEMO=1)
-│   └── videos-720p/             # Local 720p medium-light sample MP4 clips (used only when BITS_SEED_DEMO=1)
+│   └── icons/                   # Opaque 180×180 Apple Touch Icon, 192/512 PWA icons, 96×96 white-on-transparent Android badge
 │
 ├── tests/
 │   ├── server/                  # 30 backend tests (PQC, Auth/NFC/Waitlist, Feed/Comments/Nested/GIF/Range, Push/Updates/Scheduler/DeployHook, Gauntlet)
@@ -98,11 +95,8 @@ npm test                                  # Runs all 43 server + client TDD test
 npx tsc --noEmit && npx tsc -p tsconfig.server.json
 npm run build                             # Builds production mobile PWA into dist/
 
-# Local test run with pre-seeded demo circle (@ryan / bits-demo-123):
-BITS_SEED_DEMO=1 PORT=5173 npm run server
-
-# Clean production run (first signup automatically becomes host admin!):
-BITS_SEED_DEMO=0 PORT=3000 npm run server
+# The database starts empty. The first signup becomes host admin; everyone after that needs an invite.
+PORT=3000 npm run server
 ```
 
 ---
@@ -142,8 +136,8 @@ When setting up the Windows home server:
      2. Add `GITHUB_TOKEN=github_pat_...` to `.env` (or Docker secret) and restart the container.
      3. `GitUpdateManager` injects it ephemerally via `GIT_CONFIG_COUNT`/`GIT_CONFIG_VALUE_0` environment variables — it is **never** passed in `argv`, **never** written into `.git/config`, and scrubbed from any error strings.
 6. **Official Mobile GIF Keyboard Key**:
-   - By default (when `VITE_GIPHY_API_KEY` is blank), the GIF drawer shows built-in verified demo loops so everything works offline/out-of-the-box.
-   - For the full live GIPHY library on phones: create a free GIPHY Developer App API key, set `VITE_GIPHY_API_KEY=...` before `npm run build` (or Docker build arg). To swap to KLIPY, set `VITE_GIF_PROVIDER=klipy` + `VITE_KLIPY_API_KEY=...`.
+   - When `VITE_GIPHY_API_KEY` is blank, the app has no GIF button at all.
+   - For the GIPHY library on phones: create a free GIPHY Developer App API key, set `VITE_GIPHY_API_KEY=...` before `npm run build` (or Docker build arg). To swap to KLIPY, set `VITE_GIF_PROVIDER=klipy` + `VITE_KLIPY_API_KEY=...`.
    - Zero GIF bytes ever touch the Windows server — phones fetch MP4/WebP directly from official GIPHY/KLIPY CDNs, and `server/gifValidator.ts` enforces strict CDN hostname allowlisting on every submitted GIF comment.
 
 ---

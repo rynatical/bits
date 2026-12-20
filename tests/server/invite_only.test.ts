@@ -36,7 +36,7 @@ describe('Signup is invite-only', () => {
 
   beforeEach(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bits-invite-test-'));
-    srv = createBitsServer({ dataDir: tmpDir, seedDemoData: false, pushOffline: true });
+    srv = createBitsServer({ dataDir: tmpDir, pushOffline: true });
     ryan = cookiesOf(await signup('ryan').expect(201)); // the first account needs no invite
     maya = cookiesOf(
       await registerUnconnected(srv, { handle: 'maya', displayName: 'Maya', password: 'Password123!' })
@@ -125,7 +125,7 @@ describe('Signup is invite-only', () => {
     process.env.BITS_PUBLIC_ORIGIN = 'https://bits.example';
     process.env.BITS_TRUST_PROXY = '1';
     const dir = path.join(tmpDir, 'proxied');
-    const proxied = createBitsServer({ dataDir: dir, seedDemoData: false, pushOffline: true });
+    const proxied = createBitsServer({ dataDir: dir, pushOffline: true });
     try {
       const host = cookiesOf(
         await request(proxied.app)

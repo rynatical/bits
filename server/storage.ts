@@ -72,7 +72,10 @@ export function verifyUploadedBufferAuthenticity(
   if (!ALLOWED_MIMES[kind].has(normalizedMime)) {
     return {
       ok: false,
-      reason: `Unsupported ${kind} format (${normalizedMime || 'unknown'}). Screenshots/PNGs and web files are blocked.`,
+      reason:
+        kind === 'audio'
+          ? 'This recording is in a format bits cannot play.'
+          : `This kind of file can't be shared. Use a ${kind} from a phone camera or from bits.`,
     };
   }
 
@@ -80,14 +83,14 @@ export function verifyUploadedBufferAuthenticity(
   if (buf.length > 4 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
     return {
       ok: false,
-      reason: 'Screenshots and PNG images are blocked. Capture directly with the camera.',
+      reason: "Screenshots can't be shared. Take the photo with your camera.",
     };
   }
 
   if (!matchesMagicBytes(buf, normalizedMime)) {
     return {
       ok: false,
-      reason: 'File contents do not match the declared media type.',
+      reason: `This file is damaged or isn't really ${kind === 'audio' ? 'a recording' : `a ${kind}`}.`,
     };
   }
 
@@ -113,7 +116,7 @@ export function verifyUploadedBufferAuthenticity(
     if (hasCameraAtom) return { ok: true, source: 'phone-camera' };
     return {
       ok: false,
-      reason: 'Unverified video blocked — missing authentic phone camera metadata or bits signature.',
+      reason: "This video doesn't look like it came from a phone camera or from bits, so it can't be shared.",
     };
   }
 
@@ -129,8 +132,7 @@ export function verifyUploadedBufferAuthenticity(
 
   return {
     ok: false,
-    reason:
-      'Unverified photo blocked — missing authentic camera EXIF or bits capture signature. Downloaded web images and memes are not allowed.',
+    reason: "This photo doesn't look like it came from a phone camera or from bits, so it can't be shared.",
   };
 }
 
@@ -281,13 +283,13 @@ export class MediaStorageManager {
     const limit =
       kind === 'photo' ? MAX_PHOTO_BYTES : kind === 'video' ? MAX_VIDEO_BYTES : MAX_AUDIO_BYTES;
     if (buf.byteLength === 0 || buf.byteLength > limit) {
-      throw Object.assign(new Error(`File size exceeds ${Math.round(limit / (1024 * 1024))} MB limit`), {
-        statusCode: 413,
-      });
+      const message =
+        kind === 'photo' ? 'This photo is too large to share.' : `This ${kind} is too long to share. Try a shorter one.`;
+      throw Object.assign(new Error(message), { statusCode: 413 });
     }
 
     if (this.activeUploads >= MAX_CONCURRENT_UPLOADS) {
-      throw Object.assign(new Error('Server busy processing uploads — retry in a moment'), {
+      throw Object.assign(new Error('bits is busy right now. Try again in a moment.'), {
         statusCode: 503,
       });
     }
@@ -305,7 +307,7 @@ export class MediaStorageManager {
         : buf;
 
       if (this.diskUsageBytes + toWrite.byteLength > this.maxStorageBytes) {
-        throw Object.assign(new Error('Server media storage quota reached'), { statusCode: 507 });
+        throw Object.assign(new Error('bits has run out of storage space.'), { statusCode: 507 });
       }
 
       const tmpPath = `${diskPath}.tmp.${crypto.randomBytes(4).toString('hex')}`;

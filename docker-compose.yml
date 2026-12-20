@@ -20,7 +20,6 @@ services:
       PORT: 3000
       BITS_DATA_DIR: /data
       BITS_TRUST_PROXY: "1"
-      BITS_SEED_DEMO: "0"
     volumes:
       # Named Linux volumes on purpose: SQLite WAL locking breaks on Windows (NTFS) bind mounts.
       - bits_data:/data

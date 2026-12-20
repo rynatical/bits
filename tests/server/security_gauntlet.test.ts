@@ -73,7 +73,7 @@ describe('Gauntlet Security & Persistence Regression Suite (C1-C5, H1-H7, M1-M5)
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('C5: does not seed default demo accounts unless explicitly opted in', async () => {
+  it('C5: a new server starts with no accounts, and app files cannot be posted as camera media', async () => {
     const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bits-empty-prod-'));
     const prodSrv = createBitsServer({ dataDir: emptyDir, pushOffline: true });
     try {
@@ -83,6 +83,12 @@ describe('Gauntlet Security & Persistence Regression Suite (C1-C5, H1-H7, M1-M5)
       await prodSrv.close();
       fs.rmSync(emptyDir, { recursive: true, force: true });
     }
+
+    await request(srv.app)
+      .post('/api/posts')
+      .set('Cookie', ryanCookies)
+      .send({ type: 'photo', mediaUrl: '/icons/app-512.png' })
+      .expect(400);
   });
 
   it('C1 & H6: blocks SVG/HTML stored XSS uploads, encrypts verified media at rest with PQC, and serves with sandbox CSP + nosniff', async () => {

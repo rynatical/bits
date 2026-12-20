@@ -1,4 +1,4 @@
-export type GifProvider = 'giphy' | 'klipy' | 'bits-demo';
+export type GifProvider = 'giphy' | 'klipy';
 
 export interface ValidatedCommentGif {
   provider: GifProvider;
@@ -17,11 +17,6 @@ const SAFE_ID_RE = /^[a-zA-Z0-9_-]{2,64}$/;
 function isAllowedProviderUrl(provider: GifProvider, rawUrl?: string): boolean {
   if (!rawUrl) return false;
   if (rawUrl.length > 512) return false;
-
-  // Built-in offline dev/demo reaction loops served locally from /videos-720p or /gifs-demo
-  if (provider === 'bits-demo') {
-    return /^\/(?:gifs-demo|videos-720p)\/[a-zA-Z0-9._-]+\.(?:mp4|webp|gif)$/.test(rawUrl);
-  }
 
   let parsed: URL;
   try {
@@ -44,7 +39,7 @@ function isAllowedProviderUrl(provider: GifProvider, rawUrl?: string): boolean {
 
 /**
  * Strictly validates GIF comment attachments so ONLY official GIPHY/KLIPY CDN renditions
- * (or local dev demo GIFs) can ever appear in comments — blocks arbitrary external image URLs.
+ * can ever appear in comments — blocks arbitrary external image URLs.
  */
 export function validateOfficialGifPayload(input: unknown): {
   ok: true;
@@ -58,7 +53,7 @@ export function validateOfficialGifPayload(input: unknown): {
   }
   const obj = input as Record<string, unknown>;
   const provider = obj.provider;
-  if (provider !== 'giphy' && provider !== 'klipy' && provider !== 'bits-demo') {
+  if (provider !== 'giphy' && provider !== 'klipy') {
     return { ok: false, error: 'Only official GIPHY or KLIPY GIFs are permitted in comments' };
   }
 

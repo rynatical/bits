@@ -23,7 +23,6 @@ describe('GC Hub-Style Web Push, Notification Preferences & Graceful Updates', (
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bits-push-test-'));
     srv = createBitsServer({
       dataDir: tmpDir,
-      seedDemoData: false,
       pushOffline: true,
     });
     const reg = await request(srv.app)
@@ -154,7 +153,6 @@ describe('GC Hub-Style Web Push, Notification Preferences & Graceful Updates', (
     const schedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bits-sched-test-'));
     const schedSrv = createBitsServer({
       dataDir: schedDir,
-      seedDemoData: false,
       pushOffline: true,
       enablePromptScheduler: true,
     });

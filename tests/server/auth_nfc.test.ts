@@ -14,7 +14,6 @@ describe('Auth, Recovery Code, Forgot Password & NFC Non-Account Onboarding', ()
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bits-auth-test-'));
     srv = createBitsServer({
       dataDir: tmpDir,
-      seedDemoData: false,
       pushOffline: true,
     });
   });

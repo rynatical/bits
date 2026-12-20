@@ -15,7 +15,7 @@ RUN chmod 755 /usr/local/bin/bits-entrypoint \
   && mkdir -p /app /data \
   && chown node:node /app /data
 
-ENV NODE_ENV=production HOST=0.0.0.0 PORT=3000 BITS_DATA_DIR=/data BITS_SEED_DEMO=0
+ENV NODE_ENV=production HOST=0.0.0.0 PORT=3000 BITS_DATA_DIR=/data
 
 # Empty named volumes inherit these directories' ownership, so the server never needs root.
 USER node

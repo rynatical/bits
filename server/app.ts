@@ -42,7 +42,6 @@ import {
 import { validateOfficialGifPayload } from './gifValidator.ts';
 import { DailyPromptScheduler } from './promptScheduler.ts';
 import { computeEndpointKey, WebPushManager } from './push.ts';
-import { seedDemoCircleIfEmpty } from './seed.ts';
 import { MediaStorageManager, verifyUploadedBufferAuthenticity } from './storage.ts';
 import { GitUpdateManager, LiveEventBus } from './updates.ts';
 
@@ -51,7 +50,6 @@ export interface BitsServerOptions {
   repoDir?: string;
   publicDir?: string;
   distDir?: string;
-  seedDemoData?: boolean;
   pushOffline?: boolean;
   atRestPqc?: boolean;
   enablePromptScheduler?: boolean;
@@ -84,8 +82,6 @@ function csvSafeCell(raw: string): string {
   const guarded = /^[=+\-@\t]/.test(clean) ? `'${clean}` : clean;
   return `"${guarded.replace(/"/g, '""')}"`;
 }
-const DEMO_STATIC_PHOTO_RE = /^\/photos-720p\/[a-zA-Z0-9._-]+\.(?:jpg|jpeg|webp)$/;
-const DEMO_STATIC_VIDEO_RE = /^\/videos-720p\/[a-zA-Z0-9._-]+\.(?:mp4|mov|webm)$/;
 const MEDIA_KEY_RE = /^[a-f0-9]{32}\.[a-z0-9]{2,5}$/;
 const MAX_PQC_SESSIONS = 1000;
 
@@ -178,8 +174,7 @@ function validateProxyDataUrl(raw: unknown): string | null {
 function sanitizeVideoEdit(
   raw: unknown,
   db: DatabaseSync,
-  ownerId: string,
-  demoEnabled: boolean
+  ownerId: string
 ): string | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
@@ -197,12 +192,6 @@ function sanitizeVideoEdit(
   if (typeof obj.overlayTextY === 'number' && Number.isFinite(obj.overlayTextY)) {
     safe.overlayTextY = Math.max(15, Math.min(85, Math.round(obj.overlayTextY)));
   }
-  if (typeof obj.audioTrackCount === 'number' && Number.isFinite(obj.audioTrackCount)) {
-    safe.audioTrackCount = Math.max(0, Math.min(8, Math.round(obj.audioTrackCount)));
-  }
-  if (typeof obj.resolutionLabel === 'string' && obj.resolutionLabel.trim()) {
-    safe.resolutionLabel = obj.resolutionLabel.trim().slice(0, 16);
-  }
   if (typeof obj.secondLayerUrl === 'string' && obj.secondLayerUrl.trim()) {
     const u = obj.secondLayerUrl.trim();
     if (u.startsWith('/media/')) {
@@ -213,8 +202,6 @@ function sanitizeVideoEdit(
           .get(k, ownerId);
         if (owned) safe.secondLayerUrl = u;
       }
-    } else if (demoEnabled && (DEMO_STATIC_VIDEO_RE.test(u) || DEMO_STATIC_PHOTO_RE.test(u))) {
-      safe.secondLayerUrl = u;
     }
   }
   const encoded = JSON.stringify(safe);
@@ -228,15 +215,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   const distDir = options.distDir ?? path.join(repoDir, 'dist');
   const version = options.version ?? readPackageVersion(repoDir);
 
-  // Fixes C5: opt-in demo seeding only (default FALSE so fresh prod servers never get known demo creds!)
-  const demoEnabled =
-    options.seedDemoData === true ||
-    (options.seedDemoData === undefined && process.env.BITS_SEED_DEMO === '1');
-
   const db = openBitsDatabase(dataDir);
-  if (demoEnabled) {
-    seedDemoCircleIfEmpty(db);
-  }
 
   const pqcIdentity = getOrCreatePqcIdentity(db);
   const pqcSessions = new Map<string, { key: Uint8Array; expiresAt: number }>();
@@ -276,7 +255,6 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   let healthSnapshot = {
     status: 'ok',
     version,
-    demoEnabled,
     pid: process.pid,
     bootId: bus.bootId,
     startedAt: bus.startedAt,
@@ -287,7 +265,6 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     healthSnapshot = {
       status: 'ok',
       version,
-      demoEnabled,
       pid: process.pid,
       bootId: bus.bootId,
       startedAt: bus.startedAt,
@@ -430,7 +407,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   };
 
   /**
-   * Resolves a verified media reference (owned mediaKey OR static demo preset strictly when demoEnabled).
+   * Resolves a verified media reference to an upload the caller owns.
    * Rejects arbitrary external URLs or unowned mediaKeys (fixes H1!).
    */
   function resolveVerifiedMediaRef(
@@ -438,7 +415,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     opts: {
       mediaKey?: unknown;
       mediaUrl?: unknown;
-      expectedKind: 'photo' | 'video';
+      expectedKind: 'photo' | 'video' | 'audio';
     }
   ): { ok: true; key: string | null; url: string | null; authSource: string } | { ok: false; error: string } {
     const key = typeof opts.mediaKey === 'string' ? opts.mediaKey.trim() : '';
@@ -469,15 +446,6 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
           mediaKey: extractedKey,
           expectedKind: opts.expectedKind,
         });
-      }
-      // Static bundled demo presets permitted ONLY when demo seeding is explicitly enabled
-      if (demoEnabled) {
-        if (opts.expectedKind === 'photo' && DEMO_STATIC_PHOTO_RE.test(url)) {
-          return { ok: true, key: null, url, authSource: 'bits-camera' };
-        }
-        if (opts.expectedKind === 'video' && DEMO_STATIC_VIDEO_RE.test(url)) {
-          return { ok: true, key: null, url, authSource: 'bits-camera' };
-        }
       }
       return {
         ok: false,
@@ -1497,6 +1465,11 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
         res.status(400).json({ error: 'Talk voice memos must be between 1 and 60 seconds' });
         return;
       }
+      const audioRef = resolveVerifiedMediaRef(req.user!.id, { mediaKey: vm.audioKey, expectedKind: 'audio' });
+      if (!audioRef.ok || !audioRef.url) {
+        res.status(400).json({ error: audioRef.ok ? 'Voice memo has no recording' : audioRef.error });
+        return;
+      }
       const bars = Array.isArray(vm.bars)
         ? vm.bars.slice(0, 48).map((n: unknown) => Math.max(10, Math.min(100, Number(n) || 40)))
         : [30, 50, 75, 45, 80, 60];
@@ -1504,7 +1477,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
         !text && typeof vm.autoCaption === 'string' && vm.autoCaption.trim()
           ? vm.autoCaption.trim().slice(0, 600)
           : undefined;
-      voiceMemoJson = JSON.stringify({ durationSec: Math.round(dur), bars, autoCaption });
+      voiceMemoJson = JSON.stringify({ audioUrl: audioRef.url, durationSec: Math.round(dur), bars, autoCaption });
     }
 
     if (type === 'discussion' && !text && !voiceMemoJson) {
@@ -1526,7 +1499,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       replyingToAuthorId = orig.author_id;
     }
 
-    const videoEditJson = sanitizeVideoEdit(req.body?.videoEdit, db, req.user!.id, demoEnabled);
+    const videoEditJson = sanitizeVideoEdit(req.body?.videoEdit, db, req.user!.id);
     const derivedAuthSource = videoRef.key ? videoRef.authSource : mediaRef.authSource;
 
     const id = `post_${crypto.randomBytes(8).toString('hex')}`;
@@ -1609,6 +1582,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
         mentions: r.mentions_json ? (JSON.parse(r.mentions_json as string) as string[]) : [],
         replyToCommentId: (r.reply_to_comment_id as string | null) ?? undefined,
         replyToName: (r.reply_to_name as string | null) ?? undefined,
+        audioUrl: audio?.audioUrl,
         audioDurationSec: audio?.durationSec,
         audioBars: audio?.bars,
         gif,
@@ -1664,10 +1638,18 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
         res.status(400).json({ error: 'Audio comment must be 1–60 seconds' });
         return;
       }
+      const audioRef = resolveVerifiedMediaRef(req.user!.id, {
+        mediaKey: req.body?.audioKey,
+        expectedKind: 'audio',
+      });
+      if (!audioRef.ok || !audioRef.url) {
+        res.status(400).json({ error: audioRef.ok ? 'Voice comment has no recording' : audioRef.error });
+        return;
+      }
       const bars = Array.isArray(req.body?.audioBars)
         ? req.body.audioBars.slice(0, 24).map((n: unknown) => Math.max(15, Math.min(100, Number(n) || 40)))
         : [30, 60, 80, 50, 70, 40];
-      audioJson = JSON.stringify({ durationSec: Math.round(dur), bars });
+      audioJson = JSON.stringify({ audioUrl: audioRef.url, durationSec: Math.round(dur), bars });
     } else if (type === 'gif') {
       const check = validateOfficialGifPayload(req.body?.gif);
       if (!check.ok) {
@@ -1772,6 +1754,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
         mentions,
         replyToCommentId: resolvedParentCommentId ?? undefined,
         replyToName: replyToName ?? undefined,
+        audioUrl: audio?.audioUrl,
         audioDurationSec: audio?.durationSec,
         audioBars: audio?.bars,
         gif: validatedGif,
@@ -1791,7 +1774,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       | { id: string; question: string; window_minutes: number; triggered_at: number; expires_at: number }
       | undefined;
     if (!prompt) {
-      res.json({ prompt: null });
+      res.json({ prompt: null, scheduler: promptScheduler.getPublicStatus() });
       return;
     }
 

@@ -17,3 +17,14 @@ export async function registerUnconnected(
   srv.db.prepare('DELETE FROM notifications WHERE actor_id = ?').run(res.body.user.id);
   return res;
 }
+
+/** Uploads a minimal MP4 audio file, as the in-app voice recorder does, and returns its media key. */
+export async function uploadVoice(srv: BitsServerInstance, cookies: string[]): Promise<string> {
+  const mp4 = Buffer.concat([Buffer.from([0x00, 0x00, 0x00, 0x18]), Buffer.from('ftypM4A 00000000', 'ascii')]);
+  const res = await request(srv.app)
+    .post('/api/media/upload')
+    .set('Cookie', cookies)
+    .send({ kind: 'audio', mimeType: 'audio/mp4', dataBase64: mp4.toString('base64') })
+    .expect(201);
+  return res.body.mediaKey;
+}

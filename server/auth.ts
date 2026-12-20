@@ -16,13 +16,6 @@ export function isValidHandle(handle: string): boolean {
   return /^[a-z0-9_]{2,24}$/.test(handle);
 }
 
-/** Sync version kept for seed scripts; auth endpoints use async non-blocking scrypt below */
-export function hashSecret(secret: string): string {
-  const salt = crypto.randomBytes(16);
-  const derived = crypto.scryptSync(secret, salt, 32, { N: 16384, r: 8, p: 1 });
-  return `scrypt$${salt.toString('base64url')}$${derived.toString('base64url')}`;
-}
-
 export function hashSecretAsync(secret: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const salt = crypto.randomBytes(16);
