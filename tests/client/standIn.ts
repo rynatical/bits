@@ -66,6 +66,17 @@ const fresh = () => ({
   /** The last body sent to each path. */
   sent: {} as Record<string, any>,
   signedIn: true,
+  /** Of the person who is signed in here */
+  password: 'Password123!',
+  recoveryCode: 'BITS-AAAA-BBBB-CCCC-DDDD',
+  /** How many other phones are signed in to the same account */
+  otherPhones: 0,
+  /** Invites of others that a new account can be made with, and who they are from */
+  invitesFrom: {} as Record<string, Person>,
+  /** What was done for an attempt, by its id, in case its answer got lost */
+  attempts: {} as Record<string, { secrets: string; password: string; until: number; answer: Answer }>,
+  /** When the password changed without the app hearing of it. It has its old cookie until it sends that again. */
+  unheardSince: null as number | null,
   /** No connection at all: fetch itself fails, as it does on a phone without internet. */
   offline: false,
   /** A page from the proxy in front of the server, not from the server itself. */
@@ -251,6 +262,44 @@ function tooLong(name: string, text: string | undefined, max: number): Answer | 
 const sentBefore = <T extends Seed>(list: T[], clientId: unknown) =>
   clientId ? list.find((item) => item.clientId === clientId && item.authorId === server.me.id) : undefined;
 
+const ONE_MOMENT = 'One moment. Please try again.';
+const RETRY_MS = 15 * 60_000;
+const isPassword = (raw: unknown) => typeof raw === 'string' && raw.length >= 8 && raw.length <= 128;
+
+function newCode() {
+  const letters = String(++made).replace(/\d/g, (digit) => 'ABCDEFGHJK'[Number(digit)]).padStart(4, 'Z');
+  return (server.recoveryCode = `BITS-${letters}-BBBB-CCCC-DDDD`);
+}
+
+/**
+ * Does something once for each attempt. The same again gets the same answer, but always with a new recovery code.
+ * `isLate`: it was done before, and the password has changed since.
+ */
+function oncePerAttempt(route: string, attemptId: unknown, said: unknown[], work: (isLate: boolean) => Answer): Answer {
+  const secrets = JSON.stringify(said);
+  const key = typeof attemptId === 'string' && /^[\w-]{16,64}$/.test(attemptId) ? `${route} ${attemptId}` : '';
+  const before = key ? server.attempts[key] : undefined;
+  const isSame = before?.secrets === secrets && before.until >= Date.now();
+  const isRepeat = isSame && before?.password === server.password;
+  const answer = isRepeat ? before!.answer : work(isSame);
+  if (answer.status >= 400) return answer;
+  if (key && !isRepeat) server.attempts[key] = { secrets, password: server.password, until: Date.now() + RETRY_MS, answer };
+  server.signedIn = true;
+  server.unheardSince = null;
+  return { ...answer, body: { ...(answer.body as object), recoveryCode: newCode() } };
+}
+
+/** A new password ends whatever others may have got hold of. */
+function setPassword(password: string) {
+  const ended = {
+    signedOut: server.otherPhones,
+    invitesCancelled: server.invites.length,
+    waitingCancelled: server.invites.reduce((sum, i) => sum + (i.waiting ?? 0), 0),
+  };
+  Object.assign(server, { password, otherPhones: 0, invites: [] });
+  return ended;
+}
+
 interface Asked {
   id: string;
   other: string;
@@ -269,6 +318,55 @@ export const routes: Record<string, (asked: Asked) => Answer> = {
   'POST /api/auth/logout': () => {
     server.signedIn = false;
     return ok({ ok: true });
+  },
+  'POST /api/auth/register': ({ body: { handle, displayName, password, inviteCode, attemptId } }) => {
+    if (!/^[a-z0-9_]{2,24}$/.test(handle)) return refuse(400, 'Handle must be 2 to 24 letters, numbers, or underscores');
+    if (!words(displayName)) return refuse(400, 'Display name is required');
+    if (!isPassword(password)) return refuse(400, 'Password must be between 8 and 128 characters');
+    return oncePerAttempt('register', attemptId, [handle, password], () => {
+      const friend = server.invitesFrom[inviteCode];
+      if (!friend) {
+        return refuse(
+          403,
+          inviteCode
+            ? "This invite doesn't work. Check the link, or ask your friend for a new one."
+            : 'bits is invite-only. Ask a friend who is already here for an invite.'
+        );
+      }
+      if ([server.me, friend, ...server.circle].some((p) => p.handle === handle)) {
+        return refuse(409, 'That handle is already taken');
+      }
+      const { prefs } = fresh();
+      const me = person(handle, words(displayName)!);
+      Object.assign(server, { me, prefs, password, circle: [friend], invites: [], activity: [], unread: 0, otherPhones: 0, attempts: {} });
+      const { id, handle: name, displayName: shown } = friend;
+      return ok(
+        {
+          user: { ...me, notifPrefs: prefs },
+          connectedWith: { id, handle: name, displayName: shown },
+          retroactiveConnections: [],
+        },
+        201
+      );
+    });
+  },
+  'POST /api/auth/recover': ({ body: { handle, recoveryCode, newPassword, attemptId } }) => {
+    if (!isPassword(newPassword)) return refuse(400, 'New password must be 8 to 128 characters');
+    return oncePerAttempt('recover', attemptId, [handle, recoveryCode, newPassword], () =>
+      handle === server.me.handle && recoveryCode === server.recoveryCode
+        ? ok({ user: { ...server.me, notifPrefs: server.prefs }, ...setPassword(newPassword) })
+        : refuse(401, 'Invalid handle or recovery code')
+    );
+  },
+  'POST /api/auth/password': ({ body: { currentPassword, newPassword, attemptId } }) => {
+    if (!isPassword(newPassword)) return refuse(400, 'The new password needs 8 to 128 characters');
+    return oncePerAttempt('password', attemptId, [currentPassword, newPassword], (isLate) => {
+      if (server.unheardSince !== null && !server.attempts[`password ${attemptId}`]) return refuse(409, ONE_MOMENT);
+      if (isLate || server.unheardSince !== null || currentPassword !== server.password) {
+        return { status: 403, body: { error: 'That password is not right', code: 'WRONG_PASSWORD' } };
+      }
+      return ok({ ok: true, ...setPassword(newPassword) });
+    });
   },
   'PATCH /api/profile': ({ body }) => {
     const name = words(body.displayName);
@@ -632,11 +730,29 @@ function find(method: string, path: string) {
 /** Every route that was asked for, so the comparison with the real server can tell what it left out. */
 export const asked = new Set<string>();
 
-const OPEN_TO_ALL = ['/healthz', '/api/auth/login', '/api/auth/logout'];
+const BRING_A_SIGN_IN = ['/api/auth/login', '/api/auth/register', '/api/auth/recover'];
+const OPEN_TO_ALL = ['/healthz', '/api/auth/logout', ...BRING_A_SIGN_IN];
+const CHANGE_PASSWORD = '/api/auth/password';
+
+/** With the cookie from before a password change the app can send that again, see who is signed in, and sign out. */
+const isOpenToOldCookie = (path: string, body: Record<string, any>) =>
+  [...OPEN_TO_ALL, '/api/auth/me', CHANGE_PASSWORD].includes(path) || (path === '/api/push/unsubscribe' && Boolean(body.endpoint));
+
+/** The server does what was asked, but neither its answer nor the cookie in it gets to the app. */
+export function loseAnswer(method: string, url: string, body?: Record<string, any>): Answer {
+  const { signedIn, unheardSince } = server;
+  const answer = ask(method, url, body);
+  if (BRING_A_SIGN_IN.includes(url)) server.signedIn = signedIn;
+  if (url === CHANGE_PASSWORD && answer.status === 200) server.unheardSince = unheardSince ?? Date.now();
+  return answer;
+}
 
 export function ask(method: string, url: string, body: Record<string, any> = {}): Answer {
   const { pathname, searchParams } = new URL(url, 'http://stand.in');
+  if (server.unheardSince !== null && Date.now() - server.unheardSince > RETRY_MS) server.signedIn = false;
+  if (!server.signedIn) server.unheardSince = null;
   if (!server.signedIn && !OPEN_TO_ALL.includes(pathname)) return refuse(401, 'Authentication required');
+  if (server.unheardSince !== null && !isOpenToOldCookie(pathname, body)) return refuse(409, ONE_MOMENT);
   const found = find(method, pathname);
   if (!found) return { status: 404, body: undefined };
   asked.add(found.route);
