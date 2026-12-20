@@ -170,7 +170,7 @@ describe('the activity list', () => {
     expect(screen.getByRole('button', { name: 'Profile' })).toBeInTheDocument(); // read now
   });
 
-  it('opens what it is about, and Back leads to the profile again', async () => {
+  it('opens what it is about, and Back leads to the list again, and from there to the profile', async () => {
     await start();
     await tap('Profile, 3 new');
     await tap('Activity, 3 new');
@@ -178,7 +178,30 @@ describe('the activity list', () => {
     expect(within(pushed()[0]).getByText('An older thought')).toBeInTheDocument();
     expect(screen.queryByRole('dialog', { name: 'Activity' })).toBeNull();
     await tap('Back');
+    expect(pushed()).toHaveLength(0);
+    const list = screen.getByRole('dialog', { name: 'Activity' });
+    expect(within(list).getByText(/Kim commented/)).toBeInTheDocument();
+    await tap('Close');
+    expect(screen.queryByRole('dialog', { name: 'Activity' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Activity' })).toBeInTheDocument();
+  });
+
+  it.each([
+    ['a friend', '/friend/kim', () => tap('Back')],
+    ['an answer to the Daily Prompt', '/prompt', () => tap('Close prompt viewer')],
+  ])('also after %s', async (_what, url, goBack) => {
+    server.prompt = {
+      id: 'q1', question: 'What is in front of you?', windowMinutes: 10, secondsRemaining: 0, locked: false, answeredBy: ['kim'],
+      responses: [{ id: 'a1', authorId: 'kim', mediaType: 'photo', mediaUrl: '/media/a1.jpg', timestamp: 'now', visualReplies: [] }],
+    };
+    server.activity = [{ ...server.activity[0], body: 'Look at this', url }];
+    await start();
+    await tap('Profile, 3 new');
+    await tap('Activity, 3 new');
+    await tap(/Look at this/);
+    expect(screen.queryByRole('dialog', { name: 'Activity' })).toBeNull();
+    await goBack();
+    expect(screen.getByRole('dialog', { name: 'Activity' })).toBeInTheDocument();
   });
 
   it('keeps its number up to date while the app is open', async () => {

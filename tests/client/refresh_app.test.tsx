@@ -86,6 +86,13 @@ const pages: Page[] = [
     shows: 'Just now from Kim', stays: 'Second thought', without: 'Kim, refresh',
   },
   {
+    page: 'an opened post',
+    open: async () => (await tap('Profile'), await tap(/^Talk/), await tap(/A thought of mine/)),
+    grab: () => within(screen.getByTestId('pushed-screen')).getByText('A thought of mine'),
+    change: () => (server.posts = server.posts.map((p) => (p.id === 'own' ? { ...p, text: 'Better words', editedAt: 5 } : p))),
+    shows: 'Better words', stays: 'Back',
+  },
+  {
     page: 'comments', open: openComments, grab: () => screen.getByTestId('comment-list'),
     change: () => (server.comments.p3 = [{ id: 'c1', authorId: 'kim', type: 'text', text: 'One more thing', timestamp: 'now' }]),
     shows: 'One more thing', stays: /^Comments/, without: 'Comments, refresh',
@@ -106,6 +113,7 @@ const pages: Page[] = [
 describe('pulling down', () => {
   beforeEach(() => {
     server.prompt = { id: 'q1', question: 'What is in front of you?', windowMinutes: 10, secondsRemaining: 0, locked: false, answeredBy: ['kim'], responses: [answer('a1', 'kim')] };
+    server.posts = [...server.posts, talk('own', 'A thought of mine', { authorId: 'sam' })];
   });
 
   it.each(pages)('loads $page again', async ({ open, grab, change, shows, stays }) => {
@@ -114,7 +122,7 @@ describe('pulling down', () => {
     expect(screen.queryByText(shows)).toBeNull();
     change();
     await pullDown(grab());
-    expect(screen.getByText(shows)).toBeInTheDocument();
+    expect(screen.getAllByText(shows).length).toBeGreaterThan(0);
     expect(screen.getAllByText(stays).length).toBeGreaterThan(0);
     expect(screen.getByText('Up to date')).toBeInTheDocument();
   });
@@ -146,6 +154,25 @@ describe('pulling down', () => {
     expect(screen.getByText(shows)).toBeInTheDocument();
   });
 
+  it('on an opened post that is gone meanwhile goes back, and says why', async () => {
+    const post = pages.find((p) => p.page === 'an opened post')!;
+    await start();
+    await post.open();
+    server.posts = server.posts.filter((p) => p.id !== 'own');
+    await pullDown(post.grab());
+    expect(screen.queryByTestId('pushed-screen')).toBeNull();
+    expect(screen.getByText("That bit is gone, or not shared with you")).toBeInTheDocument();
+  });
+
+  it('on the comments of a post that is gone meanwhile closes them, and says why', async () => {
+    await start();
+    await openComments();
+    server.posts = server.posts.filter((p) => p.id !== 'p3');
+    await pullDown(screen.getByTestId('comment-list'));
+    expect(screen.queryByTestId('comment-list')).toBeNull();
+    expect(screen.getByText("That bit is gone, or not shared with you")).toBeInTheDocument();
+  });
+
   it('keeps what is being typed below the comments', async () => {
     await start();
     await openComments();
@@ -166,6 +193,28 @@ describe('comments that could not be loaded', () => {
     server.instead = {};
     await tap('Try again');
     expect(screen.getByText('One more thing')).toBeInTheDocument();
+  });
+
+  it('appear by themselves when somebody writes another one, without the old error', async () => {
+    await start();
+    server.instead['/api/posts/p3/comments'] = { status: 500, body: { error: 'x' } };
+    await openComments();
+    server.instead = {};
+    server.comments.p3 = [{ id: 'c1', authorId: 'kim', type: 'text', text: 'One more thing', timestamp: 'now' }];
+    happens('post.comments', { postId: 'p3' });
+    await wait(6000);
+    expect(screen.getByText('One more thing')).toBeInTheDocument();
+    expect(screen.queryByText('Something went wrong. Please try again.')).toBeNull();
+  });
+});
+
+describe('comments of a post that is gone', () => {
+  it('close again and say why, instead of offering another try', async () => {
+    await start();
+    server.posts = server.posts.filter((p) => p.id !== 'p3');
+    await openComments();
+    expect(screen.queryByTestId('comment-list')).toBeNull();
+    expect(screen.getByText('That bit is gone, or not shared with you')).toBeInTheDocument();
   });
 });
 

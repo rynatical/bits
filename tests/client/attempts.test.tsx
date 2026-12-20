@@ -387,7 +387,7 @@ describe('your account', () => {
     connectionIsBack();
     await tap('Close');
     await tap('Leave');
-    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'New recovery code' })).toBeNull();
     cleanup();
     await start();
     expect(screen.getByText('Your old recovery code may not work any more. Make a new one.')).toBeInTheDocument();

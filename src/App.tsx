@@ -43,7 +43,7 @@ import { LandingPage } from './components/LandingPage';
 import { MobileShell } from './components/MobileShell';
 import { NfcInviteView } from './components/NfcInviteView';
 import { NoticeBar } from './components/NoticeBar';
-import { PullToRefresh, RefreshTitle } from './components/PullToRefresh';
+import { PullArea, PullToRefresh, RefreshTitle } from './components/PullToRefresh';
 import { StudioEdits } from './components/VideoStudioPage';
 import {
   applyBitsThemeToRoot,
@@ -169,15 +169,16 @@ const DEFAULT_PREFS: NotificationPrefs = {
 };
 
 /** The prompt is the one the camera was opened for: the next one may start meanwhile. */
-type PromptCaptureContext = { promptId: string; question: string } & (
+type PromptCaptureContext = { promptId: string; question: string; fromActivity?: boolean } & (
   | { mode: 'answer' }
   | { mode: 'visual-reply'; responseId: string; targetFriendName: string }
 );
 
 /** A screen over the tabs: somebody's profile, or one post on its own. */
-type PushedScreen =
-  | { key: number; friendId: string; postId?: undefined }
-  | { key: number; postId: string; isOriginal: boolean; friendId?: undefined };
+type PushedScreen = { key: number; fromActivity?: boolean } & (
+  | { friendId: string; postId?: undefined }
+  | { postId: string; isOriginal: boolean; friendId?: undefined }
+);
 
 const lastOf = (screens: PushedScreen[]): PushedScreen | undefined => screens[screens.length - 1];
 
@@ -244,7 +245,12 @@ export function App() {
   };
 
   // Modals, Sheets & Lazy Comments State
-  const [promptViewer, setPromptViewer] = useState<{ key: number; index: number; replyId?: string } | null>(null);
+  const [promptViewer, setPromptViewer] = useState<{
+    key: number;
+    index: number;
+    replyId?: string;
+    fromActivity?: boolean;
+  } | null>(null);
   const [promptCaptureCtx, setPromptCaptureCtx] = useState<PromptCaptureContext | null>(null);
   const [pushedScreens, setPushedScreens] = useState<PushedScreen[]>([]);
   // The newest state of every post that was opened on its own; null once it is gone
@@ -434,7 +440,10 @@ export function App() {
         if (noAccess(err)) removePost(id);
         throw err;
       });
-      if (open) outbox.saw(id, open.comments);
+      if (open) {
+        outbox.saw(id, open.comments);
+        if (openCommentsIdRef.current === id) setCommentsError(null);
+      }
       changePost(id, (p) => ({
         ...post,
         replies: open?.comments ?? p.replies,
@@ -443,6 +452,16 @@ export function App() {
     },
     [changePost, outbox, removePost]
   );
+
+  /** For somebody who is looking at it and asked for that: says so when it is gone. */
+  const refreshPost = useCallback(async (id: string) => {
+    try {
+      await reloadPost(id);
+    } catch (err) {
+      if (!noAccess(err)) throw err;
+      showToast(GONE); // it is off the screen already
+    }
+  }, [reloadPost, showToast]);
 
   const refreshAll = useCallback(
     async (user: ApiUser) => {
@@ -767,7 +786,7 @@ export function App() {
     : false;
 
   // Stable memoized callbacks so React.memo(FeedCard) avoids re-renders at 120Hz (Fixes M-P2-2!)
-  const openProfile = useCallback((fid: string) => {
+  const openProfile = useCallback((fid: string, fromActivity = false) => {
     const screens = pushedScreensRef.current;
     if (lastOf(screens)?.friendId === fid) return;
     pauseVoicePlayback();
@@ -777,7 +796,7 @@ export function App() {
         ? screens[screens.length - 2].friendId === fid
         : screens.length === 1 && activeTab === 'you' && friendsMapRef.current[fid]?.isYou;
     setPushedScreens(
-      isBelow ? screens.slice(0, -1) : [...screens, { key: ++screenKeyRef.current, friendId: fid }]
+      isBelow ? screens.slice(0, -1) : [...screens, { key: ++screenKeyRef.current, friendId: fid, fromActivity }]
     );
   }, [activeTab]);
   const handleSelectFriend = useCallback((fid: string) => {
@@ -901,11 +920,14 @@ export function App() {
         commentsLoaded: true,
       }));
     } catch (err) {
-      if (isOpen()) setCommentsError(messageOf(err));
+      if (noAccess(err)) {
+        removePost(post.id);
+        showToast(GONE);
+      } else if (isOpen()) setCommentsError(messageOf(err));
     } finally {
       if (isOpen()) setCommentsLoading(false);
     }
-  }, [changePost, outbox]);
+  }, [changePost, outbox, removePost, showToast]);
 
   outbox.events = {
     listed: (postId, comments) =>
@@ -1038,8 +1060,7 @@ export function App() {
 
   const commentsRefresh = useRefresh(async () => {
     const id = openCommentsIdRef.current;
-    if (id) await reloadPost(id);
-    setCommentsError(null);
+    if (id) await refreshPost(id);
   });
 
   const feedRefresh = useRefresh(async () => {
@@ -1083,10 +1104,16 @@ export function App() {
     loadPrompt().catch(() => {});
   };
 
-  const closeScreen = (key: number) => setPushedScreens((prev) => prev.filter((s) => s.key !== key));
+  const closeScreen = ({ key, fromActivity }: PushedScreen) => {
+    setPushedScreens((prev) => prev.filter((s) => s.key !== key));
+    if (fromActivity) setShowActivity(true);
+  };
 
   /** Opens one post over whatever is on the screen; Back returns there. */
-  const openPost = useCallback((post: FeedPost, isOriginal = false, isNewest = false) => {
+  const openPost = useCallback((
+    post: FeedPost,
+    { isOriginal = false, isNewest = false, fromActivity = false } = {}
+  ) => {
     const screens = pushedScreensRef.current;
     const known = postsRef.current.find((p) => p.id === post.id) ?? openedPostsRef.current[post.id];
     const newest = isNewest && known ? { ...post, replies: known.replies, commentsLoaded: known.commentsLoaded } : null;
@@ -1094,31 +1121,26 @@ export function App() {
     if (lastOf(screens)?.postId === post.id) return; // a double tap
     pauseVoicePlayback();
     setOpenedPosts((prev) => ({ ...prev, [post.id]: newest ?? known ?? post }));
-    setPushedScreens([...screens, { key: ++screenKeyRef.current, postId: post.id, isOriginal }]);
+    setPushedScreens([...screens, { key: ++screenKeyRef.current, postId: post.id, isOriginal, fromActivity }]);
   }, [changePost]);
 
-  const handleOpenPost = useCallback(async (post: FeedPost) => {
+  const handleOpenPost = useCallback((post: FeedPost) => {
     openPost(post);
-    try {
-      await reloadPost(post.id); // the profile may have been open for a while
-    } catch (err) {
-      if (!noAccess(err)) return; // without a connection, what is on the phone will do
-      removePost(post.id);
-      showToast(GONE);
-    }
-  }, [openPost, reloadPost, removePost, showToast]);
+    // The profile may have been open for a while. Without a connection, what is on the phone will do.
+    refreshPost(post.id).catch(() => {});
+  }, [openPost, refreshPost]);
 
   const handleOpenOriginalPost = useCallback(async (postId: string) => {
     const existing = postsRef.current.find((p) => p.id === postId);
     if (existing) {
-      openPost(existing, true);
+      openPost(existing, { isOriginal: true });
       return;
     }
     const screens = pushedScreensRef.current;
     try {
       const res = await bitsApi.getPost(postId);
       if (pushedScreensRef.current !== screens) return; // they went somewhere else meanwhile
-      openPost(withoutComments(res.post), true);
+      openPost(withoutComments(res.post), { isOriginal: true });
     } catch (err) {
       showToast(noAccess(err) ? GONE : messageOf(err));
     }
@@ -1140,7 +1162,7 @@ export function App() {
 
   /** Shows what a notification, the activity list or the address asks for, over where the person is. */
   const show = useCallback(
-    async ({ link, account }: OpenRequest, user: ApiUser) => {
+    async ({ link, account, fromActivity }: OpenRequest, user: ApiUser) => {
       const key = ++screenKeyRef.current;
       showingRef.current = key;
       const isLatest = () => showingRef.current === key;
@@ -1164,12 +1186,12 @@ export function App() {
           const { post } = await bitsApi.getPost(link.postId);
           if (!friendsMapRef.current[post.authorId]) await loadCircle(user); // a new friend
           if (!isLatest()) return;
-          openPost(withoutComments(post), false, true);
+          openPost(withoutComments(post), { isNewest: true, fromActivity });
           if (link.commentId || link.comments) void handleOpenComments(post, link.commentId);
         } else if (link.kind === 'friend') {
           const isKnown = friendsMapRef.current[link.friendId] || (await loadCircle(user)).has(link.friendId);
           if (!isLatest()) return;
-          if (isKnown) openProfile(link.friendId);
+          if (isKnown) openProfile(link.friendId, fromActivity);
           else showFeed(notAvailable('profile'));
         } else {
           const prompt = await loadPrompt();
@@ -1179,9 +1201,9 @@ export function App() {
           if (!prompt || index === -1) {
             showFeed(notAvailable(prompt ? 'answer' : 'Daily Prompt'));
           } else if (prompt.secondsRemaining > 0 && !answers.some((r) => r.authorId === user.id)) {
-            setPromptCaptureCtx({ mode: 'answer', promptId: prompt.id, question: prompt.question });
+            setPromptCaptureCtx({ mode: 'answer', promptId: prompt.id, question: prompt.question, fromActivity });
           } else {
-            setPromptViewer({ key, index, replyId: link.replyId });
+            setPromptViewer({ key, index, replyId: link.replyId, fromActivity });
             if (link.replyId && !answers[index].visualReplies.some((r) => r.id === link.replyId)) {
               showToast(notAvailable('reply'));
             }
@@ -1938,7 +1960,7 @@ export function App() {
               <BackLayer
                 screen
                 path={screen.postId !== undefined ? `/post/${screen.postId}` : `/friend/${screen.friendId}`}
-                onBack={() => closeScreen(screen.key)}
+                onBack={() => closeScreen(screen)}
               />
               {screen.postId !== undefined ? (
                 <>
@@ -1948,7 +1970,7 @@ export function App() {
                       whileTap={{ scale: 0.92 }}
                       onClick={() => {
                         playSoftTap();
-                        closeScreen(screen.key);
+                        closeScreen(screen);
                       }}
                       className="pointer-events-auto tap-area h-9 px-3 rounded-full bg-black/55 backdrop-blur-xl border border-white/18 text-white text-[13.5px] font-semibold flex items-center gap-1 cursor-pointer shadow-md"
                     >
@@ -1963,19 +1985,21 @@ export function App() {
                     <div className="w-14" />
                   </div>
 
-                  <FeedCard
-                    post={openedPosts[screen.postId]!}
-                    friendsMap={friendsMap}
-                    isActive
-                    covered={screensCovered || i < visibleScreens.length - 1}
-                    dockVisible={false}
-                    onSelectFriend={handleSelectFriend}
-                    onOpenComments={handleOpenComments}
-                    onOpenOriginalPost={handleOpenOriginalPost}
-                    onStartVideoReply={handleStartVideoReply}
-                    onOpenMenu={openPostMenu}
-                    onShowToast={showToast}
-                  />
+                  <PullArea load={() => refreshPost(screen.postId)} top="calc(env(safe-area-inset-top, 0px) + 44px)">
+                    <FeedCard
+                      post={openedPosts[screen.postId]!}
+                      friendsMap={friendsMap}
+                      isActive
+                      covered={screensCovered || i < visibleScreens.length - 1}
+                      dockVisible={false}
+                      onSelectFriend={handleSelectFriend}
+                      onOpenComments={handleOpenComments}
+                      onOpenOriginalPost={handleOpenOriginalPost}
+                      onStartVideoReply={handleStartVideoReply}
+                      onOpenMenu={openPostMenu}
+                      onShowToast={showToast}
+                    />
+                  </PullArea>
                 </>
               ) : (
                 <ProfileView
@@ -1984,7 +2008,7 @@ export function App() {
                   isOwnProfile={screen.friendId === currentUser.id}
                   openedPosts={openedPosts}
                   onOpenPost={handleOpenPost}
-                  onBack={() => closeScreen(screen.key)}
+                  onBack={() => closeScreen(screen)}
                   onOpenMenu={() => setMenu({ friendId: screen.friendId })}
                   onRefresh={() => loadCircle(currentUser)}
                   onSelectFriend={handleSelectFriend}
@@ -2009,7 +2033,10 @@ export function App() {
               hasUserAnswered={hasUserAnsweredPrompt}
               expiresAt={promptExpiresAt}
               covered={promptCaptureCtx !== null}
-              onClose={() => setPromptViewer(null)}
+              onClose={() => {
+                setPromptViewer(null);
+                if (promptViewer.fromActivity) setShowActivity(true);
+              }}
               onSelectFriend={handleSelectFriend}
               onOpenPromptAnswer={() =>
                 setPromptCaptureCtx({ mode: 'answer', promptId: dailyPrompt.id, question: dailyPrompt.question })
@@ -2046,6 +2073,7 @@ export function App() {
               sendStatus={sendStatus}
               onClose={() => {
                 setPromptCaptureCtx(null);
+                if (promptCaptureCtx.fromActivity) setShowActivity(true);
                 forget();
               }}
               onSeeAnswers={() => {
@@ -2154,7 +2182,7 @@ export function App() {
               key="activity"
               friendsMap={friendsMap}
               onClose={() => setShowActivity(false)}
-              onOpen={(link) => setWanted({ link })}
+              onOpen={(link) => setWanted({ link, fromActivity: true })}
               onUnreadChange={setUnread}
             />
           )}
