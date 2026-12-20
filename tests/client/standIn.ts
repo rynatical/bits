@@ -69,6 +69,8 @@ const fresh = () => ({
   /** Of the person who is signed in here */
   password: 'Password123!',
   recoveryCode: 'BITS-AAAA-BBBB-CCCC-DDDD',
+  /** A new one that nobody has said they saved. Until then both work. */
+  unsavedCode: null as string | null,
   /** How many other phones are signed in to the same account */
   otherPhones: 0,
   /** Invites of others that a new account can be made with, and who they are from */
@@ -91,7 +93,7 @@ export const resetServer = () => void Object.assign(server, fresh());
 export const happens = (type: string, payload: Record<string, unknown>) =>
   void server.events.push({ seq: server.events.length + 1, type, at: Date.now(), payload });
 
-const refuse = (status: number, error: string): Answer => ({ status, body: { error } });
+const refuse = (status: number, error: string, code?: string): Answer => ({ status, body: { error, ...(code && { code }) } });
 const ok = (body: unknown, status = 200): Answer => ({ status, body });
 
 const known = (id: string) => [server.me, ...server.circle].find((p) => p.id === id);
@@ -262,14 +264,22 @@ function tooLong(name: string, text: string | undefined, max: number): Answer | 
 const sentBefore = <T extends Seed>(list: T[], clientId: unknown) =>
   clientId ? list.find((item) => item.clientId === clientId && item.authorId === server.me.id) : undefined;
 
-const ONE_MOMENT = 'One moment. Please try again.';
+const oneMoment = () => refuse(409, 'One moment. Please try again.', 'answer-outstanding');
+const wrongPassword = () => refuse(403, 'That password is not right', 'WRONG_PASSWORD');
 const RETRY_MS = 15 * 60_000;
 const isPassword = (raw: unknown) => typeof raw === 'string' && raw.length >= 8 && raw.length <= 128;
 
-function newCode() {
+function makeCode() {
   const letters = String(++made).replace(/\d/g, (digit) => 'ABCDEFGHJK'[Number(digit)]).padStart(4, 'Z');
-  return (server.recoveryCode = `BITS-${letters}-BBBB-CCCC-DDDD`);
+  return `BITS-${letters}-BBBB-CCCC-DDDD`;
 }
+
+/** From now on only this recovery code works. */
+function useCode(recoveryCode: string) {
+  Object.assign(server, { recoveryCode, unsavedCode: null });
+  return recoveryCode;
+}
+const isCode = (raw: unknown) => raw === server.recoveryCode || (raw !== null && raw === server.unsavedCode);
 
 /**
  * Does something once for each attempt. The same again gets the same answer, but always with a new recovery code.
@@ -286,18 +296,23 @@ function oncePerAttempt(route: string, attemptId: unknown, said: unknown[], work
   if (key && !isRepeat) server.attempts[key] = { secrets, password: server.password, until: Date.now() + RETRY_MS, answer };
   server.signedIn = true;
   server.unheardSince = null;
-  return { ...answer, body: { ...(answer.body as object), recoveryCode: newCode() } };
+  return { ...answer, body: { ...(answer.body as object), recoveryCode: useCode(makeCode()) } };
 }
 
-/** A new password ends whatever others may have got hold of. */
-function setPassword(password: string) {
+/** Ends whatever others may have got hold of. */
+function lockOthersOut() {
   const ended = {
     signedOut: server.otherPhones,
     invitesCancelled: server.invites.length,
     waitingCancelled: server.invites.reduce((sum, i) => sum + (i.waiting ?? 0), 0),
   };
-  Object.assign(server, { password, otherPhones: 0, invites: [] });
+  Object.assign(server, { otherPhones: 0, invites: [] });
   return ended;
+}
+
+function setPassword(password: string) {
+  server.password = password;
+  return lockOthersOut();
 }
 
 interface Asked {
@@ -353,7 +368,7 @@ export const routes: Record<string, (asked: Asked) => Answer> = {
   'POST /api/auth/recover': ({ body: { handle, recoveryCode, newPassword, attemptId } }) => {
     if (!isPassword(newPassword)) return refuse(400, 'New password must be 8 to 128 characters');
     return oncePerAttempt('recover', attemptId, [handle, recoveryCode, newPassword], () =>
-      handle === server.me.handle && recoveryCode === server.recoveryCode
+      handle === server.me.handle && isCode(recoveryCode)
         ? ok({ user: { ...server.me, notifPrefs: server.prefs }, ...setPassword(newPassword) })
         : refuse(401, 'Invalid handle or recovery code')
     );
@@ -361,13 +376,22 @@ export const routes: Record<string, (asked: Asked) => Answer> = {
   'POST /api/auth/password': ({ body: { currentPassword, newPassword, attemptId } }) => {
     if (!isPassword(newPassword)) return refuse(400, 'The new password needs 8 to 128 characters');
     return oncePerAttempt('password', attemptId, [currentPassword, newPassword], (isLate) => {
-      if (server.unheardSince !== null && !server.attempts[`password ${attemptId}`]) return refuse(409, ONE_MOMENT);
-      if (isLate || server.unheardSince !== null || currentPassword !== server.password) {
-        return { status: 403, body: { error: 'That password is not right', code: 'WRONG_PASSWORD' } };
-      }
+      if (server.unheardSince !== null && !server.attempts[`password ${attemptId}`]) return oneMoment();
+      if (isLate || server.unheardSince !== null || currentPassword !== server.password) return wrongPassword();
       return ok({ ok: true, ...setPassword(newPassword) });
     });
   },
+  'POST /api/auth/recovery-code': ({ body: { password } }) => {
+    if (password !== server.password) return wrongPassword();
+    server.unsavedCode = makeCode();
+    return ok({ recoveryCode: server.unsavedCode });
+  },
+  'POST /api/auth/recovery-code/saved': ({ body: { recoveryCode } }) => {
+    if (!isCode(recoveryCode)) return refuse(409, 'This code does not work any more. Make a new one.', 'CODE_ENDED');
+    if (recoveryCode !== server.recoveryCode) useCode(recoveryCode);
+    return ok({ ok: true });
+  },
+  'DELETE /api/auth/sessions': () => ok({ ok: true, ...lockOthersOut() }),
   'PATCH /api/profile': ({ body }) => {
     const name = words(body.displayName);
     if (name === '') return refuse(400, 'Your name cannot be empty');
@@ -752,7 +776,7 @@ export function ask(method: string, url: string, body: Record<string, any> = {})
   if (server.unheardSince !== null && Date.now() - server.unheardSince > RETRY_MS) server.signedIn = false;
   if (!server.signedIn) server.unheardSince = null;
   if (!server.signedIn && !OPEN_TO_ALL.includes(pathname)) return refuse(401, 'Authentication required');
-  if (server.unheardSince !== null && !isOpenToOldCookie(pathname, body)) return refuse(409, ONE_MOMENT);
+  if (server.unheardSince !== null && !isOpenToOldCookie(pathname, body)) return oneMoment();
   const found = find(method, pathname);
   if (!found) return { status: 404, body: undefined };
   asked.add(found.route);
