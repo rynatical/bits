@@ -1,0 +1,64 @@
+import { useCallback, useRef, useState } from 'react';
+import { plainError } from './plainError';
+
+export type SendState =
+  | { kind: 'idle' }
+  /** progress runs from 0 to 1; null while it is unknown */
+  | { kind: 'sending'; progress: number | null }
+  | { kind: 'failed'; message: string };
+
+export interface SendJob {
+  /** Goes along with the post, so the server keeps only one when an answer got lost and it is sent again. */
+  clientId: string;
+  onProgress: (fraction: number) => void;
+  /** Does a step (an upload) once, also when the send has to be tried again. `key` names the file. */
+  once: <T>(key: string, step: () => Promise<T>) => Promise<T>;
+}
+
+/**
+ * Sends something somebody made. A second tap while it is on its way does nothing, a failure keeps
+ * everything and explains itself, and trying again never posts twice.
+ */
+export function useSend() {
+  const [status, setStatus] = useState<SendState>({ kind: 'idle' });
+  const sending = useRef(false);
+  const attempt = useRef<{ content: string; clientId: string } | null>(null);
+  const finished = useRef(new Map<string, unknown>());
+
+  /** `content` is what is being sent. Changed words make a new post instead of repeating the old one. */
+  const send = useCallback(async (content: unknown, work: (job: SendJob) => Promise<unknown>): Promise<boolean> => {
+    if (sending.current) return false;
+    sending.current = true;
+    setStatus({ kind: 'sending', progress: null });
+
+    const key = JSON.stringify(content) ?? '';
+    if (attempt.current?.content !== key) attempt.current = { content: key, clientId: newClientId() };
+    try {
+      await work({
+        clientId: attempt.current.clientId,
+        onProgress: (progress) => {
+          if (sending.current) setStatus({ kind: 'sending', progress });
+        },
+        once: async (name, step) => {
+          if (!finished.current.has(name)) finished.current.set(name, await step());
+          return finished.current.get(name) as Awaited<ReturnType<typeof step>>;
+        },
+      });
+      attempt.current = null;
+      finished.current.clear();
+      setStatus({ kind: 'idle' });
+      return true;
+    } catch (err) {
+      setStatus({ kind: 'failed', message: plainError(err) });
+      return false;
+    } finally {
+      sending.current = false;
+    }
+  }, []);
+
+  return { status, send };
+}
+
+function newClientId(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('');
+}

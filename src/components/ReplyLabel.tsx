@@ -1,0 +1,32 @@
+import React from 'react';
+import { Friend, Reply } from '../types';
+
+interface ReplyLabelProps {
+  replyTo: Reply['replyTo'];
+  friendsMap: Record<string, Friend>;
+  /** Scrolls to the comment being answered and lights it up for a moment */
+  onShowOriginal: (commentId: string) => void;
+}
+
+/** Goes behind the name: "Ben replying to Maya". Somebody outside your circle is only ever "someone". */
+export const ReplyLabel: React.FC<ReplyLabelProps> = ({ replyTo, friendsMap, onShowOriginal }) => {
+  if (!replyTo) return null;
+  const person = replyTo.kind === 'visible' ? friendsMap[replyTo.authorId] : undefined;
+  if (replyTo.kind !== 'visible' || !person) {
+    return (
+      <span className="text-[12px] text-[var(--label-secondary)]">
+        {replyTo.kind === 'deleted' ? 'replying to a deleted comment' : 'replying to someone'}
+      </span>
+    );
+  }
+  return (
+    <button
+      type="button"
+      onClick={() => onShowOriginal(replyTo.commentId)}
+      className="text-[12px] text-[var(--label-secondary)] cursor-pointer"
+    >
+      replying to{' '}
+      <span className="font-semibold text-[var(--label-primary)]">{person.isYou ? 'you' : person.firstName}</span>
+    </button>
+  );
+};
