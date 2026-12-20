@@ -17,7 +17,7 @@ export const CaptureTop: React.FC<{
   below?: React.ReactNode;
 }> = ({ leaveLabel, leave, onLeave, disabled, children, below }) => (
   <div className="pointer-events-none absolute inset-x-0 top-0 z-20 safe-top">
-    <div className="h-11 px-2 grid grid-cols-[1fr_auto_1fr] items-center gap-2 [&>*]:pointer-events-auto">
+    <div className="h-11 px-2 grid grid-cols-[1fr_auto_minmax(44px,1fr)] items-center gap-2 [&>*]:pointer-events-auto">
       <button
         type="button"
         disabled={disabled}

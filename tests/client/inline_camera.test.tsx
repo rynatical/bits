@@ -50,7 +50,7 @@ describe('recording in the app', () => {
     return { getTracks: () => [...video, ...audio], getAudioTracks: () => audio, getVideoTracks: () => video };
   };
   const getUserMedia = vi.fn();
-  let drawn: { src: unknown; box: number[]; canvas: number[] }[] = [];
+  let drawn: { src: unknown; box: number[]; canvas: number[]; mirrored: boolean }[] = [];
   let canvasTrack = track('video');
   class FakeRecorder {
     static isTypeSupported = () => true;
@@ -96,10 +96,12 @@ describe('recording in the app', () => {
     drawn = [];
     canvasTrack = track('video');
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement) {
+      let [x, sideways] = [0, 1];
       return {
-        translate: vi.fn(),
-        scale: vi.fn(),
-        drawImage: (src: unknown, ...box: number[]) => drawn.push({ src, box, canvas: [this.width, this.height] }),
+        translate: (by: number) => (x += by),
+        scale: (by: number) => (sideways *= by),
+        drawImage: (src: unknown, ...box: number[]) =>
+          drawn.push({ src, box, canvas: [this.width, this.height], mirrored: sideways === -1 && x === this.width }),
       } as unknown as CanvasRenderingContext2D;
     } as never);
     vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/jpeg;base64,/9j/4AAQ');
@@ -126,6 +128,16 @@ describe('recording in the app', () => {
   const viewfinder = (over: Partial<React.ComponentProps<typeof InlineCameraViewfinder>> = {}) => (
     <InlineCameraViewfinder mode="video" onCapture={vi.fn()} onFallbackNativeCamera={vi.fn()} {...over} />
   );
+  /** Turns to the front camera and waits for its picture. */
+  const turnToFront = async (container: HTMLElement, width = 720, height = 1280) => {
+    const before = container.querySelector('video')!.srcObject;
+    tap('Flip camera');
+    await waitFor(() => expect(container.querySelector('video')!.srcObject).not.toBe(before));
+    await pictureArrives(container, width, height);
+  };
+  const shownMirrored = (container: HTMLElement) => container.querySelector('video')!.classList.contains('scale-x-[-1]');
+  /** Photos, covers and pictures of a recording, without the tiny placeholders. */
+  const pictures = () => drawn.filter((d) => d.canvas[0] > 100);
   const setHidden = (hidden: boolean) => {
     vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(hidden ? 'hidden' : 'visible');
     act(() => void document.dispatchEvent(new Event('visibilitychange')));
@@ -264,9 +276,8 @@ describe('recording in the app', () => {
     expect(recorded.getVideoTracks()).toEqual([canvasTrack]);
     expect(recorded.getAudioTracks()).toEqual(camera.getAudioTracks());
     // Poster frame and video show the same part
-    expect(drawn.length).toBeGreaterThan(1);
-    const pictures = drawn.filter((d) => d.canvas[0] > 100);
-    pictures.forEach((d) => expect(d).toMatchObject({ box: [370, 0, 540, 960, 0, 0, 540, 960], canvas: [540, 960] }));
+    expect(pictures().length).toBeGreaterThan(1);
+    pictures().forEach((d) => expect(d).toMatchObject({ box: [370, 0, 540, 960, 0, 0, 540, 960], canvas: [540, 960], mirrored: false }));
   });
 
   it('records an upright 9:16 camera directly, without redrawing it', async () => {
@@ -276,6 +287,125 @@ describe('recording in the app', () => {
     await pictureArrives(container, 720, 1280);
     tap('Record video');
     expect(FakeRecorder.made[0].source).toBe(camera);
+  });
+
+  it('frames the upright 9:16 part that is kept, at full height and never stretched', async () => {
+    getUserMedia.mockResolvedValue(stream(true));
+    const { container } = render(viewfinder());
+    expect(screen.getByTestId('viewfinder-picture')).toHaveClass('aspect-[9/16]', 'h-full');
+    expect(screen.getByTestId('viewfinder-picture')).not.toHaveClass('w-full');
+    expect(container.querySelector('video')).toHaveClass('w-full', 'h-full', 'object-cover');
+  });
+
+  it('takes a selfie the way the viewfinder shows it, and the back camera the way the world is', async () => {
+    getUserMedia.mockImplementation(async () => stream(false));
+    const onCapture = vi.fn();
+    const { container } = render(viewfinder({ mode: 'photo', onCapture }));
+    await pictureArrives(container);
+    expect(shownMirrored(container)).toBe(false);
+    tap('Snap photo');
+    expect(pictures().map((d) => d.mirrored)).toEqual([false]);
+    cleanup();
+
+    drawn = [];
+    const again = render(viewfinder({ mode: 'photo', onCapture }));
+    await pictureArrives(again.container);
+    await turnToFront(again.container);
+    expect(shownMirrored(again.container)).toBe(true);
+    tap('Snap photo');
+    expect(pictures().map((d) => d.mirrored)).toEqual([true]);
+  });
+
+  it.each([
+    ['upright', 720, 1280],
+    ['sideways', 1280, 960],
+  ])('records a selfie video the way the viewfinder shows it, with its sound: %s camera', async (_shape, width, height) => {
+    const front = stream(true);
+    getUserMedia.mockResolvedValueOnce(stream(true)).mockResolvedValueOnce(front);
+    const { container } = render(viewfinder());
+    await pictureArrives(container);
+    await turnToFront(container, width, height);
+    expect(shownMirrored(container)).toBe(true);
+
+    tap('Record video');
+    const recorded = FakeRecorder.made[0].source as MediaStream;
+    expect(recorded.getVideoTracks()).toEqual([canvasTrack]);
+    expect(recorded.getAudioTracks()).toEqual(front.getAudioTracks());
+    expect(pictures().length).toBeGreaterThan(1); // the cover and the recording
+    pictures().forEach((d) => expect(d.mirrored).toBe(true));
+  });
+
+  it('does not show a selfie video mirrored where it cannot be recorded that way', async () => {
+    Reflect.deleteProperty(HTMLCanvasElement.prototype, 'captureStream');
+    const front = stream(true);
+    getUserMedia.mockResolvedValueOnce(stream(true)).mockResolvedValueOnce(front).mockImplementation(async () => stream(false));
+    const { container, rerender } = render(viewfinder());
+    await pictureArrives(container);
+    await turnToFront(container);
+    expect(shownMirrored(container)).toBe(false);
+    tap('Record video');
+    expect(FakeRecorder.made[0].source).toBe(front);
+    expect(pictures().map((d) => d.mirrored)).toEqual([false]);
+
+    rerender(viewfinder({ mode: 'photo' }));
+    expect(shownMirrored(container)).toBe(true); // a photo can always be turned around
+  });
+
+  it('draws every single picture of the camera into a redrawn recording, and stops when it ends', async () => {
+    let next = (_: unknown) => {};
+    const cancelled = vi.fn();
+    Object.assign(HTMLVideoElement.prototype, {
+      requestVideoFrameCallback: (fn: typeof next) => ((next = fn), 7),
+      cancelVideoFrameCallback: cancelled,
+    });
+    try {
+      getUserMedia.mockResolvedValue(stream(true));
+      const { container } = render(viewfinder());
+      await pictureArrives(container, 1280, 960);
+      const capture = vi.spyOn(HTMLCanvasElement.prototype, 'captureStream');
+      tap('Record video');
+      // A limit has its own clock, which drops pictures wherever it disagrees with the camera's
+      expect(capture).toHaveBeenCalledExactlyOnceWith();
+      const atStart = pictures().length;
+      for (let i = 1; i <= 3; i++) {
+        next(0);
+        expect(pictures()).toHaveLength(atStart + i);
+      }
+      laterBy(2000);
+      tap('Stop recording');
+      expect(cancelled).toHaveBeenCalledWith(7);
+      expect(canvasTrack.stop).toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(HTMLVideoElement.prototype, 'requestVideoFrameCallback');
+      Reflect.deleteProperty(HTMLVideoElement.prototype, 'cancelVideoFrameCallback');
+    }
+  });
+
+  it('records 30 pictures a second where it has to draw at the speed of the screen', async () => {
+    getUserMedia.mockResolvedValue(stream(true));
+    const { container } = render(viewfinder());
+    await pictureArrives(container, 1280, 960);
+    const capture = vi.spyOn(HTMLCanvasElement.prototype, 'captureStream');
+    tap('Record video');
+    expect(capture).toHaveBeenCalledExactlyOnceWith(30);
+  });
+
+  it('stops by itself when the longest time is reached, and keeps the video', async () => {
+    getUserMedia.mockResolvedValue(stream(true));
+    const onCapture = vi.fn();
+    const { container } = render(viewfinder({ onCapture }));
+    await pictureArrives(container);
+    vi.useFakeTimers();
+    try {
+      tap('Record video');
+      act(() => void vi.advanceTimersByTime(29_000));
+      expect(screen.getByText('0:29 / 0:30')).toBeInTheDocument();
+      expect(onCapture).not.toHaveBeenCalled();
+      act(() => void vi.advanceTimersByTime(1000));
+      expect(onCapture).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'video', durationSec: 30 }));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('asks a sideways camera for more detail, because only its middle is kept', async () => {
@@ -371,6 +501,18 @@ describe('recording in the app', () => {
     render(viewfinder({ heading }));
     const reason = await screen.findByText(/Allow it in your browser settings/);
     expect(before(screen.getByText('What is in front of you?'), reason)).toBe(true);
+  });
+
+  it('darkens the picture behind its own words, however long the heading is and wherever the notch ends', async () => {
+    getUserMedia.mockResolvedValue(stream(true));
+    const { container } = render(viewfinder({ heading: <h3>What is in front of you?</h3> }));
+    await pictureArrives(container);
+    const head = container.querySelector('.head-fade')!;
+    expect(head).toHaveClass('top-0', '-bottom-24', '-z-10');
+    expect(head.parentElement).toHaveClass('isolate', 'safe-top');
+    expect(head.parentElement).toContainElement(screen.getByText('What is in front of you?'));
+    // The note of the parent ends 106 px above the safe area and is two lines high
+    expect(container.querySelector('.foot-fade')).toHaveClass('bottom-0', 'h-[calc(env(safe-area-inset-bottom,0px)+150px+6rem)]');
   });
 
   it('does not end a recording on the second half of a double tap', async () => {

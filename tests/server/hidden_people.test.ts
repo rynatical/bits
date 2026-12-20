@@ -112,13 +112,88 @@ describe('People outside your circle', () => {
     });
   });
 
+  describe('a handle that lies on the cut of a text that is shortened', () => {
+    const newest = async (who: Person): Promise<string> => (await w.activity(who)).notifications[0].body;
+    const quoteFor = async (author: Person, text: string) => {
+      await w.comment(w.ben, await w.post(author, { type: 'discussion', text: 'Hi' }), text);
+      return newest(author);
+    };
+    /** Every place where a text is cut: how much of it stays, and what Cleo (or a visitor) gets to read. */
+    const cuts: Record<string, [most: number, read: (text: string) => Promise<string>]> = {
+      'the quote in a notification': [60, async (text) => (await quoteFor(w.cleo, text)).slice('Ben Friend commented: "'.length, -1)],
+      'the quote above a video reply': [
+        62,
+        async (text) => {
+          const replyingToPostId = await w.post(w.ben, { type: 'discussion', text });
+          const id = await w.post(w.ana, { type: 'video-reply', videoKey: await w.upload(w.ana, 'video'), replyingToPostId });
+          return (await w.call(w.cleo, 'get', `/api/posts/${id}`).expect(200)).body.post.replyingTo.snippet;
+        },
+      ],
+      'the title of a GIF': [
+        80,
+        async (title) => {
+          const id = await w.post(w.ben, { type: 'discussion', text: 'Hi' });
+          const mp4Url = 'https://media.giphy.com/media/abc123/giphy.mp4';
+          await w.comment(w.ben, id, { type: 'gif', gif: { provider: 'giphy', id: 'abc123', mp4Url, title } });
+          return (await w.call(w.cleo, 'get', `/api/posts/${id}/comments`).expect(200)).body.comments[0].gif.title;
+        },
+      ],
+      'the label of an invite': [
+        60,
+        async (label) => (await w.call(null, 'get', `/api/nfc/invites/${await w.invite(w.ben, label)}`).expect(200)).body.label,
+      ],
+      'a name on the waitlist': [
+        60,
+        async (displayName) => {
+          const appleIdEmail = 'someone@example.com';
+          await w.call(null, 'post', '/api/waitlist').send({ appleIdEmail, displayName, inviteCode: await w.invite(w.ana) }).expect(201);
+          return (await w.call(w.ana, 'get', '/api/admin/waitlist').expect(200)).body.entries[0].displayName;
+        },
+      ],
+    };
+
+    it.each(Object.keys(cuts))('is hidden or left out as a whole, never half of it: %s', async (where) => {
+      const [most, read] = cuts[where];
+      const seen: string[] = [];
+      for (let before = most - 11; before <= most; before++) {
+        const text = await read(`${'x'.repeat(before - 1)} @quillon tonight`);
+        expect(text.length).toBeLessThanOrEqual(most);
+        seen.push(text.replace(/^x+/, ''));
+      }
+      expect(seen).toEqual([...seen.filter((text) => /^ @someone/.test(text)), ...seen.filter((text) => text === '\u2026')]);
+      expect(new Set(seen).size).toBeGreaterThan(1); // the cut was before, in and behind the handle
+    });
+
+    it('is hidden first and cut then, so that the cut is where this reader sees it', async () => {
+      // As it was typed the handle ends behind the cut, as "@someone" before it
+      const text = (most: number) => `${'x'.repeat(most - 12)} @quil\u200blonhello tonight`;
+      for (const where of ['the quote in a notification', 'the quote above a video reply']) {
+        const [most, read] = cuts[where];
+        expect(await read(text(most))).toBe(`${'x'.repeat(most - 12)} @someone t\u2026`);
+      }
+    });
+
+    it('is whole for somebody who knows the person, and goes when they do not any more', async () => {
+      const read = async (who: Person) => (await w.activity(who)).notifications.map((n) => n.body.replace(/x+/, ''));
+      for (let before = 48; before <= 60; before++) await quoteFor(w.ana, `${'x'.repeat(before - 1)} @cleo tonight`);
+      const known = await read(w.ana);
+      expect(known).toContain('Ben Friend commented: " @cleo\u2026"');
+      expect(known.filter((body) => !/: "(\u2026| @cleo( t\w*)?\u2026)"$/.test(body))).toEqual([]);
+
+      await w.call(w.ana, 'delete', `/api/circle/${w.cleo.id}`).expect(200);
+      expect((await read(w.ana)).filter((body) => /@(?!someone)/.test(body))).toEqual([]);
+
+      await w.call(w.cleo, 'post', '/api/account/delete').send({ password: PASSWORD }).expect(200);
+      const kept = w.srv.db.prepare('SELECT body FROM notifications').all() as { body: string }[];
+      expect(kept.filter(({ body }) => /@c/.test(body))).toEqual([]);
+    });
+  });
+
   it('never appear in any answer, live event or push, whoever asks and whatever was written about them', async () => {
-    const routes = (w.srv.app as unknown as { router: { stack: Array<{ route?: any }> } }).router.stack
-      // The one route that is no plain path is the app itself: one file, the same for everybody
-      .filter((layer) => layer.route && !(layer.route.path instanceof RegExp && layer.route.path.test('/connect/x')))
-      .flatMap((layer) => Object.keys(layer.route.methods).map((m) => `${m.toUpperCase()} ${layer.route.path}`));
     const asked = new Set<string>();
     const found: string[] = [];
+    /** What belongs to him, and the files of it: nobody else may even learn that it exists. */
+    const his: string[] = [];
     const outsiders: Array<[string, Person | null]> = [
       ['the admin', w.ana],
       ['a member', w.cleo],
@@ -137,7 +212,8 @@ describe('People outside your circle', () => {
       const req = w.call(who, method.toLowerCase() as 'get', url);
       const res = await (body ? req.send(body) : req);
       const isJson = String(res.headers['content-type']).includes('json');
-      for (const leak of traces(isJson ? res.body : [res.text ?? ''])) found.push(`${name}: ${route}${query}: ${leak}`);
+      const answer = isJson ? res.body : [res.text ?? ''];
+      for (const leak of [...traces(answer), ...stringsIn(answer).filter((text) => his.some((id) => text.includes(id)))]) found.push(`${name}: ${route}${query}: ${leak}`);
       return res;
     };
 
@@ -152,6 +228,7 @@ describe('People outside your circle', () => {
     const bensAnswer = await w.answer(w.ben, promptId);
     const quillsReply = await w.replyToAnswer(quill, bensAnswer.id);
     const quillsInvite = await w.invite(quill, 'From @quillon');
+    his.push(photo, quillsPost, quillsAnswer.id, quillsAnswer.mediaKey, quillsReply.id, quillsReply.mediaKey, quillsInvite);
 
     // Ben writes about him in every field there is, and goes by a name with his handle in it
     await w
@@ -173,6 +250,7 @@ describe('People outside your circle', () => {
     const toQuill = await w.post(w.ben, { type: 'video-reply', videoKey: await w.upload(w.ben, 'video'), replyingToPostId: quillsPost });
     const toBen = await w.post(w.cleo, { type: 'video-reply', videoKey: await w.upload(w.cleo, 'video'), replyingToPostId: talk });
     const quillsComment = await w.comment(quill, talk, 'Quillon Hidden was here');
+    his.push(quillsComment);
     const bensComment = await w.comment(w.ben, talk, { type: 'text', text: allSpellings.slice(0, 600), replyToCommentId: quillsComment });
     await w.comment(w.ben, talk, {
       type: 'gif',
@@ -191,7 +269,22 @@ describe('People outside your circle', () => {
     await w.call(null, 'post', '/api/waitlist').send({ appleIdEmail: 'two@example.com', inviteCode: quillsInvite }).expect(201);
     const waitlistId = waitlist.body.waitlistId as string;
 
-    for (const person of [...outsiders, ['a friend of Ben', eva] as [string, Person]]) {
+    const friendOfBen: [string, Person] = ['a friend of Ben', eva];
+    const askAboutThePrompt = async (person: [string, Person | null]) => {
+      const { body } = await ask(person, 'GET /api/prompt/today');
+      for (const { mediaKey } of [quillsAnswer, quillsReply, bensAnswer]) await ask(person, 'GET /media/:mediaKey', { mediaKey });
+      for (const responseId of [quillsAnswer.id, bensAnswer.id]) {
+        await ask(person, 'POST /api/prompt/responses/:responseId/replies', { responseId }, { mediaType: 'photo' });
+        await ask(person, 'DELETE /api/prompt/responses/:responseId', { responseId });
+      }
+      await ask(person, 'DELETE /api/prompt/replies/:replyId', { replyId: quillsReply.id });
+      await ask(person, 'POST /api/prompt/:promptId/responses', { promptId }, { mediaType: 'photo', mediaKey: photo });
+      await ask(person, 'GET /api/notifications');
+      await ask(person, 'GET /api/live', {}, undefined, `?since=${since}`);
+      return body.prompt;
+    };
+
+    for (const person of [...outsiders, friendOfBen]) {
       const [, who] = person;
       await ask(person, 'GET /healthz');
       await ask(person, 'GET /sw.js');
@@ -216,19 +309,12 @@ describe('People outside your circle', () => {
       await ask(person, 'POST /api/posts', {}, { type: 'photo', mediaKey: photo });
       await ask(person, 'GET /media/:mediaKey', { mediaKey: photo });
       await ask(person, 'POST /api/media/upload', {}, { kind: 'photo', mimeType: 'image/png', dataBase64: 'AAAA' });
-      await ask(person, 'GET /api/prompt/today');
-      for (const responseId of [quillsAnswer.id, bensAnswer.id]) {
-        await ask(person, 'POST /api/prompt/responses/:responseId/replies', { responseId }, { mediaType: 'photo' });
-        await ask(person, 'DELETE /api/prompt/responses/:responseId', { responseId });
-      }
-      await ask(person, 'DELETE /api/prompt/replies/:replyId', { replyId: quillsReply.id });
-      await ask(person, 'POST /api/prompt/:promptId/responses', { promptId }, { mediaType: 'photo', mediaKey: photo });
-      await ask(person, 'GET /api/notifications');
+      if (who) expect(await askAboutThePrompt(person)).toMatchObject({ locked: true, answeredBy: [w.ben.id], responses: [] });
+      else await askAboutThePrompt(person);
       await ask(person, 'GET /api/notifications/prefs');
       await ask(person, 'PATCH /api/notifications/prefs', {}, { replies: true });
       await ask(person, 'PUT /api/notifications/prefs/friends/:friendId', { friendId: w.dan.id }, { posts: false });
       await ask(person, 'POST /api/notifications/read', {}, { ids: ['x'] });
-      await ask(person, 'GET /api/live', {}, undefined, `?since=${since}`);
       await ask(person, 'GET /api/push/key');
       await ask(person, 'GET /api/push/devices', {}, undefined, '?here=0123456789abcdef');
       await ask(person, 'POST /api/push/subscribe', {}, {});
@@ -260,6 +346,14 @@ describe('People outside your circle', () => {
       await ask(person, 'DELETE /api/circle/:friendId', { friendId: quill.id });
       await ask(person, 'POST /api/account/delete', {}, { password: 'no' });
     }
+
+    // The same once the answers are no longer held back: first for whoever has answered, then for everybody
+    await w.answer(w.cleo, promptId);
+    const open = { locked: false, responses: expect.arrayContaining([expect.objectContaining({ id: bensAnswer.id, visualReplies: [] })]) };
+    expect(await askAboutThePrompt(outsiders[1])).toMatchObject({ ...open, answeredBy: [w.ben.id, w.cleo.id] });
+    w.closePrompt(promptId);
+    expect(await askAboutThePrompt(outsiders[0])).toMatchObject({ ...open, answeredBy: [w.ben.id, w.cleo.id] });
+    expect(await askAboutThePrompt(friendOfBen)).toMatchObject({ ...open, answeredBy: [w.ben.id] });
 
     // Whoever joins through the invite, or with what the waitlist gave them, learns Ben's name and nothing else
     const visitor = outsiders[2];
@@ -294,7 +388,49 @@ describe('People outside your circle', () => {
     await ask(outsiders[1], 'POST /api/auth/logout');
 
     expect(found).toEqual([]);
-    expect([...new Set(routes)].filter((route) => !asked.has(route))).toEqual([]);
+    expect([...new Set(w.routes())].filter((route) => !asked.has(route))).toEqual([]);
+  });
+
+  describe('change nothing in the Daily Prompt for you, not even a number', () => {
+    const answering: Array<[string, (promptId: string) => Promise<unknown>]> = [
+      ['while the answers are held back from you', async () => {}],
+      ['once you have answered', (promptId) => w.answer(w.cleo, promptId)],
+    ];
+    const times: Array<[string, (promptId: string) => void]> = [
+      ['', () => {}],
+      [', when the time is up', (promptId) => w.closePrompt(promptId)],
+    ];
+    it.each(answering.flatMap(([a, cleoDoes]) => times.map(([b, then]) => [a + b, cleoDoes, then] as const)))(
+      '%s',
+      async (_when, cleoDoes, then) => {
+        const promptId = await w.startPrompt();
+        const bens = await w.answer(w.ben, promptId);
+        await w.answer(w.ana, promptId);
+        await cleoDoes(promptId);
+        const pushes = w.phones([w.ana, w.cleo, w.dan]);
+        const sees = async (who: Person) => {
+          const { prompt } = (await w.call(who, 'get', '/api/prompt/today').expect(200)).body;
+          return { ...prompt, secondsRemaining: 0, ...(await w.activity(who)) };
+        };
+        const everybody = async () => [await sees(w.ana), await sees(w.cleo), await sees(w.dan)];
+
+        const before = await everybody();
+        const heardAnswer = await w.liveDuring([w.ana, w.cleo, w.dan], () => w.answer(quill, promptId));
+        expect(await everybody()).toEqual(before);
+
+        then(promptId);
+        const open = await everybody();
+        const heardReplies = await w.liveDuring([w.ana, w.cleo, w.dan], async () => {
+          const reply = await w.replyToAnswer(quill, bens.id);
+          await w.replyToAnswer(quill, bens.id);
+          await w.call(quill, 'delete', `/api/prompt/replies/${reply.id}`).expect(200);
+        });
+        expect(await everybody()).toEqual(open);
+        expect([...heardAnswer, ...heardReplies]).toEqual([[], [], [], [], [], []]);
+        expect(pushes).toEqual([]);
+        expect((await w.activity(w.ben)).notifications[0].body).toContain('Quillon Hidden sent a photo reply'); // he does hear of it
+      }
+    );
   });
 
   it('do not appear when something unexpected goes wrong either', async () => {

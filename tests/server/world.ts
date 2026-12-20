@@ -113,6 +113,14 @@ export class World {
     return arrived;
   }
 
+  /** Every route of the server, such as "GET /api/feed". The one that is no plain path is the app itself. */
+  routes(): string[] {
+    const { stack } = (this.srv.app as unknown as { router: { stack: Array<{ route?: any }> } }).router;
+    return stack
+      .filter((layer) => layer.route && !(layer.route.path instanceof RegExp && layer.route.path.test('/connect/x')))
+      .flatMap((layer) => Object.keys(layer.route.methods).map((m) => `${m.toUpperCase()} ${layer.route.path}`));
+  }
+
   async signInAgain(who: Person, userAgent = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X)'): Promise<Person> {
     const res = await request(this.srv.app)
       .post('/api/auth/login')

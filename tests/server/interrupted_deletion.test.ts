@@ -125,8 +125,10 @@ describe('A file that was deleted', () => {
     for (const key of deletion.goes) {
       expect(w.onDisk(key)).toBe(true);
       await w.call(w.ana, 'get', `/media/${key}`).expect(404);
-      expect(log.mock.calls.flat().join(' ')).toContain(key);
     }
+    const logged = log.mock.calls.flat().join(' ');
+    expect(logged).toContain('[bits] Could not remove a deleted file, will try again: Error EBUSY');
+    for (const key of deletion.goes) expect(logged).not.toContain(key);
     vi.mocked(fs.promises.unlink).mockImplementation(real);
     await restart();
     await vi.waitFor(() => expect(deletion.goes.filter((key) => w.onDisk(key))).toEqual([]));

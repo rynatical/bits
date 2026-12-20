@@ -31,6 +31,7 @@ class FakeNode {
     value: 1,
     setValueAtTime: vi.fn(),
     linearRampToValueAtTime: vi.fn(),
+    exponentialRampToValueAtTime: vi.fn(),
     setTargetAtTime: vi.fn((value: number) => void (this.gain.value = value)),
   };
   connect(to: FakeNode) {
@@ -66,6 +67,8 @@ export class FakeAudioContext extends EventTarget {
     return node;
   }
   createWaveShaper = () => new FakeNode();
+  /** The clicks of the app's buttons. */
+  createOscillator = () => Object.assign(new FakeNode(), { type: 'sine', frequency: new FakeNode().gain, start: vi.fn(), stop: vi.fn() });
   createConstantSource = () => Object.assign(new FakeNode(), { start: vi.fn() });
   createMediaStreamDestination = () => Object.assign(new FakeNode(), { stream: this.captured });
   createBufferSource() {

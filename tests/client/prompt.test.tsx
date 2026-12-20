@@ -141,6 +141,27 @@ describe('Daily Prompt: ten minutes to answer, no late answers', () => {
     expect(camera()).toBeInTheDocument();
   });
 
+  it('asks before a picture that is already taken makes room for another one', () => {
+    render(
+      <PromptAnswerSheet
+        mode="answer"
+        question="What is in front of you?"
+        expiresAt={Date.now() + 60_000}
+        onClose={vi.fn()}
+        onSeeAnswers={vi.fn()}
+        onCaptureComplete={vi.fn()}
+        onShowToast={vi.fn()}
+      />
+    );
+    const tap = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+    tap('take photo');
+    tap('Retake');
+    expect(screen.getByRole('alertdialog')).toHaveTextContent("It isn't sent yet, and it won't be kept.");
+    expect(screen.getByAltText('Your photo')).toBeInTheDocument();
+    tap('Discard');
+    expect(screen.getByRole('button', { name: 'take photo' })).toBeInTheDocument();
+  });
+
   it('offers no pretend capture', () => {
     render(
       <PromptAnswerSheet
