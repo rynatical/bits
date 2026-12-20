@@ -733,18 +733,26 @@ describe('VideoStudioPage', () => {
   });
 
   it('removes a text where it was written, and goes on with the one that is left', async () => {
-    await openStudio();
-    click('Text');
-    expect(screen.queryByRole('button', { name: 'Remove text' })).toBeNull();
-    click('Add text');
-    fireEvent.change(screen.getByLabelText('Text over your video'), { target: { value: 'One' } });
-    click('Add more text');
-    fireEvent.change(screen.getByLabelText('Text over your video'), { target: { value: 'Two' } });
-    click('Remove text');
-    expect(current().tracks.filter((t) => t.kind === 'text').map((t) => t.text)).toEqual(['One']);
-    expect(screen.getByLabelText('Text over your video')).toHaveValue('One');
-    click('Remove text');
-    expect(current().tracks.some((t) => t.kind === 'text')).toBe(false);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+    try {
+      await openStudio();
+      click('Text');
+      expect(screen.queryByRole('button', { name: 'Remove text' })).toBeNull();
+      click('Add text');
+      fireEvent.change(screen.getByLabelText('Text over your video'), { target: { value: 'One' } });
+      click('Add more text');
+      fireEvent.change(screen.getByLabelText('Text over your video'), { target: { value: 'Two' } });
+      click('Remove text');
+      expect(current().tracks.filter((t) => t.kind === 'text').map((t) => t.text)).toEqual(['One']);
+      expect(screen.getByLabelText('Text over your video')).toHaveValue('One');
+      await act(async () => void (await vi.advanceTimersByTimeAsync(600)));
+      click('Remove text');
+      expect(current().tracks.some((t) => t.kind === 'text')).toBe(false);
+    } finally {
+      cleanup();
+      await vi.advanceTimersByTimeAsync(100);
+      vi.useRealTimers();
+    }
   });
 
   it('shows how long a text may be instead of cutting it, and posts none that is too long', async () => {
@@ -793,6 +801,150 @@ describe('VideoStudioPage', () => {
     // The first row's actions may still be sliding shut, so take the last one.
     fireEvent.click(screen.getAllByRole('button', { name: 'Remove' }).slice(-1)[0]);
     expect(current().tracks).toHaveLength(2);
+  });
+
+  describe('removing a track and undoing it', () => {
+    beforeEach(() => void vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true }));
+    afterEach(async () => {
+      cleanup();
+      await vi.advanceTimersByTimeAsync(100);
+      vi.useRealTimers();
+    });
+    const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+
+    it('removes only one text on a rapid double-tap of the bin button, then allows removing the next', async () => {
+      await openStudio();
+      click('Text');
+      click('Add text');
+      fireEvent.change(screen.getByLabelText('Text over your video'), { target: { value: 'One' } });
+      click('Add more text');
+      fireEvent.change(screen.getByLabelText('Text over your video'), { target: { value: 'Two' } });
+
+      // Rapid double-tap on the same spot where the next text shifts right under the finger.
+      click('Remove text');
+      click('Remove text');
+      await wait(200);
+      click('Remove text');
+
+      expect(current().tracks.filter((t) => t.kind === 'text').map((t) => t.text)).toEqual(['One']);
+      expect(screen.getByLabelText('Text over your video')).toHaveValue('One');
+
+      await wait(400);
+      click('Remove text');
+      expect(current().tracks.some((t) => t.kind === 'text')).toBe(false);
+    });
+
+    it('removes only one track on a rapid double-tap of a track bin button', async () => {
+      await openStudio();
+      click('Sound options');
+      click('Copy');
+      expect(current().tracks).toHaveLength(3);
+
+      click('Sound 1 options');
+      click('Sound 2 options');
+      const bins = screen.getAllByRole('button', { name: 'Remove' });
+      // Rapid double-tap: hits active row's bin, and even an exiting row's bin right next to it.
+      fireEvent.click(bins[bins.length - 1]);
+      fireEvent.click(bins[bins.length - 1]);
+      fireEvent.click(bins[0]);
+
+      expect(current().tracks).toHaveLength(2);
+    });
+
+    it('restores a removed text with Undo and clears the Undo pill', async () => {
+      await openStudio();
+      click('Text');
+      click('Add text');
+      fireEvent.change(screen.getByLabelText('Text over your video'), { target: { value: 'One' } });
+      click('Add more text');
+      fireEvent.change(screen.getByLabelText('Text over your video'), { target: { value: 'Two' } });
+      slide('Vertical position', 25);
+      const removedId = current().tracks.filter((t) => t.kind === 'text')[1].id;
+
+      click('Remove text');
+      expect(current().tracks.filter((t) => t.kind === 'text').map((t) => t.text)).toEqual(['One']);
+      expect(screen.getByRole('status')).toHaveTextContent(/Removed Text 2/);
+      click('Undo');
+
+      const texts = current().tracks.filter((t) => t.kind === 'text');
+      expect(texts.map((t) => t.text)).toEqual(['One', 'Two']);
+      expect(texts[1]).toMatchObject({ id: removedId, text: 'Two', textY: 25 });
+      expect(screen.getByLabelText('Text over your video')).toHaveValue('Two');
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull());
+    });
+
+    it('restores a removed layer on top or sound with Undo in its exact place', async () => {
+      await openStudio();
+      pickLayer(new File(['x'], 'me.jpg', { type: 'image/jpeg' }));
+      await waitFor(() => expect(current()?.tracks).toHaveLength(3));
+      const originalLayer = current().tracks[1];
+
+      click('On top options');
+      click('Remove');
+      expect(current().tracks).toHaveLength(2);
+      expect(screen.getByRole('status')).toHaveTextContent(/Removed On top/);
+      click('Undo');
+      expect(current().tracks).toHaveLength(3);
+      expect(current().tracks[1]).toEqual(originalLayer);
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull());
+
+      click('Sound options');
+      slide('Volume', 40);
+      const originalSound = current().tracks[2];
+      click('Remove');
+      expect(current().tracks).toHaveLength(2);
+      expect(screen.getByRole('status')).toHaveTextContent(/Removed Sound/);
+      click('Undo');
+      expect(current().tracks).toHaveLength(3);
+      expect(current().tracks[2]).toEqual(originalSound);
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull());
+    });
+
+    it('hides the Undo pill cleanly after 5 seconds', async () => {
+      await openStudio();
+      click('Sound options');
+      click('Remove');
+      expect(screen.getByRole('button', { name: 'Undo' })).toBeInTheDocument();
+
+      await wait(4500);
+      expect(screen.getByRole('button', { name: 'Undo' })).toBeInTheDocument();
+
+      await wait(600);
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull());
+    });
+
+    it('hides the Undo pill cleanly on the next edit action', async () => {
+      await openStudio();
+      click('Text');
+      click('Add text');
+      fireEvent.change(screen.getByLabelText('Text over your video'), { target: { value: 'One' } });
+      click('Add more text');
+      fireEvent.change(screen.getByLabelText('Text over your video'), { target: { value: 'Two' } });
+
+      click('Remove text');
+      expect(screen.getByRole('button', { name: 'Undo' })).toBeInTheDocument();
+
+      fireEvent.change(screen.getByLabelText('Text over your video'), { target: { value: 'One edited' } });
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull());
+
+      click('Tracks');
+      click('Sound options');
+      click('Remove');
+      expect(screen.getByRole('button', { name: 'Undo' })).toBeInTheDocument();
+
+      click('Light');
+      slide('Brightness', 10);
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull());
+    });
+
+    it('leaves an untouched clip untouched after removing and undoing', async () => {
+      const { onBack } = await openStudio();
+      click('Sound options');
+      click('Remove');
+      click('Undo');
+      click('Back');
+      expect(onBack).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('trims by dragging the end of a bar', async () => {

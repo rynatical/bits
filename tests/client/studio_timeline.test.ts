@@ -14,6 +14,7 @@ import {
   slipTrack,
   overlayAt,
   removeTrack,
+  restoreTrack,
   soundCues,
   StudioProject,
   StudioTrack,
@@ -204,6 +205,16 @@ describe('moving, copying and removing', () => {
     expect(removeTrack(p, id).tracks).toHaveLength(2);
     expect(duplicateTrack(p, id).tracks).toHaveLength(2);
     expect(removeTrack(p, track(p, 'A1').id).tracks).toHaveLength(1);
+  });
+
+  it('restores a removed track at its exact place, and never twice', () => {
+    const p = addTrack(addTrack(clip(), overlay({ id: 'first' })), overlay({ id: 'second' }));
+    const removed = p.tracks[1];
+    const without = removeTrack(p, removed.id);
+    expect(without.tracks.map((t) => t.id)).toEqual([p.tracks[0].id, 'second', p.tracks[3].id]);
+    const restored = restoreTrack(without, removed, 1);
+    expect(restored.tracks).toEqual(p.tracks);
+    expect(restoreTrack(restored, removed, 1)).toBe(restored);
   });
 
   it('lists layers, then texts, then sounds, and cuts a new track to the timeline', () => {

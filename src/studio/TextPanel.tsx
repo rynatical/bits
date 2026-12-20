@@ -50,10 +50,7 @@ export const TextPanel: React.FC<{
             <button
               type="button"
               aria-label="Remove text"
-              onClick={() => {
-                playSoftTap();
-                onRemove(active);
-              }}
+              onClick={() => onRemove(active)}
               className="w-11 h-11 rounded-[14px] bg-red-500/25 text-red-300 flex items-center justify-center shrink-0 cursor-pointer"
             >
               <Trash2 className="w-4 h-4" />

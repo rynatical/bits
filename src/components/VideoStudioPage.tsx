@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { ChevronLeft, Download, Layers, Mic, Pause, Play, Plus, Square, SunMedium, Type } from 'lucide-react';
+import { ChevronLeft, Download, Layers, Mic, Pause, Play, Plus, Square, SunMedium, Type, Undo2 } from 'lucide-react';
 import { ClipStrip } from '../studio/ClipStrip';
 import { FinishedVideo, MakeError, MakeProblem, RefusedFile, StudioEngine } from '../studio/engine';
 import { LightPanel } from '../studio/LightPanel';
@@ -24,6 +24,7 @@ import {
   moveTrack,
   newId,
   removeTrack,
+  restoreTrack,
   roomOnTop,
   slipTrack,
   StudioProject,
@@ -91,6 +92,14 @@ interface VoiceState {
   startSec: number;
 }
 
+interface RemovedTrack {
+  track: StudioTrack;
+  index: number;
+  name: string;
+  before: StudioProject;
+  after: StudioProject;
+}
+
 const TOOL_TABS = [
   { id: 'tracks', label: 'Tracks', icon: Layers },
   { id: 'light', label: 'Light', icon: SunMedium },
@@ -98,6 +107,10 @@ const TOOL_TABS = [
 ] as const;
 
 const NEW_LAYER_SEC = 5;
+/** Ignores a second tap on a bin right after removing a track, so the item shifting into its spot stays. */
+const REMOVE_GUARD_MS = 500;
+/** How long Undo stays available after removing a track. */
+const UNDO_MS = 5000;
 /** A slim button that still takes a tap 44 px high. */
 const TALL_TAP = 'relative after:absolute after:inset-x-0 after:-inset-y-1.5';
 
@@ -145,6 +158,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
   const [adding, setAdding] = useState(false);
   const [voice, setVoice] = useState<VoiceState | null>(null);
   const [panel, setPanel] = useState<Panel | null>(null);
+  const [removed, setRemoved] = useState<RemovedTrack | null>(null);
 
   const pageRef = useRef<HTMLDivElement>(null);
   const screen = useScreenSize(pageRef);
@@ -154,6 +168,11 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
   const engineRef = useRef<StudioEngine | null>(null);
   const projectRef = useRef<StudioProject | null>(null);
   const untouchedRef = useRef<StudioProject | null>(null);
+  const expandedIdRef = useRef<string | null>(null);
+  const removedRef = useRef<RemovedTrack | null>(null);
+  const undoTimerRef = useRef(0);
+  const removeLockedRef = useRef(false);
+  const removeLockTimerRef = useRef(0);
   const dragBaseRef = useRef<StudioProject | null>(null);
   const takeRef = useRef<VoiceTake | null>(null);
   const finishTakeRef = useRef<() => void>(() => {});
@@ -164,7 +183,27 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
   /** Kept with its address until it is posted or the edit changes, so sending again never posts twice. */
   const finishedRef = useRef<{ project: StudioProject; video: FinishedVideo; url: string } | null>(null);
 
-  const apply = (next: StudioProject) => {
+  const clearRemoved = () => {
+    window.clearTimeout(undoTimerRef.current);
+    undoTimerRef.current = 0;
+    removedRef.current = null;
+    setRemoved(null);
+  };
+  const unlockRemove = () => {
+    window.clearTimeout(removeLockTimerRef.current);
+    removeLockTimerRef.current = 0;
+    removeLockedRef.current = false;
+  };
+  const setExpanded = (id: string | null) => {
+    if (id !== null) unlockRemove();
+    expandedIdRef.current = id;
+    setExpandedId(id);
+  };
+  const apply = (next: StudioProject, keepRemoved = false) => {
+    if (!keepRemoved) {
+      if (removedRef.current) clearRemoved();
+      if (removeLockedRef.current) unlockRemove();
+    }
     projectRef.current = next;
     engineRef.current?.setProject(next);
     setProject(next);
@@ -186,7 +225,10 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
         // A take ends with the clip, or when a call or another app interrupts it.
         if (!isPlaying) finishTakeRef.current();
       },
-      onBroken: (broken) => setPanel({ kind: 'broken', broken }),
+      onBroken: (broken) => {
+        clearRemoved();
+        setPanel({ kind: 'broken', broken });
+      },
     });
     engineRef.current = engine;
     let open = true;
@@ -208,6 +250,8 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
     })();
     return () => {
       open = false;
+      window.clearTimeout(undoTimerRef.current);
+      window.clearTimeout(removeLockTimerRef.current);
       takeRef.current?.discard();
       takeRef.current = null;
       makingRef.current?.abort();
@@ -223,8 +267,9 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
     const engine = engineRef.current;
     if (!engine || !projectRef.current || voice) return;
     playSoftTap();
+    clearRemoved();
     engine.pause();
-    setExpandedId(null);
+    setExpanded(null);
     setVoice({ phase: 'starting', startSec: playhead });
     const gone = () => engineRef.current !== engine;
     try {
@@ -324,6 +369,45 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
     setTextId(id);
   };
 
+  /** Removes one track and offers Undo for a few seconds; ignores a rapid second tap on a bin. */
+  const remove = (trackId: string, onlyIfExpanded = false) => {
+    if (removeLockedRef.current) return;
+    if (onlyIfExpanded && expandedIdRef.current !== trackId) return;
+    const current = projectRef.current;
+    if (!current) return;
+    const index = current.tracks.findIndex((t) => t.id === trackId);
+    const track = current.tracks[index];
+    if (!track || track.kind === 'main') return;
+    removeLockedRef.current = true;
+    window.clearTimeout(removeLockTimerRef.current);
+    removeLockTimerRef.current = window.setTimeout(() => {
+      removeLockedRef.current = false;
+    }, REMOVE_GUARD_MS);
+    playSoftTap();
+    setExpanded(null);
+    const after = removeTrack(current, track.id);
+    const nextRemoved: RemovedTrack = { track, index, name: trackName(current, track), before: current, after };
+    apply(after, true);
+    removedRef.current = nextRemoved;
+    setRemoved(nextRemoved);
+    window.clearTimeout(undoTimerRef.current);
+    undoTimerRef.current = window.setTimeout(clearRemoved, UNDO_MS);
+  };
+
+  const undoRemoved = () => {
+    const item = removedRef.current;
+    const current = projectRef.current;
+    if (!item || !current) return;
+    playSoftTap();
+    clearRemoved();
+    unlockRemove();
+    apply(current === item.after ? item.before : restoreTrack(current, item.track, item.index));
+    if (item.track.kind === 'text') {
+      setTextId(item.track.id);
+      showText(item.track);
+    }
+  };
+
   /** Moves the preview to the text being changed, if it is not on screen there. */
   const showText = (track: StudioTrack) => {
     if (playhead < track.start || playhead >= track.end) engineRef.current?.seek(track.start);
@@ -387,6 +471,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
     const engine = engineRef.current;
     const current = projectRef.current;
     if (!engine || !current || makingRef.current) return null;
+    clearRemoved();
     if (finishedRef.current?.project === current) return finishedRef.current;
     const abort = new AbortController();
     makingRef.current = abort;
@@ -629,6 +714,33 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
           </div>
         )}
 
+        <div className="pointer-events-none absolute top-3 inset-x-3 z-20 flex justify-center">
+          <AnimatePresence>
+            {removed && (
+              <motion.div
+                key={removed.track.id}
+                initial={{ opacity: 0, y: -12, scale: 0.94 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: -10, scale: 0.94 }}
+                transition={{ type: 'spring', stiffness: 460, damping: 32 }}
+                role="status"
+                className="pointer-events-auto flex items-center gap-2 pl-3.5 pr-1.5 py-1 rounded-full bg-[#1b1b1a]/95 backdrop-blur-md border border-white/15 shadow-lg text-[12.5px] font-medium text-white max-w-full"
+              >
+                <span className="truncate">Removed {removed.name}</span>
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.92 }}
+                  onClick={undoRemoved}
+                  className={`${TALL_TAP} h-8 px-3 rounded-full bg-white text-[#141413] text-[12px] font-bold flex items-center gap-1 cursor-pointer shrink-0`}
+                >
+                  <Undo2 className="w-3.5 h-3.5" />
+                  <span>Undo</span>
+                </motion.button>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+
         {project && main && (
           <div className="absolute bottom-[54px] right-3">
             <CharactersLeft text={caption} max={TEXT_LIMITS.caption} overPicture />
@@ -659,7 +771,10 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
                 type="text"
                 value={caption}
                 readOnly={panel !== null}
-                onChange={(e) => setCaption(e.target.value)}
+                onChange={(e) => {
+                  if (removedRef.current) clearRemoved();
+                  setCaption(e.target.value);
+                }}
                 placeholder="Caption (optional)..."
                 aria-label="Caption"
                 className="block w-full h-9 px-3 rounded-full bg-black/65 backdrop-blur-md text-[16px] leading-none text-white placeholder:text-white/75 outline-none"
@@ -681,6 +796,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
                 disabled={voice !== null}
                 onClick={() => {
                   playSoftTap();
+                  unlockRemove();
                   setToolTab(id);
                 }}
                 className={`${TALL_TAP} z-10 py-2 text-[12px] font-semibold rounded-[9px] flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
@@ -757,7 +873,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
                   expanded={expandedId === track.id}
                   onToggleExpanded={() => {
                     playSoftTap();
-                    setExpandedId(expandedId === track.id ? null : track.id);
+                    setExpanded(expandedId === track.id ? null : track.id);
                   }}
                   onToggleHidden={() => {
                     playSoftTap();
@@ -768,15 +884,11 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
                       ? undefined
                       : () => {
                           playSoftTap();
-                          setExpandedId(null);
+                          setExpanded(null);
                           edit((p) => duplicateTrack(p, track.id));
                         }
                   }
-                  onRemove={() => {
-                    playSoftTap();
-                    setExpandedId(null);
-                    edit((p) => removeTrack(p, track.id));
-                  }}
+                  onRemove={() => remove(track.id, true)}
                   onSlip={slipLayer(track.id)}
                   onVolume={(volume) => edit((p) => updateTrack(p, track.id, { volume }))}
                 />
@@ -851,6 +963,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
             active={activeText}
             timing={activeText && <TrimBar {...barFor(project, activeText)} />}
             onSelect={(track) => {
+              unlockRemove();
               setTextId(track.id);
               showText(track);
             }}
@@ -859,7 +972,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
               showText(track);
             }}
             onAdd={addText}
-            onRemove={(track) => edit((p) => removeTrack(p, track.id))}
+            onRemove={(track) => remove(track.id)}
           />
         )}
       </div>

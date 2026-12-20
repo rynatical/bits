@@ -348,6 +348,14 @@ export function removeTrack(project: StudioProject, id: string): StudioProject {
   return { ...project, tracks: project.tracks.filter((t) => t.id !== id || t.kind === 'main') };
 }
 
+/** Puts a removed track back where it stood, unless it is already there. */
+export function restoreTrack(project: StudioProject, track: StudioTrack, index: number): StudioProject {
+  if (project.tracks.some((t) => t.id === track.id)) return project;
+  const tracks = [...project.tracks];
+  tracks.splice(Math.min(Math.max(index, 0), tracks.length), 0, track);
+  return { ...project, tracks };
+}
+
 /** 0:07 */
 export function formatClock(sec: number): string {
   const whole = Math.max(0, Math.floor(sec + 0.0001));
