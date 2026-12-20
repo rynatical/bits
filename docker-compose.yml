@@ -20,6 +20,7 @@ services:
       PORT: 3000
       BITS_DATA_DIR: /data
       BITS_TRUST_PROXY: "1"
+      BITS_CAPTIONS_URL: http://captions:8080
     volumes:
       # Named Linux volumes on purpose: SQLite WAL locking breaks on Windows (NTFS) bind mounts.
       - bits_data:/data
@@ -30,6 +31,24 @@ services:
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
+
+  # Speech to text for voice-only Talk posts. Recordings stay on this PC; only `bits` can reach it.
+  captions:
+    image: ghcr.io/ggml-org/whisper.cpp@sha256:d00759d2a7165f09ecee614bcf48f91262bfb3da323d4f4dbe90fa9568015a3a
+    container_name: bits-captions
+    init: true
+    restart: always
+    entrypoint: ["bash", "/captions.sh"]
+    volumes:
+      - bits_speech:/models
+      - ./docker/captions.sh:/captions.sh:ro
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 4
+    mem_limit: 1g
+    logging:
+      driver: json-file
+      options: { max-size: "5m", max-file: "2" }
 
   # Once a day: verified database snapshot + new media, copied to another disk.
   backup:
@@ -57,3 +76,5 @@ volumes:
     name: bits_data
   bits_app:
     name: bits_app
+  bits_speech:
+    name: bits_speech

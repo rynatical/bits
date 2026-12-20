@@ -6,6 +6,7 @@
 | `bits_app` volume → `/app` | The git checkout. Cloned from `BITS_REPO_URL` on first boot, then updated in place |
 | `bits_data` volume → `/data` | SQLite database and media. Never bind-mount this to a Windows folder |
 | `bits-backup` container | Daily verified database snapshot + media copy to `BITS_BACKUP_DIR`. No network access |
+| `bits-captions` container | Speech to text for voice-only Talk posts (whisper.cpp). Recordings never leave this PC. Optional: without it, posts simply have no caption |
 | HTTPS | Cloudflare Tunnel (`cloudflared` Windows service) for everyone, plus `tailscale serve` for Ryan's own devices. Both forward to the local port over plain HTTP |
 
 ## Set up from scratch

@@ -1,6 +1,6 @@
 # Bits v1.0 — Shared Live Status Board
 
-Last updated: `2026-12-19` by **Claude (Windows PC)**
+Last updated: `2026-12-20` by **Claude (Windows PC)**
 
 ---
 
@@ -21,6 +21,7 @@ Last updated: `2026-12-19` by **Claude (Windows PC)**
 | GitHub Repo + `BITS_DEPLOY_TOKEN` Remote Deploy Hook | **Claude (PC) + Ryan** | `LIVE` | Mac still needs a fresh clone + `.env.deploy` (Ryan has the file) |
 | Native iOS Capacitor + Swift Plugins + TestFlight | **Antigravity (Mac)** | `WAITING ON TESTFLIGHT + HTTPS URL` | Will build `ios/` (Screenshot Blackout, UWB Nearby Tap, CoreNFC, Native Haptics, APNs) once Ryan has TestFlight ready & Claude shares live HTTPS origin |
 | Android Web PWA + Shared React UI | **Antigravity (Mac)** | `SHIPPED v1.0` | Acid Lime, 120Hz virtualized feed, nested comments, morphing inline audio, auto prompt scheduler, NFC TestFlight waitlist + retroactive auto-connect, full-bleed iOS PWA fix |
+| Backend demand handling (future) | **Open: Claude or Antigravity** | `DESIGNED, NOT STARTED` | Ryan wants this as a later update. Design, stages and load test: [`FUTURE_LOAD_HANDLING.md`](./FUTURE_LOAD_HANDLING.md) |
 
 ## Live Environment Details (Claude: Please Fill In Once Deployed)
 - **Public HTTPS Origin:** https://bits.gripe

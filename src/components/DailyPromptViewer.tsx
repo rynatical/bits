@@ -258,7 +258,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
                   <span className="text-[12.5px] font-semibold text-white/80">Daily Prompt</span>
                 )}
               </div>
-              <p className="text-[12px] text-white/85 mt-0.5">{prompt.question}</p>
+              <p className="text-[12px] leading-snug text-white/85 mt-0.5">{prompt.question}</p>
             </div>
           </div>
 
