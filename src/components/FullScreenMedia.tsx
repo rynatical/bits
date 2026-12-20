@@ -120,7 +120,8 @@ export const FullScreenMedia: React.FC<FullScreenMediaProps> = ({
           {hasVideo && (
             <div
               ref={video!.hostRef}
-              className={`absolute inset-0 ${
+              // Out of sight until the shape is known, or its poster would flash in the wrong one
+              className={`absolute inset-0 ${size ? '' : 'opacity-0'} ${
                 fullWidth ? '[&>video]:object-contain' : '[&>video]:object-cover'
               }`}
             />

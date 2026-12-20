@@ -131,6 +131,18 @@ describe('FeedCard picture', () => {
     expect(fitOf(container)).toBe('full-height');
   });
 
+  it('keeps a video out of sight until its shape is known, so it never shows cropped and then shrinks', async () => {
+    const { container } = render(card(videoPost('sea')));
+    await settle();
+    const host = videoOf(container, '/media/sea.mp4').parentElement!;
+    expect(fitOf(container)).toBeNull();
+    expect(host).toHaveClass('opacity-0');
+
+    arrive(screen.getByAltText('A photo') as HTMLImageElement, 1280, 960);
+    expect(fitOf(container)).toBe('full-width');
+    expect(host).not.toHaveClass('opacity-0');
+  });
+
   it('lets the real photo correct a placeholder whose shape was rounded', () => {
     const { container } = render(card(photoPost({ proxyDataUrl: PROXY })));
     arrive(imgs(container, PROXY)[0], 32, 33);
