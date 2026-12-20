@@ -27,6 +27,7 @@ function explain(err: unknown, what: 'saved' | 'removed'): string {
 export const EditAvatarSheet: React.FC<EditAvatarSheetProps> = ({ person, onClose, onSaved }) => {
   const [photoUrl, setPhotoUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const running = useRef(false); // `busy` shows a moment later, too late for a quick second tap
   const [error, setError] = useState<string | null>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
   const libraryRef = useRef<HTMLInputElement>(null);
@@ -44,6 +45,8 @@ export const EditAvatarSheet: React.FC<EditAvatarSheetProps> = ({ person, onClos
   };
 
   const run = async (what: 'saved' | 'removed', request: (signal: AbortSignal) => Promise<{ user: ApiUser }>) => {
+    if (running.current) return;
+    running.current = true;
     playSoftTap();
     setError(null);
     setBusy(true);
@@ -54,6 +57,7 @@ export const EditAvatarSheet: React.FC<EditAvatarSheetProps> = ({ person, onClos
     } catch (err: unknown) {
       setError(explain(err, what));
       setBusy(false);
+      running.current = false;
     } finally {
       window.clearTimeout(timer);
     }

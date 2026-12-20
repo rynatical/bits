@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiUser, bitsApi, BitsApiError } from '../../src/api/client.ts';
 import { Avatar } from '../../src/components/Avatar.tsx';
@@ -156,9 +156,10 @@ describe('EditAvatarSheet', () => {
     const { container } = renderSheet();
     choosePhoto(container);
     const save = screen.getByRole('button', { name: 'Save' });
-    fireEvent.click(save);
-    fireEvent.click(save);
-    await waitFor(() => expect(setAvatar).toHaveBeenCalled());
+    await act(async () => {
+      save.click(); // both before React can show the button as busy
+      save.click();
+    });
     expect(setAvatar).toHaveBeenCalledOnce();
   });
 
