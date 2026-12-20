@@ -545,10 +545,20 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
                   </div>
                   <div className="flex items-center gap-2.5 shrink-0">
                     {inspectedAuthor?.isYou && (
-                      <MenuButton
-                        label="Reply options"
-                        onClick={() => setMenuFor({ kind: 'reply', id: inspectingVisualReply.id })}
-                      />
+                      <>
+                        <SaveButton
+                          url={inspectedReply.videoUrl ?? inspectingVisualReply.mediaUrl}
+                          kind={inspectingVisualReply.mediaType}
+                          onShowToast={onShowToast}
+                          label="Save a copy of your reply"
+                          iconClass="w-4 h-4"
+                          className={ROUND_BUTTON}
+                        />
+                        <MenuButton
+                          label="Reply options"
+                          onClick={() => setMenuFor({ kind: 'reply', id: inspectingVisualReply.id })}
+                        />
+                      </>
                     )}
                     <button
                       type="button"
