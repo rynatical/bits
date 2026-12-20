@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
@@ -190,6 +191,41 @@ export class GitUpdateManager {
     return stdout.trim();
   }
 
+  private async runNpm(args: string[], timeoutMs: number): Promise<void> {
+    const isWin = process.platform === 'win32';
+    await execFileAsync(isWin ? 'npm.cmd' : 'npm', args, {
+      cwd: this.repoDir,
+      timeout: timeoutMs,
+      shell: isWin,
+    });
+  }
+
+  /** `--include=dev` because vite/tsx are dev dependencies and the Docker host sets NODE_ENV=production. */
+  private installDependencies(): Promise<void> {
+    return this.runNpm(['ci', '--include=dev', '--no-audit', '--no-fund'], 300000);
+  }
+
+  private async lockfileChangedSince(sha: string): Promise<boolean> {
+    return (await this.runGit(['diff', '--name-only', sha, 'HEAD', '--', 'package-lock.json'], 5000)) !== '';
+  }
+
+  private backupDist(): string {
+    const backup = fs.mkdtempSync(path.join(os.tmpdir(), 'bits-dist-'));
+    const dist = path.join(this.repoDir, 'dist');
+    if (fs.existsSync(dist)) fs.cpSync(dist, backup, { recursive: true });
+    return backup;
+  }
+
+  /** Only called after applyUpdate() verified a clean tree, so the hard reset cannot discard local work. */
+  private async rollBackTo(sha: string, distBackup: string): Promise<void> {
+    const dependenciesChanged = await this.lockfileChangedSince(sha);
+    await this.runGit(['reset', '--hard', sha], 15000);
+    if (dependenciesChanged) await this.installDependencies();
+    const dist = path.join(this.repoDir, 'dist');
+    fs.rmSync(dist, { recursive: true, force: true });
+    fs.cpSync(distBackup, dist, { recursive: true });
+  }
+
   private hasGitRepo(): boolean {
     return fs.existsSync(path.join(this.repoDir, '.git'));
   }
@@ -358,16 +394,26 @@ export class GitUpdateManager {
         };
       }
 
-      this.bus.publish('hub.updating', { stage: 'git-pull' });
-      await this.runGit(['pull', '--ff-only', 'origin', '--', branch], 30000);
+      const previousSha = await this.runGit(['rev-parse', 'HEAD'], 3000);
+      const distBackup = this.backupDist();
+      try {
+        this.bus.publish('hub.updating', { stage: 'git-pull' });
+        await this.runGit(['pull', '--ff-only', 'origin', '--', branch], 30000);
 
-      this.bus.publish('hub.updating', { stage: 'building' });
-      const isWin = process.platform === 'win32';
-      await execFileAsync(isWin ? 'npm.cmd' : 'npm', ['run', 'build'], {
-        cwd: this.repoDir,
-        timeout: 120000,
-        shell: isWin,
-      });
+        if (await this.lockfileChangedSince(previousSha)) {
+          this.bus.publish('hub.updating', { stage: 'installing' });
+          await this.installDependencies();
+        }
+
+        this.bus.publish('hub.updating', { stage: 'building' });
+        await this.runNpm(['run', 'build'], 120000);
+      } catch (err: unknown) {
+        // Never leave a release that does not build checked out: the next restart would boot it.
+        await this.rollBackTo(previousSha, distBackup);
+        throw err;
+      } finally {
+        fs.rmSync(distBackup, { recursive: true, force: true });
+      }
 
       this.cachedCommitsBehind = 0;
       this.bus.publish('hub.update_ready', { message: 'New version built — restarting cleanly' });
