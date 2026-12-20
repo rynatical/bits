@@ -115,7 +115,7 @@ async function promptStarts() {
     id: 'q1', question: 'What now?', windowMinutes: 10, secondsRemaining: 599,
     responses: [{ id: 'a1', authorId: 'kim', mediaType: 'photo', mediaUrl: '/media/a1.jpg', createdAt: Date.now() }],
   };
-  const body = 'Time to share a bit of yourself. 10 minutes left.';
+  const body = 'Time to share a bit of yourself.';
   server.activity = [{ id: 'n0', kind: 'daily_prompt', body, url: '/prompt', createdAt: Date.now() }];
   server.unread = 1;
   happens('prompt.triggered', { promptId: 'q1' });
