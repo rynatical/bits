@@ -1,22 +1,18 @@
 import React, { useCallback, useRef } from 'react';
-import { Bell, Clock } from 'lucide-react';
+import { ChevronRight, Clock, Inbox } from 'lucide-react';
 import { bitsApi } from '../api/client';
 import { ActivityItem, Friend } from '../types';
 import { AppLink, parseAppLink } from '../utils/appLink';
 import { playSoftTap } from '../utils/sound';
-import { timeAgo } from '../utils/timeAgo';
+import { timeAgo } from '../utils/timeLabels';
 import { useList } from '../utils/useList';
 import { Avatar } from './Avatar';
 import { LoadFailed, Loading } from './FormParts';
 import { PullToRefresh } from './PullToRefresh';
 import { Sheet } from './Sheet';
 
-/** Opens the activity list and shows how many entries are new. */
-export const ActivityBell: React.FC<{ unread: number; onClick: () => void; className?: string }> = ({
-  unread,
-  onClick,
-  className = '',
-}) => (
+/** The way to the activity list, at the top of your own profile. */
+export const ActivityRow: React.FC<{ unread: number; onClick: () => void }> = ({ unread, onClick }) => (
   <button
     type="button"
     onClick={() => {
@@ -24,16 +20,27 @@ export const ActivityBell: React.FC<{ unread: number; onClick: () => void; class
       onClick();
     }}
     aria-label={unread > 0 ? `Activity, ${unread} new` : 'Activity'}
-    className={`relative w-11 h-11 rounded-full flex items-center justify-center cursor-pointer ${className}`}
+    className="ios-card w-full h-14 px-4 rounded-[22px] flex items-center gap-3 text-left text-[15px] font-semibold text-[var(--label-primary)] active:bg-[var(--bg-secondary)] cursor-pointer"
   >
-    <Bell className="w-5 h-5" aria-hidden />
+    <Inbox className="w-5 h-5 text-[var(--warm-accent)]" aria-hidden />
+    <span className="flex-1">Activity</span>
     {unread > 0 && (
-      <span className="absolute top-0.5 right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#c62828] text-white text-[11px] font-bold leading-[18px] text-center tabular-nums">
-        {unread > 9 ? '9+' : unread}
+      <span className="min-w-6 h-6 px-2 rounded-full bg-[#c62828] text-white text-[12.5px] font-bold leading-6 text-center tabular-nums">
+        {unread > 99 ? '99+' : unread}
       </span>
     )}
+    <ChevronRight className="w-4 h-4 text-[var(--label-tertiary)]" aria-hidden />
   </button>
 );
+
+/** For the Profile tab, inside its button. The button's own label has to say "Profile, 3 new". */
+export const UnreadDot: React.FC<{ unread: number }> = ({ unread }) =>
+  unread > 0 ? (
+    <span
+      aria-hidden
+      className="absolute z-20 top-1.5 right-3 w-2.5 h-2.5 rounded-full bg-[#c62828] ring-2 ring-[var(--bg-card)]"
+    />
+  ) : null;
 
 interface ActivitySheetProps {
   friendsMap: Record<string, Friend>;
@@ -105,7 +112,7 @@ export const ActivitySheet: React.FC<ActivitySheetProps> = ({ friendsMap, onClos
                     {item.kind === 'daily_prompt' ? (
                       <Clock className="w-5 h-5" aria-hidden />
                     ) : (
-                      <Bell className="w-5 h-5" aria-hidden />
+                      <Inbox className="w-5 h-5" aria-hidden />
                     )}
                   </span>
                 )}

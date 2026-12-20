@@ -3,7 +3,7 @@ import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { bitsApi } from '../../src/api/client.ts';
-import { ActivityBell, ActivitySheet } from '../../src/components/ActivitySheet.tsx';
+import { ActivityRow, ActivitySheet, UnreadDot } from '../../src/components/ActivitySheet.tsx';
 import { ActivityItem, Friend } from '../../src/types.ts';
 import { parseAppLink } from '../../src/utils/appLink.ts';
 
@@ -29,18 +29,26 @@ const item = (id: string, more: Partial<ActivityItem>): ActivityItem => ({
 });
 const ben = { id: 'ben', firstName: 'Ben', name: 'Ben Friend', handle: 'ben', initials: 'BF', avatarGradient: '#333' } as Friend;
 
-describe('ActivityBell', () => {
-  it('shows how many are new, and says it aloud', () => {
+describe('finding the activity list', () => {
+  it('is a row on your profile that shows how many are new', () => {
     const onClick = vi.fn();
-    const { rerender } = render(<ActivityBell unread={0} onClick={onClick} />);
-    const bell = screen.getByRole('button', { name: 'Activity' });
-    expect(bell).toHaveTextContent(/^$/);
-    rerender(<ActivityBell unread={3} onClick={onClick} />);
-    expect(screen.getByRole('button', { name: 'Activity, 3 new' })).toHaveTextContent('3');
-    rerender(<ActivityBell unread={12} onClick={onClick} />);
-    expect(screen.getByRole('button', { name: 'Activity, 12 new' })).toHaveTextContent('9+');
-    fireEvent.click(bell);
-    expect(onClick).toHaveBeenCalled();
+    const { rerender } = render(<ActivityRow unread={0} onClick={onClick} />);
+    expect(screen.getByRole('button', { name: 'Activity' })).toHaveTextContent(/^Activity$/);
+    rerender(<ActivityRow unread={3} onClick={onClick} />);
+    expect(screen.getByRole('button', { name: 'Activity, 3 new' })).toHaveTextContent(/3/);
+    rerender(<ActivityRow unread={120} onClick={onClick} />);
+    const row = screen.getByRole('button', { name: 'Activity, 120 new' });
+    expect(row).toHaveTextContent(/99\+/);
+    fireEvent.click(row);
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it('puts a dot on the Profile tab only while something is unread', () => {
+    const { container, rerender } = render(<UnreadDot unread={0} />);
+    expect(container).toBeEmptyDOMElement();
+    rerender(<UnreadDot unread={2} />);
+    expect(container).not.toBeEmptyDOMElement();
+    expect(container).toHaveTextContent(/^$/);
   });
 });
 
