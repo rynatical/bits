@@ -218,7 +218,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
         </div>
 
         <div className="px-5 pb-7 pt-2 space-y-3.5 safe-bottom max-h-[82dvh] overflow-y-auto no-scrollbar">
-          {/* Notification Management — strictly interaction-driven, ZERO post-share spam */}
+          {/* Notification Management */}
           <div className="ios-card rounded-[22px] divide-y divide-[var(--separator)] overflow-hidden">
             <div className="px-4 py-3 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
@@ -231,7 +231,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                       Push Notifications
                     </p>
                     <p className="text-[11px] text-[var(--label-secondary)]">
-                      Interactions &amp; prompts only — never post-share spam
+                      Comments, replies, new posts and the Daily Prompt. You choose which.
                     </p>
                   </div>
                 </div>

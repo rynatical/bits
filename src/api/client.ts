@@ -393,7 +393,14 @@ export const bitsApi = {
       method: 'POST',
       body: JSON.stringify({ id }),
     }),
-  getNotifPrefs: () => apiFetch<{ prefs: NotificationPrefs }>('/api/notifications/prefs'),
+  /** `postsOffFor`: ids of the friends whose new posts you do not want to hear about */
+  getNotifPrefs: () =>
+    apiFetch<{ prefs: NotificationPrefs; postsOffFor: string[] }>('/api/notifications/prefs', { cache: 'no-store' }),
+  setFriendPosts: (friendId: string, posts: boolean) =>
+    apiFetch<{ postsOffFor: string[] }>(`/api/notifications/prefs/friends/${encodeURIComponent(friendId)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ posts }),
+    }),
   updateNotifPrefs: (patch: Partial<NotificationPrefs>) =>
     apiFetch<{ prefs: NotificationPrefs }>('/api/notifications/prefs', {
       method: 'PATCH',

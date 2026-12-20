@@ -248,6 +248,7 @@ describe('FriendMenu', () => {
   const ben = { id: 'ben', firstName: 'Ben', name: 'Ben Friend', handle: 'ben', initials: 'BF' } as Friend;
   const open = () => {
     const on = { onClose: vi.fn(), onRemoved: vi.fn() };
+    vi.spyOn(bitsApi, 'getNotifPrefs').mockReturnValue(new Promise(() => {}));
     render(<FriendMenu friend={ben} {...on} />);
     tap('Remove from circle');
     return on;

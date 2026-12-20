@@ -60,3 +60,39 @@ export const Loading: React.FC = () => (
     <span className="sr-only">Loading</span>
   </div>
 );
+
+/** A setting that is on or off. The whole row can be tapped. */
+export const SwitchRow: React.FC<{
+  label: string;
+  detail?: string;
+  checked: boolean;
+  disabled?: boolean;
+  onChange: () => void;
+}> = ({ label, detail, checked, disabled = false, onChange }) => (
+  <button
+    type="button"
+    role="switch"
+    aria-checked={checked}
+    aria-label={label}
+    disabled={disabled}
+    onClick={onChange}
+    className="w-full min-h-14 px-4 py-2 flex items-center gap-3 text-left cursor-pointer disabled:cursor-default"
+  >
+    <span className="flex-1 min-w-0">
+      <span className="block text-[15px] font-semibold text-[var(--label-primary)]">{label}</span>
+      {detail && <span className="block text-[12.5px] text-[var(--label-secondary)]">{detail}</span>}
+    </span>
+    <span
+      aria-hidden
+      className={`shrink-0 w-[48px] h-[28px] p-[2px] rounded-full transition-colors duration-200 ${
+        checked ? 'bg-[var(--warm-accent)]' : 'bg-[var(--bg-tertiary)]'
+      } ${disabled ? 'opacity-50' : ''}`}
+    >
+      <span
+        className={`block w-[24px] h-[24px] rounded-full shadow-md transition-transform duration-200 motion-reduce:transition-none ${
+          checked ? 'translate-x-[20px] bg-[var(--warm-accent-fg)]' : 'bg-white'
+        }`}
+      />
+    </span>
+  </button>
+);

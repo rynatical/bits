@@ -6,6 +6,8 @@ export interface NotificationPrefs {
   videoReplies: boolean;
   nfcConnects: boolean;
   dailyPrompt: boolean;
+  /** Always sent by the server */
+  newPosts?: boolean;
 }
 
 export interface Friend {

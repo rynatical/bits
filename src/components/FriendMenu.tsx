@@ -6,6 +6,7 @@ import { Avatar } from './Avatar';
 import { PrimaryButton } from './FormParts';
 import { HoldButton } from './HoldButton';
 import { alreadyGoneIsFine, ItemMenu } from './ItemMenu';
+import { FriendPostsSwitch } from './NewPostSwitches';
 import { Sheet } from './Sheet';
 
 interface FriendMenuProps {
@@ -33,7 +34,9 @@ export const FriendMenu: React.FC<FriendMenuProps> = ({ friend, onClose, onRemov
             },
           },
         ]}
-      />
+      >
+        <FriendPostsSwitch friend={friend} />
+      </ItemMenu>
     );
   }
 

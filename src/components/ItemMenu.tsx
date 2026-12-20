@@ -18,11 +18,13 @@ export interface MenuAction {
 }
 
 /** What can be done with one thing: a post, a comment, a friend. */
-export const ItemMenu: React.FC<{ title: string; actions: MenuAction[]; onClose: () => void }> = ({
-  title,
-  actions,
-  onClose,
-}) => {
+export const ItemMenu: React.FC<{
+  title: string;
+  actions: MenuAction[];
+  onClose: () => void;
+  /** Above the actions */
+  children?: React.ReactNode;
+}> = ({ title, actions, onClose, children }) => {
   const [asking, setAsking] = useState<MenuAction | null>(null);
   const [running, setRunning] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -63,6 +65,7 @@ export const ItemMenu: React.FC<{ title: string; actions: MenuAction[]; onClose:
   return (
     <Sheet title={title} onClose={onClose}>
       <div className="pb-2 space-y-3">
+        {children}
         {error && <ErrorNote>{error}</ErrorNote>}
         <div className="ios-card rounded-[22px] overflow-hidden divide-y divide-[var(--separator)]">
           {actions.map((action) => (
