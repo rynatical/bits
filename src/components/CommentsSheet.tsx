@@ -341,6 +341,9 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
       className="absolute inset-0 z-[55] flex items-end justify-center bg-black/55 backdrop-blur-[3px]"
     >
       <motion.div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Comments"
         initial={{ y: '100%' }}
         animate={{ y: 0 }}
         exit={{ y: '100%' }}
