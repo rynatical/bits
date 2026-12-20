@@ -20,6 +20,7 @@ import { CharactersLeft } from './FormParts';
 import { PostGuard } from './Guard';
 import { PictureTile, TalkTile } from './ProfileTiles';
 import { PullToRefresh, RefreshTitle } from './PullToRefresh';
+import { TryAgainButton } from './TryAgainButton';
 import { useDraft } from '../utils/drafts';
 import { playSoftTap } from '../utils/sound';
 import { isTooLong, TEXT_LIMITS } from '../utils/textLimits';
@@ -78,7 +79,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   // Ref instead of state to avoid 120Hz scroll re-renders (Fixes M-P2-2!)
   const lastScrollTopRef = useRef(0);
 
-  const { posts: loadedPosts, counts: loadedCounts, status, hasMore, loadMore, reload } = useAuthorPosts(profile.id);
+  const { posts: loadedPosts, counts: loadedCounts, status, hasMore, loadMore, tryAgain, reload } = useAuthorPosts(profile.id);
   const refresh = useRefresh(() => Promise.all([reload(), onRefresh?.()]));
   const scrollRef = useRef<HTMLDivElement>(null);
   const posts = loadedPosts.flatMap((p) => (openedPosts?.[p.id] === null ? [] : openedPosts?.[p.id] ?? p));
@@ -96,7 +97,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const expected = counts ? (section === 'bits' ? counts.bits : counts.talk) : 0;
   const keepLooking = status === 'ready' && hasMore && shownPosts.length < Math.min(expected, 6);
   useEffect(() => {
-    if (keepLooking) void loadMore();
+    if (keepLooking) loadMore();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [keepLooking, posts.length]);
 
@@ -431,20 +432,27 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           <div className="py-4 flex justify-center text-[var(--label-tertiary)]">
             <Loader2 className="w-5 h-5 animate-spin" aria-label="Loading posts" />
           </div>
-        ) : status === 'failed' || hasMore ? (
-          <div className="text-center space-y-2">
-            {status === 'failed' && (
-              <p className="text-[13px] text-[var(--label-secondary)]">Could not load these posts.</p>
-            )}
+        ) : status === 'failed' ? (
+          <div role="status" className="text-center space-y-2">
+            <p className="text-[13px] text-[var(--label-secondary)]">
+              Couldn&apos;t load {posts.length > 0 ? 'older' : 'these'} posts
+            </p>
+            <TryAgainButton
+              onTry={tryAgain}
+              className="tap-area px-4 h-9 bg-[var(--bg-secondary)] text-[var(--label-primary)] text-[12.5px]"
+            />
+          </div>
+        ) : hasMore ? (
+          <div className="text-center">
             <button
               type="button"
               onClick={() => {
                 playSoftTap();
-                void loadMore();
+                loadMore();
               }}
               className="tap-area px-4 h-9 rounded-full bg-[var(--bg-secondary)] text-[var(--label-primary)] text-[12.5px] font-semibold cursor-pointer"
             >
-              {status === 'failed' ? 'Try again' : 'Show older'}
+              Show older
             </button>
           </div>
         ) : null}

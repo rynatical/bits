@@ -21,6 +21,7 @@ import { UnreadDot } from './components/ActivitySheet';
 import { AuthView } from './components/AuthView';
 import { BitsWordmark } from './components/BitsLogos';
 import { NewComment } from './components/CommentsSheet';
+import { FeedEnd } from './components/FeedEnd';
 import {
   AccountSheet,
   ActivitySheet,
@@ -42,6 +43,7 @@ import { LandingPage } from './components/LandingPage';
 import { MobileShell } from './components/MobileShell';
 import { NfcInviteView } from './components/NfcInviteView';
 import { PullToRefresh, RefreshTitle } from './components/PullToRefresh';
+import { TryAgainButton } from './components/TryAgainButton';
 import { StudioEdits } from './components/VideoStudioPage';
 import {
   applyBitsThemeToRoot,
@@ -73,6 +75,7 @@ import { CapturedVideo } from './utils/captureFile';
 import { clearDrafts } from './utils/drafts';
 import { withoutComments } from './utils/sentPost';
 import { freshPosts, freshPrompt } from './utils/timeLabels';
+import { keepTrying, Trying, useTrying } from './utils/tryAgain';
 import { uploadLocalMediaIfNeeded } from './utils/uploadMedia';
 import { useRefresh } from './utils/useRefresh';
 import { SendJob, useSend } from './utils/useSend';
@@ -186,6 +189,7 @@ const activePalette = getPaletteById(DEFAULT_PALETTE_ID);
 
 const FEED_PAGE = 15;
 const CAUGHT_UP = 'caught-up';
+const WAITING = 'waiting-for-older-posts';
 
 export function App() {
   const { appearance, chooseAppearance, surfaceMode } = useAppearance();
@@ -197,9 +201,9 @@ export function App() {
 
   // Auth & Routing (/welcome, /connect/:code)
   const [booting, setBooting] = useState(true);
-  /** The server could not be reached at start. Trying again bumps `startAttempt`. */
-  const [unreachable, setUnreachable] = useState(false);
-  const [startAttempt, setStartAttempt] = useState(0);
+  /** Why the app could not start yet: nothing got through, or bits itself has a problem. */
+  const [startProblem, setStartProblem] = useState<'connection' | 'bits' | null>(null);
+  const starting = useRef<Trying | null>(null);
   const [firstAccount, setFirstAccount] = useState(false);
   const [writesCaptions, setWritesCaptions] = useState(false);
   const [currentUser, setCurrentUser] = useState<ApiUser | null>(null);
@@ -220,7 +224,8 @@ export function App() {
   const [posts, setPosts] = useState<FeedPost[]>([]);
   const [feedCursor, setFeedCursor] = useState<number | null>(null);
   const [hasMoreFeed, setHasMoreFeed] = useState(false);
-  const [loadingMoreFeed, setLoadingMoreFeed] = useState(false);
+  /** The page of older posts that is wanted: it stays wanted when the person turns back before it is here. */
+  const [olderFrom, setOlderFrom] = useState<number | null>(null);
   const [notifPrefs, setNotifPrefs] = useState<NotificationPrefs>(DEFAULT_PREFS);
   // null until the server has sent the first prompt
   const [dailyPrompt, setDailyPrompt] = useState<DailyPrompt | null>(null);
@@ -277,6 +282,8 @@ export function App() {
   const slideIdsRef = useRef<string[]>([]);
   const postsRef = useRef<FeedPost[]>([]);
   postsRef.current = posts;
+  const feedCursorRef = useRef<number | null>(null);
+  feedCursorRef.current = feedCursor;
   const openCommentsIdRef = useRef<string | null>(null);
   openCommentsIdRef.current = commentsPostId;
   const pushedScreensRef = useRef<PushedScreen[]>([]);
@@ -464,37 +471,34 @@ export function App() {
   useEffect(() => {
     if (!booting) return;
     let active = true;
-    let timer = 0;
     const attempt = async () => {
-      try {
-        const [health, user] = await Promise.all([
-          bitsApi.health().catch(() => null),
-          bitsApi
-            .me()
-            .then((me) => me.user)
-            .catch((err: unknown) => {
-              if (isSignedOut(err)) return null;
-              throw err;
-            }),
-        ]);
-        if (user) await hydrateUserData(user);
-        if (!active) return;
-        setFirstAccount(health?.firstAccount === true);
-        setWritesCaptions(health?.writesCaptions === true);
-        setCurrentUser(user);
-        setBooting(false);
-      } catch {
-        if (!active) return;
-        setUnreachable(true);
-        timer = window.setTimeout(() => void attempt(), 5000);
-      }
+      const [health, user] = await Promise.all([
+        bitsApi.health().catch(() => null),
+        bitsApi
+          .me()
+          .then((me) => me.user)
+          .catch((err: unknown) => {
+            if (isSignedOut(err)) return null;
+            throw err;
+          }),
+      ]);
+      if (user) await hydrateUserData(user);
+      if (!active) return;
+      setFirstAccount(health?.firstAccount === true);
+      setWritesCaptions(health?.writesCaptions === true);
+      setCurrentUser(user);
+      setBooting(false);
     };
-    void attempt();
+    const trying = keepTrying(attempt, {
+      // A wifi that wants a sign-in first answers too, but not with an error
+      onFail: (err) => setStartProblem(err instanceof BitsApiError && err.status >= 400 ? 'bits' : 'connection'),
+    });
+    starting.current = trying;
     return () => {
       active = false;
-      window.clearTimeout(timer);
+      trying.stop();
     };
-  }, [booting, startAttempt, hydrateUserData]);
+  }, [booting, hydrateUserData]);
 
   // "Just now" stops being true while the app stays open
   useEffect(() => {
@@ -552,7 +556,8 @@ export function App() {
   useEffect(() => {
     if (!currentUser) return;
     let active = true;
-    let timer: number | null = null;
+    let timer = 0;
+    let asking: Trying | null = null;
 
     const poll = async () => {
       try {
@@ -613,15 +618,15 @@ export function App() {
           showToast('You were signed out');
           return;
         }
-        // Otherwise no connection or a restart: try again quietly
+        throw err; // no connection or a restart: try again quietly
       }
       if (active) {
         const delay = document.visibilityState === 'visible' ? 5000 : 30000;
-        timer = window.setTimeout(poll, delay);
+        timer = window.setTimeout(ask, delay);
       }
     };
-
-    void poll();
+    const ask = () => void (asking = keepTrying(poll, { shortestMs: 5000 }));
+    ask();
 
     // Coming back to the app after a while: catch up right away, comment counts included
     const onVisible = () => {
@@ -631,7 +636,8 @@ export function App() {
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       active = false;
-      if (timer) window.clearTimeout(timer);
+      window.clearTimeout(timer);
+      asking?.stop();
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, [currentUser, loadCircle, loadPrompt, checkForNewBits, refreshAll, reloadPost, removePost, endSession, showToast]);
@@ -640,14 +646,14 @@ export function App() {
   const lockedUntil = dailyPrompt?.locked ? promptExpiresAt : null;
   useEffect(() => {
     if (lockedUntil === null) return;
-    let timer = 0;
-    const openIn = (ms: number) => {
-      timer = window.setTimeout(() => void loadPrompt().catch(() => timer && openIn(5000)), ms);
-    };
-    openIn(Math.max(0, lockedUntil - Date.now()) + 1000); // the time that is left comes in whole seconds
+    let opening: Trying | null = null;
+    const timer = window.setTimeout(
+      () => (opening = keepTrying(loadPrompt)),
+      Math.max(0, lockedUntil - Date.now()) + 1000 // the time that is left comes in whole seconds
+    );
     return () => {
       window.clearTimeout(timer);
-      timer = 0;
+      opening?.stop();
     };
   }, [lockedUntil, loadPrompt]);
 
@@ -664,25 +670,31 @@ export function App() {
 
   // Feed slides: [Today's bits] -> ["You're all caught up" checkpoint] -> [Older posts]
   const caughtUpSlideIdx = todayPosts.length;
+  /** There may be more from today on the next page: then nobody is caught up yet. */
+  const todayIsComplete = !hasMoreFeed || olderPosts.length > 0;
 
   // Posts can appear or vanish above the one in view: keep that one in place
   useLayoutEffect(() => {
     const before = slideIdsRef.current;
-    const slideIds = [...todayPosts.map((p) => p.id), CAUGHT_UP, ...olderPosts.map((p) => p.id)];
+    const slideIds = [...todayPosts.map((p) => p.id), todayIsComplete ? CAUGHT_UP : WAITING, ...olderPosts.map((p) => p.id)];
+    if (todayIsComplete && hasMoreFeed) slideIds.push(WAITING);
     slideIdsRef.current = slideIds;
     const el = feedRef.current;
     const at = prevSlideRef.current;
     if (!el) return;
     const isFirstOfTheDay = at === 0 && before[0] === CAUGHT_UP && slideIds[0] !== CAUGHT_UP;
     // The one in view may be gone itself: then the next one that is still there, or else the last
-    const next = before.slice(at).find((id) => slideIds.includes(id)) ?? CAUGHT_UP;
-    const now = before.length === 0 ? at : isFirstOfTheDay ? 0 : slideIds.indexOf(next);
+    const next = before.slice(at).find((id) => slideIds.includes(id)) ?? slideIds[todayPosts.length];
+    // Whoever waits for older posts gets to see the first one that comes
+    const waitedFor = before[at] === WAITING ? slideIds.findIndex((id) => !before.includes(id)) : -1;
+    const now =
+      before.length === 0 ? at : isFirstOfTheDay ? 0 : waitedFor >= 0 ? waitedFor : slideIds.indexOf(next);
     // Left alone, the browser would hold on to "You're all caught up" and hide the first post above it
     if (now === at && !isFirstOfTheDay) return;
     prevSlideRef.current = now;
     setActiveSlideIndex(now);
     el.scrollTo({ top: now * el.clientHeight, behavior: 'instant' });
-  }, [todayPosts, olderPosts]);
+  }, [todayPosts, olderPosts, hasMoreFeed, todayIsComplete]);
 
   // The feed starts at the top again after another tab
   useEffect(() => {
@@ -691,6 +703,7 @@ export function App() {
     setActiveSlideIndex(0);
   }, [activeTab]);
   const totalSlides = todayPosts.length + 1 + olderPosts.length;
+  const lastSlide = hasMoreFeed && todayIsComplete ? totalSlides : totalSlides - 1; // one more, where the older ones are waited for
   const mountedWindow = useMemo(
     () => getMountWindow(activeSlideIndex, totalSlides, 2),
     [activeSlideIndex, totalSlides]
@@ -706,25 +719,24 @@ export function App() {
     getMediaCache().syncWindow(activeSlideIndex, descriptors);
 
     // Pre-fetch next feed page smoothly before user hits the end
-    if (hasMoreFeed && !loadingMoreFeed && feedCursor && activeSlideIndex >= totalSlides - 3) {
-      setLoadingMoreFeed(true);
-      bitsApi
-        .getFeed(feedCursor, FEED_PAGE)
-        .then((res) => {
-          setPosts((prev) => {
-            const seen = new Set(prev.map((x) => x.id));
-            const fresh = res.posts
-              .filter((p) => !seen.has(p.id))
-              .map(withoutComments);
-            return [...prev, ...fresh];
-          });
-          setFeedCursor(res.nextCursor);
-          setHasMoreFeed(res.hasMore);
-        })
-        .catch(() => {})
-        .finally(() => setLoadingMoreFeed(false));
-    }
-  }, [activeSlideIndex, todayPosts, olderPosts, hasMoreFeed, loadingMoreFeed, feedCursor, totalSlides]);
+    if (activeSlideIndex >= totalSlides - 3) setOlderFrom(feedCursor);
+  }, [activeSlideIndex, todayPosts, olderPosts, feedCursor, totalSlides]);
+
+  const older = useTrying(hasMoreFeed && olderFrom === feedCursor ? feedCursor : null, async () => {
+    const page = await bitsApi.getFeed(feedCursor, FEED_PAGE);
+    if (feedCursorRef.current !== feedCursor) return; // signed out, or the feed began anew meanwhile
+    setPosts((prev) => {
+      const seen = new Set(prev.map((x) => x.id));
+      return [...prev, ...page.posts.filter((p) => !seen.has(p.id)).map(withoutComments)];
+    });
+    setFeedCursor(page.nextCursor);
+    setHasMoreFeed(page.hasMore);
+  });
+  const feedEnd = (
+    <div className="detent-slide h-full w-full bg-[var(--bg-grouped)]">
+      <FeedEnd failed={older.failed} onTry={older.tryNow} />
+    </div>
+  );
 
   const hasUserAnsweredPrompt = currentUser
     ? Boolean(dailyPrompt?.responses.some((r) => r.authorId === currentUser.id))
@@ -775,9 +787,9 @@ export function App() {
   const snapToSlide = useCallback((targetIdx: number) => {
     const el = feedRef.current;
     if (!el) return;
-    const clamped = Math.max(0, Math.min(totalSlides - 1, targetIdx));
+    const clamped = Math.max(0, Math.min(lastSlide, targetIdx));
     el.scrollTo({ top: clamped * el.clientHeight, behavior: scrollMotion() });
-  }, [totalSlides]);
+  }, [lastSlide]);
 
   // Non-passive wheel listener for desktop mouse testing (avoids React passive onWheel warning! Fixes F8)
   useEffect(() => {
@@ -803,7 +815,7 @@ export function App() {
     const el = e.currentTarget;
     const h = el.clientHeight || 1;
     const idx = Math.round(el.scrollTop / h);
-    const clamped = Math.max(0, Math.min(totalSlides - 1, idx));
+    const clamped = Math.max(0, Math.min(lastSlide, idx));
 
     if (clamped !== prevSlideRef.current) {
       const movingDown = clamped > prevSlideRef.current;
@@ -1379,19 +1391,18 @@ export function App() {
             fontSize={36}
             accentColor={darkMode ? activePalette.accentDark : activePalette.accentLight}
           />
-          {unreachable ? (
+          {startProblem ? (
             <div className="px-8 text-center space-y-1.5">
-              <p className="text-[16px] font-semibold text-[var(--label-primary)]">bits can&apos;t connect</p>
-              <p className="text-[13.5px] leading-snug text-[var(--label-secondary)]">
-                Check your internet. bits keeps trying by itself.
+              <p className="text-[16px] font-semibold text-[var(--label-primary)]">
+                {startProblem === 'bits' ? 'bits has a problem right now' : "bits can't connect"}
               </p>
-              <button
-                type="button"
-                onClick={() => setStartAttempt((n) => n + 1)}
-                className="mt-3 h-11 px-6 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] text-[14.5px] font-semibold cursor-pointer"
-              >
-                Try again
-              </button>
+              <p className="text-[13.5px] leading-snug text-[var(--label-secondary)]">
+                {startProblem === 'bits' ? "It's not your internet." : 'Check your internet.'} bits keeps trying by itself.
+              </p>
+              <TryAgainButton
+                onTry={() => starting.current?.now() ?? Promise.resolve()}
+                className="mt-3 h-11 px-6 bg-[var(--accent)] text-[var(--accent-fg)] text-[14.5px]"
+              />
             </div>
           ) : (
             <Loader2 className="w-5 h-5 animate-spin text-[var(--warm-accent)]" />
@@ -1609,43 +1620,46 @@ export function App() {
                 ))}
 
                 {/* "You're all caught up" Checkpoint */}
-                <div className="detent-slide h-full w-full bg-[var(--bg-grouped)] px-6 pt-20 pb-24 flex flex-col items-center justify-between text-center">
-                  <div />
-                  <div className="flex flex-col items-center">
-                    <div className="w-14 h-14 rounded-full bg-[var(--warm-tint)] text-[var(--warm-accent)] flex items-center justify-center mb-4">
-                      <CheckCircle2 className="w-7 h-7" />
-                    </div>
-                    <h2 className="font-display text-[24px] font-bold tracking-[-0.03em] text-[var(--label-primary)]">
-                      You&apos;re all caught up
-                    </h2>
-                    <p className="text-[14.5px] text-[var(--label-secondary)] leading-relaxed mt-2 max-w-[245px]">
-                      {todayPosts.length === 0
-                        ? friends.length > 1
-                          ? 'Your circle is quiet today. Share the first bit.'
-                          : 'No one is in your circle yet. Add a friend in Circle, or share your first bit.'
-                        : `That's ${
-                            todayPosts.length === 1 ? 'the one bit' : `all ${todayPosts.length} bits`
-                          } from today. Put your phone down and enjoy the day.`}
-                    </p>
-                  </div>
-
-                  {olderPosts.length > 0 ? (
-                    <motion.button
-                      type="button"
-                      whileTap={{ scale: 0.95 }}
-                      onClick={() => {
-                        playSoftTap();
-                        snapToSlide(caughtUpSlideIdx + 1);
-                      }}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[var(--bg-card)] border border-[var(--separator)] text-[12.5px] font-semibold text-[var(--label-secondary)] cursor-pointer shadow-2xs"
-                    >
-                      <span>Scroll down for older posts</span>
-                      <ChevronDown className="w-3.5 h-3.5" />
-                    </motion.button>
-                  ) : (
+                {!todayIsComplete && feedEnd}
+                {todayIsComplete && (
+                  <div className="detent-slide h-full w-full bg-[var(--bg-grouped)] px-6 pt-20 pb-24 flex flex-col items-center justify-between text-center">
                     <div />
-                  )}
-                </div>
+                    <div className="flex flex-col items-center">
+                      <div className="w-14 h-14 rounded-full bg-[var(--warm-tint)] text-[var(--warm-accent)] flex items-center justify-center mb-4">
+                        <CheckCircle2 className="w-7 h-7" />
+                      </div>
+                      <h2 className="font-display text-[24px] font-bold tracking-[-0.03em] text-[var(--label-primary)]">
+                        You&apos;re all caught up
+                      </h2>
+                      <p className="text-[14.5px] text-[var(--label-secondary)] leading-relaxed mt-2 max-w-[245px]">
+                        {todayPosts.length === 0
+                          ? friends.length > 1
+                            ? 'Your circle is quiet today. Share the first bit.'
+                            : 'No one is in your circle yet. Add a friend in Circle, or share your first bit.'
+                          : `That's ${
+                              todayPosts.length === 1 ? 'the one bit' : `all ${todayPosts.length} bits`
+                            } from today. Put your phone down and enjoy the day.`}
+                      </p>
+                    </div>
+
+                    {olderPosts.length > 0 ? (
+                      <motion.button
+                        type="button"
+                        whileTap={{ scale: 0.95 }}
+                        onClick={() => {
+                          playSoftTap();
+                          snapToSlide(caughtUpSlideIdx + 1);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[var(--bg-card)] border border-[var(--separator)] text-[12.5px] font-semibold text-[var(--label-secondary)] cursor-pointer shadow-2xs"
+                      >
+                        <span>Scroll down for older posts</span>
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      </motion.button>
+                    ) : (
+                      <div />
+                    )}
+                  </div>
+                )}
 
                 {/* Older Posts below "You're all caught up" (also virtualized!) */}
                 {olderPosts.map((post, idx) => {
@@ -1672,6 +1686,8 @@ export function App() {
                     </div>
                   );
                 })}
+
+                {todayIsComplete && hasMoreFeed && feedEnd}
               </div>
 
               {/* Right-Edge Mechanical Detent Rail (windowed around active slide for >16 slides! Fixes F19) */}
