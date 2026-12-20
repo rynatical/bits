@@ -2,8 +2,9 @@ import React, { useRef, useState } from 'react';
 import { bitsApi } from '../api/client';
 import { FeedPost } from '../types';
 import { plainError } from '../utils/plainError';
+import { isTooLong, TEXT_LIMITS } from '../utils/textLimits';
 import { ConfirmDialog, ErrorNote } from './ConfirmDialog';
-import { PrimaryButton } from './FormParts';
+import { CharactersLeft, PrimaryButton } from './FormParts';
 import { Sheet } from './Sheet';
 
 interface EditPostSheetProps {
@@ -23,7 +24,8 @@ export const EditPostSheet: React.FC<EditPostSheetProps> = ({ post, onClose, onE
   const sending = useRef(false);
 
   const changed = words.trim() !== before.trim();
-  const canSave = changed && (!isTalk || Boolean(words.trim()) || Boolean(post.voiceMemo));
+  const max = isTalk ? TEXT_LIMITS.talk : TEXT_LIMITS.caption;
+  const canSave = changed && !isTooLong(words, max) && (!isTalk || Boolean(words.trim()) || Boolean(post.voiceMemo));
 
   const save = async () => {
     if (!canSave || sending.current) return;
@@ -55,12 +57,13 @@ export const EditPostSheet: React.FC<EditPostSheetProps> = ({ post, onClose, onE
             aria-label={isTalk ? 'Text' : 'Caption'}
             autoFocus
             value={words}
-            maxLength={isTalk ? 1200 : 400}
+            readOnly={busy}
             rows={isTalk ? 7 : 4}
             onChange={(e) => setWords(e.target.value)}
             placeholder={isTalk ? 'What do you want to say?' : 'Add a caption'}
             className="w-full p-4 rounded-[22px] ios-card text-[16px] leading-relaxed text-[var(--label-primary)] placeholder:text-[var(--label-tertiary)] resize-none outline-none"
           />
+          <CharactersLeft text={words} max={max} />
           {error && <ErrorNote>{error}</ErrorNote>}
           <p className="px-1 text-[12.5px] text-[var(--label-secondary)]">Friends will see that it was edited.</p>
           <PrimaryButton busy={busy} disabled={!canSave} onClick={() => void save()}>

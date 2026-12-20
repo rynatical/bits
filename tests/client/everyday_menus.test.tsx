@@ -102,7 +102,11 @@ describe('PostMenu', () => {
     tap('Edit caption');
     const box = screen.getByRole('textbox', { name: 'Caption' });
     expect(box).toHaveValue('Teh view');
-    expect(box).toHaveAttribute('maxlength', '400');
+    fireEvent.change(box, { target: { value: 'a'.repeat(402) } }); // pasted, and nothing is cut off
+    expect(box).toHaveValue('a'.repeat(402));
+    expect(screen.getByText('2 characters too many')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    fireEvent.change(box, { target: { value: photo.caption ?? '' } });
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
 
     fireEvent.change(box, { target: { value: 'The view' } });
@@ -122,7 +126,11 @@ describe('PostMenu', () => {
     open(talk);
     tap('Edit text');
     const box = screen.getByRole('textbox', { name: 'Text' });
-    expect(box).toHaveAttribute('maxlength', '1200');
+    fireEvent.change(box, { target: { value: 'a'.repeat(1150) } });
+    expect(screen.getByText('50 characters left')).toBeInTheDocument();
+    fireEvent.change(box, { target: { value: 'a'.repeat(1201) } });
+    expect(screen.getByText('1 character too many')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
     fireEvent.change(box, { target: { value: '  ' } });
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
     cleanup();

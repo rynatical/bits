@@ -19,9 +19,11 @@ import { ActivityRow } from './ActivitySheet';
 import { AudioBubble, formatAudioTime } from './AudioBubble';
 import { Avatar } from './Avatar';
 import { useAskBeforeLeaving } from './DiscardDialog';
+import { CharactersLeft } from './FormParts';
 import { PullToRefresh, RefreshTitle } from './PullToRefresh';
 import { useDraft } from '../utils/drafts';
 import { playSoftTap } from '../utils/sound';
+import { isTooLong, TEXT_LIMITS } from '../utils/textLimits';
 import { useAuthorPosts } from '../utils/useAuthorPosts';
 import { useRefresh } from '../utils/useRefresh';
 
@@ -243,16 +245,17 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             <div className="space-y-2">
               <input
                 type="text"
-                maxLength={40}
+                readOnly={saving}
                 value={draft.vibe}
                 onChange={(e) => setDraft({ ...draft, vibe: e.target.value })}
                 aria-label="Right now"
                 placeholder="Right now… (optional)"
                 className="w-full h-10 rounded-[14px] bg-[var(--bg-secondary)] px-2.5 text-[16px] text-[var(--label-primary)] placeholder:text-[var(--label-tertiary)] outline-none"
               />
+              <CharactersLeft text={draft.vibe} max={TEXT_LIMITS.vibe} />
               <textarea
                 rows={2}
-                maxLength={220}
+                readOnly={saving}
                 value={draft.bio}
                 onChange={(e) => setDraft({ ...draft, bio: e.target.value })}
                 aria-label="About you"
@@ -260,6 +263,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 className="w-full rounded-[14px] bg-[var(--bg-secondary)] p-2.5 text-[16px] text-[var(--label-primary)] outline-none resize-none"
                 autoFocus
               />
+              <CharactersLeft text={draft.bio} max={TEXT_LIMITS.bio} />
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
@@ -270,9 +274,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={saving}
+                  disabled={saving || isTooLong(draft.bio, TEXT_LIMITS.bio) || isTooLong(draft.vibe, TEXT_LIMITS.vibe)}
                   onClick={() => void handleSaveProfile()}
-                  className="tap-area px-3 py-1 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] text-[12px] font-semibold flex items-center gap-1 cursor-pointer"
+                  className="tap-area px-3 py-1 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] text-[12px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50"
                 >
                   <Check className="w-3 h-3" />
                   {saving ? 'Saving…' : 'Save'}
