@@ -1,0 +1,276 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+export interface NotificationPrefs {
+  replies: boolean;
+  mentions: boolean;
+  videoReplies: boolean;
+  nfcConnects: boolean;
+  dailyPrompt: boolean;
+}
+
+export const DEFAULT_NOTIF_PREFS: NotificationPrefs = {
+  replies: true,
+  mentions: true,
+  videoReplies: true,
+  nfcConnects: true,
+  dailyPrompt: true,
+};
+
+export function parseNotifPrefs(raw: string | null | undefined): NotificationPrefs {
+  if (!raw) return { ...DEFAULT_NOTIF_PREFS };
+  try {
+    const parsed = JSON.parse(raw) as Partial<NotificationPrefs>;
+    return {
+      replies: parsed.replies ?? true,
+      mentions: parsed.mentions ?? true,
+      videoReplies: parsed.videoReplies ?? true,
+      nfcConnects: parsed.nfcConnects ?? true,
+      dailyPrompt: parsed.dailyPrompt ?? true,
+    };
+  } catch {
+    return { ...DEFAULT_NOTIF_PREFS };
+  }
+}
+
+/**
+ * Opens SQLite in WAL mode with strictly forward-additive migrations (GC Hub rollback-safe pattern).
+ */
+export function openBitsDatabase(dataDir: string): DatabaseSync {
+  fs.mkdirSync(dataDir, { recursive: true });
+  const dbPath = path.join(dataDir, 'bits.db');
+  const db = new DatabaseSync(dbPath);
+
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA busy_timeout = 5000;
+    PRAGMA foreign_keys = ON;
+    PRAGMA synchronous = NORMAL;
+
+    CREATE TABLE IF NOT EXISTS settings_kv (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      handle TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      display_name TEXT NOT NULL,
+      bio TEXT NOT NULL DEFAULT '',
+      current_vibe TEXT NOT NULL DEFAULT '',
+      avatar_gradient TEXT NOT NULL DEFAULT 'linear-gradient(135deg, #27272A 0%, #3F3F46 100%)',
+      password_hash TEXT NOT NULL,
+      recovery_code_hash TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'member',
+      notif_prefs_json TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS sessions (
+      token_hash TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      device_label TEXT NOT NULL DEFAULT 'Mobile Browser',
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      last_seen_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+
+    -- Strictly mutual 1-to-1 circle connections (ordered user_a < user_b so never duplicated)
+    CREATE TABLE IF NOT EXISTS connections (
+      user_a TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      user_b TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      met_via TEXT NOT NULL DEFAULT 'nfc',
+      met_context TEXT NOT NULL DEFAULT 'Connected in person via NFC',
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (user_a, user_b)
+    );
+    CREATE INDEX IF NOT EXISTS idx_connections_b ON connections(user_b);
+
+    CREATE TABLE IF NOT EXISTS nfc_invites (
+      code TEXT PRIMARY KEY,
+      creator_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      label TEXT NOT NULL DEFAULT 'In-person NFC tap',
+      uses INTEGER NOT NULL DEFAULT 0,
+      max_uses INTEGER NOT NULL DEFAULT 25,
+      expires_at INTEGER NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS media_objects (
+      media_key TEXT PRIMARY KEY,
+      owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL CHECK (kind IN ('photo', 'video', 'audio')),
+      mime_type TEXT NOT NULL,
+      auth_source TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_media_owner ON media_objects(owner_id);
+
+    CREATE TABLE IF NOT EXISTS posts (
+      id TEXT PRIMARY KEY,
+      author_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      type TEXT NOT NULL CHECK (type IN ('photo', 'video', 'discussion', 'video-reply')),
+      text TEXT,
+      caption TEXT,
+      media_key TEXT,
+      media_url TEXT,
+      proxy_data_url TEXT,
+      video_key TEXT,
+      video_url TEXT,
+      duration_sec INTEGER,
+      voice_memo_json TEXT,
+      video_edit_json TEXT,
+      replying_to_post_id TEXT,
+      replying_to_author_id TEXT,
+      auth_source TEXT,
+      size_bytes INTEGER DEFAULT 0,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_posts_created ON posts(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_posts_author ON posts(author_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS comments (
+      id TEXT PRIMARY KEY,
+      post_id TEXT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+      author_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      type TEXT NOT NULL CHECK (type IN ('text', 'audio', 'gif')),
+      text TEXT,
+      mentions_json TEXT,
+      reply_to_comment_id TEXT,
+      reply_to_name TEXT,
+      audio_json TEXT,
+      gif_json TEXT,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_comments_post ON comments(post_id, created_at ASC);
+
+    CREATE TABLE IF NOT EXISTS daily_prompts (
+      id TEXT PRIMARY KEY,
+      question TEXT NOT NULL,
+      window_minutes INTEGER NOT NULL DEFAULT 10,
+      triggered_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS prompt_responses (
+      id TEXT PRIMARY KEY,
+      prompt_id TEXT NOT NULL REFERENCES daily_prompts(id) ON DELETE CASCADE,
+      author_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      media_type TEXT NOT NULL CHECK (media_type IN ('photo', 'video')),
+      media_url TEXT NOT NULL,
+      video_url TEXT,
+      duration_sec INTEGER,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_prompt_resp_prompt ON prompt_responses(prompt_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS prompt_visual_replies (
+      id TEXT PRIMARY KEY,
+      response_id TEXT NOT NULL REFERENCES prompt_responses(id) ON DELETE CASCADE,
+      author_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      media_type TEXT NOT NULL CHECK (media_type IN ('photo', 'video')),
+      media_url TEXT NOT NULL,
+      video_url TEXT,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS push_subscriptions (
+      id TEXT PRIMARY KEY,
+      endpoint TEXT NOT NULL UNIQUE,
+      endpoint_key TEXT NOT NULL,
+      p256dh TEXT NOT NULL,
+      auth TEXT NOT NULL,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      label TEXT NOT NULL,
+      user_agent TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      last_try_at INTEGER,
+      last_ok_at INTEGER,
+      last_error TEXT,
+      last_error_at INTEGER,
+      fails INTEGER NOT NULL DEFAULT 0,
+      test_ok_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_push_user ON push_subscriptions(user_id);
+
+    CREATE TABLE IF NOT EXISTS notifications (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL CHECK (kind IN ('comment_reply', 'mention', 'video_reply', 'nfc_connect', 'daily_prompt')),
+      actor_id TEXT,
+      target_post_id TEXT,
+      title TEXT NOT NULL,
+      body TEXT NOT NULL,
+      url TEXT NOT NULL DEFAULT '/',
+      read_at INTEGER,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_notifs_user ON notifications(user_id, created_at DESC);
+
+    -- TestFlight / Launch Waitlist (remembers Apple ID email + every friend who tapped them in via NFC!)
+    CREATE TABLE IF NOT EXISTS waitlist_signups (
+      id TEXT PRIMARY KEY,
+      apple_id_email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      display_name TEXT NOT NULL DEFAULT '',
+      device_type TEXT NOT NULL DEFAULT 'ios' CHECK (device_type IN ('ios', 'android')),
+      claim_token_hash TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'invited', 'joined')),
+      joined_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_waitlist_claim ON waitlist_signups(claim_token_hash);
+
+    CREATE TABLE IF NOT EXISTS waitlist_referrals (
+      waitlist_id TEXT NOT NULL REFERENCES waitlist_signups(id) ON DELETE CASCADE,
+      inviter_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      invite_code TEXT NOT NULL,
+      met_context TEXT NOT NULL DEFAULT 'Tapped in person via NFC',
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (waitlist_id, inviter_user_id)
+    );
+  `);
+
+  db.exec('PRAGMA user_version = 3;');
+  return db;
+}
+
+export function checkpointAndCloseDatabase(db: DatabaseSync) {
+  try {
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+  } catch {
+    // non-fatal if already closed or read-only
+  }
+  try {
+    db.close();
+  } catch {
+    // already closed
+  }
+}
+
+export function orderedPair(a: string, b: string): [string, string] {
+  return a < b ? [a, b] : [b, a];
+}
+
+export function areConnected(db: DatabaseSync, userA: string, userB: string): boolean {
+  if (userA === userB) return true;
+  const [x, y] = orderedPair(userA, userB);
+  const row = db
+    .prepare('SELECT 1 FROM connections WHERE user_a = ? AND user_b = ?')
+    .get(x, y);
+  return Boolean(row);
+}
+
+export function getCircleIds(db: DatabaseSync, userId: string): string[] {
+  const rows = db
+    .prepare(
+      'SELECT CASE WHEN user_a = ? THEN user_b ELSE user_a END AS friend_id FROM connections WHERE user_a = ? OR user_b = ?'
+    )
+    .all(userId, userId, userId) as { friend_id: string }[];
+  return rows.map((r) => r.friend_id);
+}

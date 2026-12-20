@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <!-- Inline "i" — vertical rounded bar with a separated small orange dot above it -->
+  <circle cx="32" cy="15" r="6.5" fill="#D45D3A" />
+  <rect x="26.75" y="28" width="10.5" height="27.5" rx="5.25" fill="#141413" />
+</svg>

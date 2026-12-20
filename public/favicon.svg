@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <rect width="64" height="64" rx="15" fill="#000000" />
+  <g transform="translate(8.5 18)">
+    <text
+      x="0"
+      y="23"
+      fill="#F2F2F5"
+      font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Helvetica Neue', sans-serif"
+      font-size="25"
+      font-weight="700"
+      letter-spacing="-1.1"
+    >b</text>
+    <circle cx="17.8" cy="6.6" r="2.25" fill="#C8F542" />
+    <rect x="15.85" y="13.2" width="3.9" height="10" rx="1.95" fill="#F2F2F5" />
+    <text
+      x="21.5"
+      y="23"
+      fill="#F2F2F5"
+      font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Helvetica Neue', sans-serif"
+      font-size="25"
+      font-weight="700"
+      letter-spacing="-1.1"
+    >ts</text>
+  </g>
+</svg>

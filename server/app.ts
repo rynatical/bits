@@ -1,0 +1,2243 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
+import express, { Express, NextFunction, Request, Response } from 'express';
+import {
+  clearSessionCookie,
+  createSession,
+  extractSessionToken,
+  generateRecoveryCode,
+  getAuthenticatedUser,
+  hashSecretAsync,
+  hashSessionToken,
+  isValidHandle,
+  normalizeHandle,
+  normalizeRecoveryCode,
+  revokeAllUserSessions,
+  SessionUserRow,
+  setSessionCookie,
+  SlidingWindowLimiter,
+  verifySecretAsync,
+} from './auth.ts';
+import {
+  decryptPayloadAead,
+  deserializeHybridKeyPair,
+  encryptPayloadAead,
+  generateHybridKeyPair,
+  hybridDecapsulate,
+  HybridKeyPair,
+  serializeHybridKeyPair,
+  serializeHybridPublicKey,
+} from './crypto/pqc.ts';
+import {
+  areConnected,
+  checkpointAndCloseDatabase,
+  DEFAULT_NOTIF_PREFS,
+  getCircleIds,
+  openBitsDatabase,
+  orderedPair,
+  parseNotifPrefs,
+} from './db.ts';
+import { validateOfficialGifPayload } from './gifValidator.ts';
+import { DailyPromptScheduler } from './promptScheduler.ts';
+import { computeEndpointKey, WebPushManager } from './push.ts';
+import { seedDemoCircleIfEmpty } from './seed.ts';
+import { MediaStorageManager, verifyUploadedBufferAuthenticity } from './storage.ts';
+import { GitUpdateManager, LiveEventBus } from './updates.ts';
+
+export interface BitsServerOptions {
+  dataDir?: string;
+  repoDir?: string;
+  publicDir?: string;
+  distDir?: string;
+  seedDemoData?: boolean;
+  pushOffline?: boolean;
+  atRestPqc?: boolean;
+  enablePromptScheduler?: boolean;
+  version?: string;
+  onGracefulRestart?: () => Promise<void>;
+}
+
+export interface BitsServerInstance {
+  app: Express;
+  db: DatabaseSync;
+  storage: MediaStorageManager;
+  push: WebPushManager;
+  bus: LiveEventBus;
+  updates: GitUpdateManager;
+  promptScheduler: DailyPromptScheduler;
+  pqcIdentity: HybridKeyPair;
+  close: () => Promise<void>;
+}
+
+interface AuthedRequest extends Request {
+  user?: SessionUserRow;
+}
+
+const MENTION_RE = /(?:^|\s)@([a-z0-9_]{2,24})\b/gi;
+const EMAIL_RE = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
+const PROXY_DATA_URL_RE = /^data:image\/(?:jpeg|webp);base64,[A-Za-z0-9+/=]{4,11000}$/;
+
+function csvSafeCell(raw: string): string {
+  const clean = raw.replace(/[\r\n]+/g, ' ').trim();
+  const guarded = /^[=+\-@\t]/.test(clean) ? `'${clean}` : clean;
+  return `"${guarded.replace(/"/g, '""')}"`;
+}
+const DEMO_STATIC_PHOTO_RE = /^\/photos-720p\/[a-zA-Z0-9._-]+\.(?:jpg|jpeg|webp)$/;
+const DEMO_STATIC_VIDEO_RE = /^\/videos-720p\/[a-zA-Z0-9._-]+\.(?:mp4|mov|webm)$/;
+const MEDIA_KEY_RE = /^[a-f0-9]{32}\.[a-z0-9]{2,5}$/;
+const MAX_PQC_SESSIONS = 1000;
+
+function extractMentions(text?: string | null): string[] {
+  if (!text) return [];
+  const found = new Set<string>();
+  let match: RegExpExecArray | null;
+  const re = new RegExp(MENTION_RE.source, 'gi');
+  while ((match = re.exec(text)) !== null) {
+    found.add(match[1].toLowerCase());
+  }
+  return Array.from(found).slice(0, 10);
+}
+
+function getOrCreatePqcIdentity(db: DatabaseSync): HybridKeyPair {
+  const row = db
+    .prepare('SELECT value FROM settings_kv WHERE key = ?')
+    .get('pqc_server_identity_v1') as { value: string } | undefined;
+  if (row?.value) {
+    return deserializeHybridKeyPair(JSON.parse(row.value));
+  }
+  const kp = generateHybridKeyPair();
+  db.prepare(
+    'INSERT INTO settings_kv (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO NOTHING'
+  ).run('pqc_server_identity_v1', JSON.stringify(serializeHybridKeyPair(kp)), Date.now());
+  const finalRow = db
+    .prepare('SELECT value FROM settings_kv WHERE key = ?')
+    .get('pqc_server_identity_v1') as { value: string };
+  return deserializeHybridKeyPair(JSON.parse(finalRow.value));
+}
+
+function readPackageVersion(repoDir: string): string {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(repoDir, 'package.json'), 'utf8')) as {
+      version?: string;
+    };
+    return pkg.version || '1.0.0';
+  } catch {
+    return '1.0.0';
+  }
+}
+
+function formatUserPublic(row: {
+  id: string;
+  handle: string;
+  display_name: string;
+  bio: string;
+  current_vibe: string;
+  avatar_gradient: string;
+  role?: string;
+  notif_prefs_json?: string;
+  created_at?: number;
+}) {
+  const parts = row.display_name.trim().split(/\s+/);
+  const initials =
+    parts.length >= 2
+      ? `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase()
+      : row.display_name.slice(0, 2).toUpperCase();
+  return {
+    id: row.id,
+    handle: row.handle,
+    displayName: row.display_name,
+    firstName: parts[0] || row.display_name,
+    initials,
+    bio: row.bio,
+    currentVibe: row.current_vibe || undefined,
+    avatarGradient: row.avatar_gradient,
+    role: row.role ?? 'member',
+    notifPrefs: row.notif_prefs_json ? parseNotifPrefs(row.notif_prefs_json) : undefined,
+    createdAt: row.created_at,
+  };
+}
+
+function relativeTimeLabel(ts: number): string {
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return 'Just now';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+  const days = Math.floor(diffSec / 86400);
+  if (days === 1) return 'Yesterday';
+  return `${days}d ago`;
+}
+
+function validateProxyDataUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string' || !raw) return null;
+  if (!PROXY_DATA_URL_RE.test(raw)) return null;
+  return raw;
+}
+
+function sanitizeVideoEdit(
+  raw: unknown,
+  db: DatabaseSync,
+  ownerId: string,
+  demoEnabled: boolean
+): string | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const safe: Record<string, unknown> = {};
+
+  if (typeof obj.brightness === 'number' && Number.isFinite(obj.brightness)) {
+    safe.brightness = Math.max(-40, Math.min(40, Math.round(obj.brightness)));
+  }
+  if (typeof obj.contrast === 'number' && Number.isFinite(obj.contrast)) {
+    safe.contrast = Math.max(-40, Math.min(40, Math.round(obj.contrast)));
+  }
+  if (typeof obj.overlayText === 'string' && obj.overlayText.trim()) {
+    safe.overlayText = obj.overlayText.trim().slice(0, 120);
+  }
+  if (typeof obj.overlayTextY === 'number' && Number.isFinite(obj.overlayTextY)) {
+    safe.overlayTextY = Math.max(15, Math.min(85, Math.round(obj.overlayTextY)));
+  }
+  if (typeof obj.audioTrackCount === 'number' && Number.isFinite(obj.audioTrackCount)) {
+    safe.audioTrackCount = Math.max(0, Math.min(8, Math.round(obj.audioTrackCount)));
+  }
+  if (typeof obj.resolutionLabel === 'string' && obj.resolutionLabel.trim()) {
+    safe.resolutionLabel = obj.resolutionLabel.trim().slice(0, 16);
+  }
+  if (typeof obj.secondLayerUrl === 'string' && obj.secondLayerUrl.trim()) {
+    const u = obj.secondLayerUrl.trim();
+    if (u.startsWith('/media/')) {
+      const k = u.slice('/media/'.length);
+      if (MEDIA_KEY_RE.test(k)) {
+        const owned = db
+          .prepare('SELECT 1 FROM media_objects WHERE media_key = ? AND owner_id = ?')
+          .get(k, ownerId);
+        if (owned) safe.secondLayerUrl = u;
+      }
+    } else if (demoEnabled && (DEMO_STATIC_VIDEO_RE.test(u) || DEMO_STATIC_PHOTO_RE.test(u))) {
+      safe.secondLayerUrl = u;
+    }
+  }
+  const encoded = JSON.stringify(safe);
+  return encoded.length <= 2048 ? encoded : null;
+}
+
+export function createBitsServer(options: BitsServerOptions = {}): BitsServerInstance {
+  const repoDir = options.repoDir ?? process.cwd();
+  const dataDir = options.dataDir ?? process.env.BITS_DATA_DIR ?? path.join(repoDir, 'data');
+  const publicDir = options.publicDir ?? path.join(repoDir, 'public');
+  const distDir = options.distDir ?? path.join(repoDir, 'dist');
+  const version = options.version ?? readPackageVersion(repoDir);
+
+  // Fixes C5: opt-in demo seeding only (default FALSE so fresh prod servers never get known demo creds!)
+  const demoEnabled =
+    options.seedDemoData === true ||
+    (options.seedDemoData === undefined && process.env.BITS_SEED_DEMO === '1');
+
+  const db = openBitsDatabase(dataDir);
+  if (demoEnabled) {
+    seedDemoCircleIfEmpty(db);
+  }
+
+  const pqcIdentity = getOrCreatePqcIdentity(db);
+  const pqcSessions = new Map<string, { key: Uint8Array; expiresAt: number }>();
+
+  const atRestPqc = options.atRestPqc ?? process.env.BITS_AT_REST_PQC === '1';
+  const storage = new MediaStorageManager(dataDir, {
+    pqcAtRestKeyPair: atRestPqc ? pqcIdentity : undefined,
+  });
+  const push = new WebPushManager(db, { offline: options.pushOffline });
+  const bus = new LiveEventBus(version);
+  const limiter = new SlidingWindowLimiter();
+  const promptScheduler = new DailyPromptScheduler({
+    db,
+    push,
+    storage,
+    bus,
+    enabled:
+      options.enablePromptScheduler ??
+      (process.env.VITEST ? false : process.env.BITS_PROMPT_ENABLED !== '0'),
+  });
+  promptScheduler.start();
+
+  const updates = new GitUpdateManager({
+    repoDir,
+    version,
+    bus,
+    getBusyReasons: () => {
+      const reasons: string[] = [];
+      const active = storage.getActiveUploadCount();
+      if (active > 0) reasons.push(`${active} media upload(s) in flight`);
+      return reasons;
+    },
+    onGracefulRestart: options.onGracefulRestart,
+  });
+
+  // Cached non-blocking health snapshot (GC Hub pattern: /healthz never queries SQLite!)
+  let healthSnapshot = {
+    status: 'ok',
+    version,
+    demoEnabled,
+    pid: process.pid,
+    bootId: bus.bootId,
+    startedAt: bus.startedAt,
+    cacheStats: storage.getCacheStats(),
+    refreshedAt: Date.now(),
+  };
+  const healthTimer = setInterval(() => {
+    healthSnapshot = {
+      status: 'ok',
+      version,
+      demoEnabled,
+      pid: process.pid,
+      bootId: bus.bootId,
+      startedAt: bus.startedAt,
+      cacheStats: storage.getCacheStats(),
+      refreshedAt: Date.now(),
+    };
+  }, 5000);
+  healthTimer.unref();
+
+  // Periodic cleanup of expired sessions & expired PQ sessions (fixes M5!)
+  const cleanupTimer = setInterval(() => {
+    const now = Date.now();
+    try {
+      db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(now);
+    } catch {
+      // ignore if db closing
+    }
+    for (const [k, v] of pqcSessions) {
+      if (v.expiresAt < now) {
+        v.key.fill(0);
+        pqcSessions.delete(k);
+      }
+    }
+  }, 15 * 60_000);
+  cleanupTimer.unref();
+
+  const app = express();
+  app.disable('x-powered-by');
+
+  // Fixes H7: opt-in trust proxy ONLY when behind a trusted reverse proxy
+  const trustProxyEnv = process.env.BITS_TRUST_PROXY;
+  if (trustProxyEnv) {
+    if (trustProxyEnv === 'true') app.set('trust proxy', true);
+    else if (/^\d+$/.test(trustProxyEnv)) app.set('trust proxy', Number.parseInt(trustProxyEnv, 10));
+    else app.set('trust proxy', trustProxyEnv);
+  }
+
+  // Tag all app responses with X-Bits-App: 1 + baseline security headers (M-P2-6: clickjacking guard)
+  app.use((_req, res, next) => {
+    res.setHeader('X-Bits-App', '1');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'same-origin');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    next();
+  });
+
+  // Fixes M4: Low global JSON limit (256KB) everywhere; 20MB parser mounted ONLY on /api/media/upload!
+  const smallJsonParser = express.json({ limit: '256kb' });
+  const uploadJsonParser = express.json({ limit: '20mb' });
+  app.use((req, res, next) => {
+    if (req.path === '/api/media/upload' && req.method === 'POST') {
+      uploadJsonParser(req, res, next);
+      return;
+    }
+    smallJsonParser(req, res, next);
+  });
+
+  const isSecureReq = (req: Request) =>
+    req.secure ||
+    (Boolean(trustProxyEnv) && String(req.headers['x-forwarded-proto'] ?? '').split(',')[0].trim() === 'https');
+
+  // Fixes H5: CSRF protection on cookie-authenticated /api/* mutations!
+  const allowedOriginHost = (req: Request): Set<string> => {
+    const hosts = new Set<string>();
+    const reqHost = req.headers.host;
+    if (reqHost) hosts.add(reqHost.toLowerCase());
+    if (trustProxyEnv && typeof req.headers['x-forwarded-host'] === 'string') {
+      const fwd = req.headers['x-forwarded-host'].split(',')[0].trim().toLowerCase();
+      if (fwd) hosts.add(fwd);
+    }
+    if (process.env.BITS_PUBLIC_ORIGIN) {
+      try {
+        hosts.add(new URL(process.env.BITS_PUBLIC_ORIGIN).host.toLowerCase());
+      } catch {
+        // ignore invalid env
+      }
+    }
+    return hosts;
+  };
+
+  app.use('/api', (req, res, next) => {
+    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
+      next();
+      return;
+    }
+
+    const secFetchSite = String(req.headers['sec-fetch-site'] ?? '').toLowerCase();
+    if (secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
+      res.status(403).json({ error: 'Cross-site request blocked (CSRF protection)' });
+      return;
+    }
+
+    const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+    if (originHeader) {
+      try {
+        const originHost = new URL(originHeader).host.toLowerCase();
+        const allowed = allowedOriginHost(req);
+        if (!allowed.has(originHost)) {
+          res.status(403).json({ error: 'Cross-origin request blocked (CSRF protection)' });
+          return;
+        }
+      } catch {
+        res.status(403).json({ error: 'Malformed Origin header blocked' });
+        return;
+      }
+    }
+
+    // For browser-originated cookie-auth mutations, also require custom X-Bits-Client: 1 header
+    const hasCookieSession = (req.headers.cookie ?? '').includes('bits_session=');
+    const hasBearer = Boolean(req.headers.authorization?.startsWith('Bearer '));
+    if (
+      hasCookieSession &&
+      !hasBearer &&
+      (originHeader || secFetchSite || req.headers.referer) &&
+      req.headers['x-bits-client'] !== '1'
+    ) {
+      res.status(403).json({ error: 'Missing X-Bits-Client header' });
+      return;
+    }
+
+    next();
+  });
+
+  const requireAuth = (req: AuthedRequest, res: Response, next: NextFunction) => {
+    const user = getAuthenticatedUser(db, req);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    req.user = user;
+    next();
+  };
+
+  const requireAdmin = (req: AuthedRequest, res: Response, next: NextFunction) => {
+    if (!req.user || req.user.role !== 'admin') {
+      res.status(403).json({ error: 'Host admin privileges required' });
+      return;
+    }
+    next();
+  };
+
+  /**
+   * Resolves a verified media reference (owned mediaKey OR static demo preset strictly when demoEnabled).
+   * Rejects arbitrary external URLs or unowned mediaKeys (fixes H1!).
+   */
+  function resolveVerifiedMediaRef(
+    ownerId: string,
+    opts: {
+      mediaKey?: unknown;
+      mediaUrl?: unknown;
+      expectedKind: 'photo' | 'video';
+    }
+  ): { ok: true; key: string | null; url: string | null; authSource: string } | { ok: false; error: string } {
+    const key = typeof opts.mediaKey === 'string' ? opts.mediaKey.trim() : '';
+    const url = typeof opts.mediaUrl === 'string' ? opts.mediaUrl.trim() : '';
+
+    if (key) {
+      if (!MEDIA_KEY_RE.test(key)) {
+        return { ok: false, error: 'Invalid media key format' };
+      }
+      const row = db
+        .prepare('SELECT media_key, owner_id, kind, auth_source FROM media_objects WHERE media_key = ?')
+        .get(key) as { media_key: string; owner_id: string; kind: string; auth_source: string } | undefined;
+      if (!row || row.owner_id !== ownerId) {
+        return { ok: false, error: 'Media object not found or not owned by caller' };
+      }
+      // Fixes H-P2-2: prevent kind confusion (e.g. uploading unverified MP4 as kind='audio' then attaching as videoKey!)
+      if (row.kind !== opts.expectedKind) {
+        return { ok: false, error: `Media object kind (${row.kind}) does not match expected ${opts.expectedKind}` };
+      }
+      return { ok: true, key: row.media_key, url: `/media/${row.media_key}`, authSource: row.auth_source };
+    }
+
+    if (url) {
+      // Allow /media/<ownedKey> shorthand if client passes mediaUrl derived from uploadMedia
+      if (url.startsWith('/media/')) {
+        const extractedKey = url.slice('/media/'.length);
+        return resolveVerifiedMediaRef(ownerId, {
+          mediaKey: extractedKey,
+          expectedKind: opts.expectedKind,
+        });
+      }
+      // Static bundled demo presets permitted ONLY when demo seeding is explicitly enabled
+      if (demoEnabled) {
+        if (opts.expectedKind === 'photo' && DEMO_STATIC_PHOTO_RE.test(url)) {
+          return { ok: true, key: null, url, authSource: 'bits-camera' };
+        }
+        if (opts.expectedKind === 'video' && DEMO_STATIC_VIDEO_RE.test(url)) {
+          return { ok: true, key: null, url, authSource: 'bits-camera' };
+        }
+      }
+      return {
+        ok: false,
+        error: 'External or unverified media URLs are blocked — upload camera-verified media first',
+      };
+    }
+
+    return { ok: true, key: null, url: null, authSource: 'bits-camera' };
+  }
+
+  // =========================================================================
+  // 1. UNAUTHENTICATED PWA & HEALTH ENDPOINTS (GC Hub critical rules!)
+  // =========================================================================
+  app.get('/sw.js', (_req, res) => {
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Service-Worker-Allowed', '/');
+    const swPath = path.join(publicDir, 'sw.js');
+    if (fs.existsSync(swPath)) {
+      res.sendFile(swPath);
+    } else {
+      res.send('self.addEventListener("install",()=>self.skipWaiting());');
+    }
+  });
+
+  app.get('/manifest.webmanifest', (_req, res) => {
+    res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache');
+    const mfPath = path.join(publicDir, 'manifest.webmanifest');
+    if (fs.existsSync(mfPath)) {
+      res.sendFile(mfPath);
+    } else {
+      res.json({ name: 'bits', short_name: 'bits', display: 'standalone', theme_color: '#000000' });
+    }
+  });
+
+  app.get('/healthz', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ...healthSnapshot,
+      uptimeSec: Math.floor((Date.now() - bus.startedAt) / 1000),
+    });
+  });
+
+  // =========================================================================
+  // 2. POST-QUANTUM HYBRID HANDSHAKE (ML-KEM-768 + X25519 + AES-256-GCM)
+  // =========================================================================
+  app.get('/api/pqc/public-key', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(serializeHybridPublicKey(pqcIdentity));
+  });
+
+  app.post('/api/pqc/handshake', (req, res) => {
+    const rl = limiter.check(`pqc:hs:${req.ip}`, 30, 60_000);
+    if (!rl.allowed) {
+      res.status(429).setHeader('Retry-After', String(rl.retryAfterSec)).json({ error: 'Too many PQ handshakes' });
+      return;
+    }
+
+    try {
+      const { mlkemCiphertext, x25519EphemeralPublicKey, salt } = req.body ?? {};
+      if (
+        typeof mlkemCiphertext !== 'string' ||
+        typeof x25519EphemeralPublicKey !== 'string' ||
+        typeof salt !== 'string'
+      ) {
+        res.status(400).json({ error: 'Missing PQ handshake parameters' });
+        return;
+      }
+
+      const shared = hybridDecapsulate(
+        pqcIdentity,
+        new Uint8Array(Buffer.from(mlkemCiphertext, 'base64url')),
+        new Uint8Array(Buffer.from(x25519EphemeralPublicKey, 'base64url')),
+        new Uint8Array(Buffer.from(salt, 'base64url'))
+      );
+
+      const pqcSessionId = `pqc_${crypto.randomBytes(12).toString('hex')}`;
+      const expiresAt = Date.now() + 12 * 3600 * 1000;
+
+      // Hard cap on pqcSessions with FIFO eviction + key zeroing (fixes H6!)
+      const now = Date.now();
+      if (pqcSessions.size >= MAX_PQC_SESSIONS) {
+        for (const [k, v] of pqcSessions) {
+          if (v.expiresAt < now) {
+            v.key.fill(0);
+            pqcSessions.delete(k);
+          }
+        }
+        while (pqcSessions.size >= MAX_PQC_SESSIONS) {
+          const oldest = pqcSessions.keys().next().value;
+          if (!oldest) break;
+          pqcSessions.get(oldest)?.key.fill(0);
+          pqcSessions.delete(oldest);
+        }
+      }
+      pqcSessions.set(pqcSessionId, { key: shared, expiresAt });
+
+      const confirm = encryptPayloadAead(
+        shared,
+        new TextEncoder().encode(JSON.stringify({ status: 'quantum-ready', keyId: pqcIdentity.keyId })),
+        pqcSessionId
+      );
+
+      res.json({
+        pqcSessionId,
+        algorithm: 'ML-KEM-768+X25519+AES-256-GCM',
+        keyId: pqcIdentity.keyId,
+        expiresAt,
+        confirm,
+      });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'PQ handshake failed' });
+    }
+  });
+
+  app.post('/api/pqc/echo', (req, res) => {
+    const rl = limiter.check(`pqc:echo:${req.ip}`, 60, 60_000);
+    if (!rl.allowed) {
+      res.status(429).setHeader('Retry-After', String(rl.retryAfterSec)).json({ error: 'Rate limit reached' });
+      return;
+    }
+
+    const { pqcSessionId, sealed } = req.body ?? {};
+    const sess = typeof pqcSessionId === 'string' ? pqcSessions.get(pqcSessionId) : undefined;
+    if (!sess || sess.expiresAt < Date.now()) {
+      res.status(401).json({ error: 'Expired or invalid PQ session' });
+      return;
+    }
+    try {
+      const opened = decryptPayloadAead(sess.key, sealed, pqcSessionId);
+      const reply = encryptPayloadAead(sess.key, opened, pqcSessionId);
+      res.json({ sealed: reply });
+    } catch {
+      res.status(400).json({ error: 'AEAD authentication failed' });
+    }
+  });
+
+  // =========================================================================
+  // 3. AUTHENTICATION, NOTES RECOVERY CODE & FORGOT PASSWORD
+  // =========================================================================
+  function connectViaInviteCode(
+    inviteCode: string,
+    joiningUserId: string,
+    joiningDisplayName: string
+  ): { handle: string; displayName: string; id: string } | null {
+    const inv = db
+      .prepare('SELECT code, creator_user_id, label, uses, max_uses, expires_at FROM nfc_invites WHERE code = ?')
+      .get(inviteCode.trim()) as
+      | {
+          code: string;
+          creator_user_id: string;
+          label: string;
+          uses: number;
+          max_uses: number;
+          expires_at: number;
+        }
+      | undefined;
+
+    if (!inv || inv.expires_at < Date.now() || inv.uses >= inv.max_uses) return null;
+    if (inv.creator_user_id === joiningUserId) return null;
+
+    const [a, b] = orderedPair(inv.creator_user_id, joiningUserId);
+    const info = db
+      .prepare(
+        `INSERT INTO connections (user_a, user_b, met_via, met_context, created_at)
+         VALUES (?, ?, 'nfc', ?, ?)
+         ON CONFLICT(user_a, user_b) DO NOTHING`
+      )
+      .run(a, b, inv.label || 'Connected in person via NFC', Date.now());
+
+    if (Number(info.changes) > 0) {
+      db.prepare('UPDATE nfc_invites SET uses = uses + 1 WHERE code = ?').run(inv.code);
+      void push.notifyUser({
+        userId: inv.creator_user_id,
+        kind: 'nfc_connect',
+        actorId: joiningUserId,
+        title: 'bits',
+        body: `${joiningDisplayName} joined your circle via NFC`,
+        url: '/',
+      });
+      bus.publish('circle.connected', { userA: a, userB: b });
+    }
+
+    const creator = db
+      .prepare('SELECT id, handle, display_name FROM users WHERE id = ?')
+      .get(inv.creator_user_id) as { id: string; handle: string; display_name: string } | undefined;
+    return creator ? { id: creator.id, handle: creator.handle, displayName: creator.display_name } : null;
+  }
+
+  /**
+   * Retroactively connects a newly registered/logged-in user with EVERY friend who tapped them in
+   * on the TestFlight waitlist (matched via Apple ID email or saved device claim token).
+   */
+  function claimWaitlistReferrals(
+    joiningUserId: string,
+    joiningDisplayName: string,
+    opts: { appleIdEmail?: string; waitlistClaimToken?: string }
+  ): Array<{ id: string; handle: string; displayName: string }> {
+    const email = (opts.appleIdEmail ?? '').trim().toLowerCase();
+    const claimToken = (opts.waitlistClaimToken ?? '').trim();
+    if (!email && !claimToken) return [];
+
+    const matchedIds = new Set<string>();
+    if (email && EMAIL_RE.test(email)) {
+      const byEmail = db
+        .prepare('SELECT id, joined_user_id FROM waitlist_signups WHERE apple_id_email = ?')
+        .get(email) as { id: string; joined_user_id: string | null } | undefined;
+      if (byEmail && (!byEmail.joined_user_id || byEmail.joined_user_id === joiningUserId)) {
+        matchedIds.add(byEmail.id);
+      }
+    }
+    if (claimToken) {
+      const tokenHash = hashSessionToken(claimToken);
+      const byToken = db
+        .prepare('SELECT id, joined_user_id FROM waitlist_signups WHERE claim_token_hash = ?')
+        .get(tokenHash) as { id: string; joined_user_id: string | null } | undefined;
+      if (byToken && (!byToken.joined_user_id || byToken.joined_user_id === joiningUserId)) {
+        matchedIds.add(byToken.id);
+      }
+    }
+
+    if (matchedIds.size === 0) return [];
+
+    const connectedFriends: Array<{ id: string; handle: string; displayName: string }> = [];
+    const seenInviters = new Set<string>();
+    const now = Date.now();
+
+    for (const wlId of matchedIds) {
+      const refs = db
+        .prepare('SELECT inviter_user_id, met_context FROM waitlist_referrals WHERE waitlist_id = ?')
+        .all(wlId) as Array<{ inviter_user_id: string; met_context: string }>;
+
+      for (const ref of refs) {
+        if (ref.inviter_user_id === joiningUserId || seenInviters.has(ref.inviter_user_id)) continue;
+        seenInviters.add(ref.inviter_user_id);
+
+        const [a, b] = orderedPair(ref.inviter_user_id, joiningUserId);
+        const info = db
+          .prepare(
+            `INSERT INTO connections (user_a, user_b, met_via, met_context, created_at)
+             VALUES (?, ?, 'nfc', ?, ?)
+             ON CONFLICT(user_a, user_b) DO NOTHING`
+          )
+          .run(a, b, ref.met_context || 'Tapped in person via NFC (Waitlist)', now);
+
+        if (Number(info.changes) > 0) {
+          void push.notifyUser({
+            userId: ref.inviter_user_id,
+            kind: 'nfc_connect',
+            actorId: joiningUserId,
+            title: 'bits',
+            body: `${joiningDisplayName} joined bits from your earlier NFC tap!`,
+            url: '/',
+          });
+          bus.publish('circle.connected', { userA: a, userB: b });
+        }
+
+        const inviter = db
+          .prepare('SELECT id, handle, display_name FROM users WHERE id = ?')
+          .get(ref.inviter_user_id) as { id: string; handle: string; display_name: string } | undefined;
+        if (inviter) {
+          connectedFriends.push({
+            id: inviter.id,
+            handle: inviter.handle,
+            displayName: inviter.display_name,
+          });
+        }
+      }
+
+      db.prepare('UPDATE waitlist_signups SET status = ?, joined_user_id = ?, updated_at = ? WHERE id = ?').run(
+        'joined',
+        joiningUserId,
+        now,
+        wlId
+      );
+    }
+
+    return connectedFriends;
+  }
+
+  app.post('/api/auth/register', async (req, res) => {
+    const rl = limiter.check(`reg:${req.ip}`, 20, 60_000);
+    if (!rl.allowed) {
+      res.status(429).setHeader('Retry-After', String(rl.retryAfterSec)).json({ error: 'Too many signup attempts' });
+      return;
+    }
+
+    const handle = normalizeHandle(String(req.body?.handle ?? ''));
+    const displayName = String(req.body?.displayName ?? '').trim().slice(0, 40);
+    const password = String(req.body?.password ?? '');
+    const inviteCode = typeof req.body?.inviteCode === 'string' ? req.body.inviteCode.trim() : '';
+    const appleIdEmail = typeof req.body?.appleIdEmail === 'string' ? req.body.appleIdEmail.trim().toLowerCase() : '';
+    const waitlistClaimToken =
+      typeof req.body?.waitlistClaimToken === 'string' ? req.body.waitlistClaimToken.trim() : '';
+
+    if (!isValidHandle(handle)) {
+      res.status(400).json({ error: 'Handle must be 2–24 letters, numbers, or underscores' });
+      return;
+    }
+    if (displayName.length < 1) {
+      res.status(400).json({ error: 'Display name is required' });
+      return;
+    }
+    if (password.length < 8 || password.length > 128) {
+      res.status(400).json({ error: 'Password must be between 8 and 128 characters' });
+      return;
+    }
+
+    const exists = db.prepare('SELECT 1 FROM users WHERE handle = ?').get(handle);
+    if (exists) {
+      res.status(409).json({ error: 'That handle is already taken' });
+      return;
+    }
+
+    const recoveryCode = generateRecoveryCode();
+    const [passwordHash, recoveryHash] = await Promise.all([
+      hashSecretAsync(password),
+      hashSecretAsync(recoveryCode),
+    ]);
+
+    const userCount = (db.prepare('SELECT COUNT(*) AS c FROM users').get() as { c: number }).c;
+    const role = userCount === 0 ? 'admin' : 'member';
+    const id = `u_${crypto.randomBytes(8).toString('hex')}`;
+    const now = Date.now();
+
+    try {
+      db.prepare(
+        `INSERT INTO users (id, handle, display_name, bio, current_vibe, password_hash, recovery_code_hash, role, notif_prefs_json, created_at)
+         VALUES (?, ?, ?, '', '', ?, ?, ?, ?, ?)`
+      ).run(id, handle, displayName, passwordHash, recoveryHash, role, JSON.stringify(DEFAULT_NOTIF_PREFS), now);
+    } catch {
+      res.status(409).json({ error: 'That handle is already taken' });
+      return;
+    }
+
+    const directConnected = inviteCode ? connectViaInviteCode(inviteCode, id, displayName) : null;
+    const retroactiveConnections = claimWaitlistReferrals(id, displayName, {
+      appleIdEmail,
+      waitlistClaimToken,
+    });
+    const connectedWith = directConnected ?? retroactiveConnections[0] ?? null;
+    const session = createSession(db, id, String(req.headers['user-agent'] ?? 'Mobile').slice(0, 64));
+    setSessionCookie(res, session.token, isSecureReq(req));
+
+    const userRow = db
+      .prepare(
+        'SELECT id, handle, display_name, bio, current_vibe, avatar_gradient, role, notif_prefs_json, created_at FROM users WHERE id = ?'
+      )
+      .get(id) as unknown as SessionUserRow;
+
+    res.status(201).json({
+      user: formatUserPublic(userRow),
+      recoveryCode,
+      connectedWith,
+      retroactiveConnections,
+    });
+  });
+
+  app.post('/api/auth/login', async (req, res) => {
+    const rl = limiter.check(`login:${req.ip}`, 30, 60_000);
+    if (!rl.allowed) {
+      res.status(429).setHeader('Retry-After', String(rl.retryAfterSec)).json({ error: 'Too many login attempts' });
+      return;
+    }
+
+    const handle = normalizeHandle(String(req.body?.handle ?? ''));
+    const password = String(req.body?.password ?? '');
+    const inviteCode = typeof req.body?.inviteCode === 'string' ? req.body.inviteCode.trim() : '';
+
+    const row = db
+      .prepare(
+        'SELECT id, handle, display_name, bio, current_vibe, avatar_gradient, role, notif_prefs_json, password_hash, created_at FROM users WHERE handle = ?'
+      )
+      .get(handle) as (SessionUserRow & { password_hash: string }) | undefined;
+
+    // Constant-time non-blocking verification even when user does not exist (fixes H7!)
+    const valid = await verifySecretAsync(password, row?.password_hash);
+    if (!row || !valid) {
+      res.status(401).json({ error: 'Invalid handle or password' });
+      return;
+    }
+
+    const connectedWith = inviteCode ? connectViaInviteCode(inviteCode, row.id, row.display_name) : null;
+    const session = createSession(db, row.id, String(req.headers['user-agent'] ?? 'Mobile').slice(0, 64));
+    setSessionCookie(res, session.token, isSecureReq(req));
+
+    res.json({
+      user: formatUserPublic(row),
+      connectedWith,
+    });
+  });
+
+  app.post('/api/auth/recover', async (req, res) => {
+    const rl = limiter.check(`recover:${req.ip}`, 10, 60_000);
+    if (!rl.allowed) {
+      res.status(429).setHeader('Retry-After', String(rl.retryAfterSec)).json({ error: 'Too many recovery attempts' });
+      return;
+    }
+
+    const handle = normalizeHandle(String(req.body?.handle ?? ''));
+    const recoveryCode = normalizeRecoveryCode(String(req.body?.recoveryCode ?? ''));
+    const newPassword = String(req.body?.newPassword ?? '');
+
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      res.status(400).json({ error: 'New password must be 8–128 characters' });
+      return;
+    }
+
+    const row = db
+      .prepare(
+        'SELECT id, handle, display_name, bio, current_vibe, avatar_gradient, role, notif_prefs_json, recovery_code_hash, created_at FROM users WHERE handle = ?'
+      )
+      .get(handle) as (SessionUserRow & { recovery_code_hash: string }) | undefined;
+
+    const valid = await verifySecretAsync(recoveryCode, row?.recovery_code_hash);
+    if (!row || !valid) {
+      res.status(401).json({ error: 'Invalid handle or recovery code' });
+      return;
+    }
+
+    const nextRecoveryCode = generateRecoveryCode();
+    const [newPassHash, nextRecHash] = await Promise.all([
+      hashSecretAsync(newPassword),
+      hashSecretAsync(nextRecoveryCode),
+    ]);
+
+    db.prepare('UPDATE users SET password_hash = ?, recovery_code_hash = ? WHERE id = ?').run(
+      newPassHash,
+      nextRecHash,
+      row.id
+    );
+    revokeAllUserSessions(db, row.id);
+
+    const session = createSession(db, row.id, 'Recovered Device');
+    setSessionCookie(res, session.token, isSecureReq(req));
+
+    res.json({
+      user: formatUserPublic(row),
+      recoveryCode: nextRecoveryCode,
+    });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const token = extractSessionToken(req);
+    if (token) {
+      db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashSessionToken(token));
+    }
+    clearSessionCookie(res, isSecureReq(req));
+    res.json({ ok: true });
+  });
+
+  app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ user: formatUserPublic(req.user!) });
+  });
+
+  app.patch('/api/profile', requireAuth, (req: AuthedRequest, res) => {
+    const bio = typeof req.body?.bio === 'string' ? req.body.bio.trim().slice(0, 220) : req.user!.bio;
+    const currentVibe =
+      typeof req.body?.currentVibe === 'string'
+        ? req.body.currentVibe.trim().slice(0, 40)
+        : req.user!.current_vibe;
+    db.prepare('UPDATE users SET bio = ?, current_vibe = ? WHERE id = ?').run(
+      bio,
+      currentVibe,
+      req.user!.id
+    );
+    const updated = db
+      .prepare(
+        'SELECT id, handle, display_name, bio, current_vibe, avatar_gradient, role, notif_prefs_json, created_at FROM users WHERE id = ?'
+      )
+      .get(req.user!.id) as unknown as SessionUserRow;
+    res.json({ user: formatUserPublic(updated) });
+  });
+
+  // =========================================================================
+  // 4. MUTUAL CIRCLE & NFC INVITE LINKS (iPhone + Android + Non-Account Onboarding)
+  // =========================================================================
+  app.get('/api/circle', requireAuth, (req: AuthedRequest, res) => {
+    const myId = req.user!.id;
+    const friendIds = getCircleIds(db, myId);
+    const mySet = new Set(friendIds);
+
+    const friends = friendIds.map((fid) => {
+      const u = db
+        .prepare(
+          'SELECT id, handle, display_name, bio, current_vibe, avatar_gradient, created_at FROM users WHERE id = ?'
+        )
+        .get(fid) as unknown as SessionUserRow;
+      const [a, b] = orderedPair(myId, fid);
+      const conn = db
+        .prepare('SELECT met_context, created_at FROM connections WHERE user_a = ? AND user_b = ?')
+        .get(a, b) as { met_context: string; created_at: number };
+      const theirCircle = getCircleIds(db, fid);
+      const mutualFriendIds = theirCircle.filter((x) => x !== myId && mySet.has(x));
+      return {
+        ...formatUserPublic(u),
+        metContext: conn?.met_context ?? 'Connected in person via NFC',
+        metViaNfcDate: new Date(conn?.created_at ?? Date.now()).toLocaleDateString('en-US', {
+          month: 'short',
+          day: 'numeric',
+        }),
+        mutualFriendIds,
+      };
+    });
+
+    res.json({ friends });
+  });
+
+  app.post('/api/nfc/invites', requireAuth, (req: AuthedRequest, res) => {
+    const rl = limiter.check(`nfc:create:${req.user!.id}`, 20, 60_000);
+    if (!rl.allowed) {
+      res.status(429).setHeader('Retry-After', String(rl.retryAfterSec)).json({ error: 'Too many invite creations' });
+      return;
+    }
+
+    const code = crypto.randomBytes(6).toString('base64url');
+    const label = String(req.body?.label ?? 'Connected in person via NFC').trim().slice(0, 60);
+    const now = Date.now();
+    const expiresAt = now + 14 * 24 * 3600 * 1000;
+    db.prepare(
+      `INSERT INTO nfc_invites (code, creator_user_id, label, uses, max_uses, expires_at, created_at)
+       VALUES (?, ?, ?, 0, 25, ?, ?)`
+    ).run(code, req.user!.id, label, expiresAt, now);
+
+    // Fixes H7 & C-P2-1: prefer BITS_PUBLIC_ORIGIN, then trusted x-forwarded-host, then req.headers.host
+    let origin = process.env.BITS_PUBLIC_ORIGIN?.replace(/\/+$/, '');
+    if (!origin) {
+      const proto = isSecureReq(req) ? 'https' : 'http';
+      const fwdHost =
+        trustProxyEnv && typeof req.headers['x-forwarded-host'] === 'string'
+          ? req.headers['x-forwarded-host'].split(',')[0].trim()
+          : '';
+      const rawHost = fwdHost || String(req.headers.host ?? 'localhost:5173');
+      const safeHost = /^[A-Za-z0-9.\-:[\]]+$/.test(rawHost) ? rawHost : 'localhost:5173';
+      origin = `${proto}://${safeHost}`;
+    }
+
+    res.status(201).json({
+      invite: {
+        code,
+        label,
+        url: `${origin}/connect/${code}`,
+        path: `/connect/${code}`,
+        expiresAt,
+      },
+    });
+  });
+
+  app.get('/api/nfc/invites/:code', (req, res) => {
+    const inv = db
+      .prepare('SELECT code, creator_user_id, label, uses, max_uses, expires_at FROM nfc_invites WHERE code = ?')
+      .get(String(req.params.code)) as
+      | {
+          code: string;
+          creator_user_id: string;
+          label: string;
+          uses: number;
+          max_uses: number;
+          expires_at: number;
+        }
+      | undefined;
+
+    if (!inv || inv.expires_at < Date.now() || inv.uses >= inv.max_uses) {
+      res.status(404).json({ error: 'Invite link expired or not found' });
+      return;
+    }
+
+    const creator = db
+      .prepare('SELECT id, handle, display_name, bio, current_vibe, avatar_gradient FROM users WHERE id = ?')
+      .get(inv.creator_user_id) as unknown as SessionUserRow;
+    const pub = formatUserPublic(creator);
+    res.json({
+      code: inv.code,
+      label: inv.label,
+      inviter: {
+        id: pub.id,
+        handle: pub.handle,
+        displayName: pub.displayName,
+        initials: pub.initials,
+        avatarGradient: pub.avatarGradient,
+      },
+    });
+  });
+
+  app.post('/api/nfc/invites/:code/accept', requireAuth, (req: AuthedRequest, res) => {
+    const connected = connectViaInviteCode(String(req.params.code), req.user!.id, req.user!.display_name);
+    if (!connected) {
+      res.status(404).json({ error: 'Invite link invalid, expired, or belongs to you' });
+      return;
+    }
+    res.json({ ok: true, connectedWith: connected });
+  });
+
+  // =========================================================================
+  // 4B. NFC TESTFLIGHT WAITLIST SIGNUP (Required Apple ID Email + Retroactive Tap Memory)
+  // =========================================================================
+  app.post('/api/waitlist', (req, res) => {
+    const rl = limiter.check(`waitlist:${req.ip}`, 15, 60_000);
+    if (!rl.allowed) {
+      res.status(429).setHeader('Retry-After', String(rl.retryAfterSec)).json({ error: 'Too many waitlist attempts' });
+      return;
+    }
+
+    const appleIdEmail = String(req.body?.appleIdEmail ?? '').trim().toLowerCase();
+    const displayName = String(req.body?.displayName ?? '').trim().slice(0, 60);
+    const deviceType = req.body?.deviceType === 'android' ? 'android' : 'ios';
+    const inviteCode = typeof req.body?.inviteCode === 'string' ? req.body.inviteCode.trim() : '';
+
+    if (!appleIdEmail || appleIdEmail.length > 160 || !EMAIL_RE.test(appleIdEmail)) {
+      res.status(400).json({ error: 'A valid Apple ID email address is required for TestFlight updates' });
+      return;
+    }
+
+    let inviter: { id: string; handle: string; display_name: string; label: string } | null = null;
+    if (inviteCode) {
+      const inv = db
+        .prepare('SELECT code, creator_user_id, label, uses, max_uses, expires_at FROM nfc_invites WHERE code = ?')
+        .get(inviteCode) as
+        | { code: string; creator_user_id: string; label: string; uses: number; max_uses: number; expires_at: number }
+        | undefined;
+      if (!inv || inv.expires_at < Date.now() || inv.uses >= inv.max_uses) {
+        res.status(404).json({ error: 'NFC invite link expired or not found' });
+        return;
+      }
+      const creator = db
+        .prepare('SELECT id, handle, display_name FROM users WHERE id = ?')
+        .get(inv.creator_user_id) as { id: string; handle: string; display_name: string } | undefined;
+      if (creator) {
+        inviter = { ...creator, label: inv.label || 'Tapped in person via NFC' };
+      }
+    }
+
+    const now = Date.now();
+    const claimToken = crypto.randomBytes(24).toString('base64url');
+    const claimTokenHash = hashSessionToken(claimToken);
+
+    const existing = db
+      .prepare('SELECT id, display_name FROM waitlist_signups WHERE apple_id_email = ?')
+      .get(appleIdEmail) as { id: string; display_name: string } | undefined;
+
+    let waitlistId: string;
+    if (existing) {
+      waitlistId = existing.id;
+      db.prepare(
+        `UPDATE waitlist_signups
+         SET display_name = CASE WHEN ? != '' THEN ? ELSE display_name END,
+             device_type = ?,
+             claim_token_hash = ?,
+             updated_at = ?
+         WHERE id = ?`
+      ).run(displayName, displayName, deviceType, claimTokenHash, now, waitlistId);
+    } else {
+      waitlistId = `wl_${crypto.randomBytes(8).toString('hex')}`;
+      db.prepare(
+        `INSERT INTO waitlist_signups
+         (id, apple_id_email, display_name, device_type, claim_token_hash, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)`
+      ).run(waitlistId, appleIdEmail, displayName, deviceType, claimTokenHash, now, now);
+    }
+
+    if (inviter && inviteCode) {
+      db.prepare(
+        `INSERT INTO waitlist_referrals (waitlist_id, inviter_user_id, invite_code, met_context, created_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(waitlist_id, inviter_user_id) DO NOTHING`
+      ).run(waitlistId, inviter.id, inviteCode, inviter.label, now);
+    }
+
+    res.status(201).json({
+      ok: true,
+      waitlistId,
+      claimToken,
+      appleIdEmail,
+      tappedInBy: inviter
+        ? { id: inviter.id, handle: inviter.handle, displayName: inviter.display_name }
+        : null,
+    });
+  });
+
+  // Admin-only TestFlight waitlist management + App Store Connect CSV export
+  app.get('/api/admin/waitlist', requireAuth, requireAdmin, (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const rows = db
+      .prepare('SELECT id, apple_id_email, display_name, device_type, status, joined_user_id, created_at FROM waitlist_signups ORDER BY created_at DESC')
+      .all() as Array<{
+      id: string;
+      apple_id_email: string;
+      display_name: string;
+      device_type: string;
+      status: string;
+      joined_user_id: string | null;
+      created_at: number;
+    }>;
+
+    const entries = rows.map((r) => {
+      const refs = db
+        .prepare(
+          `SELECT r.inviter_user_id, r.met_context, r.created_at, u.handle, u.display_name
+           FROM waitlist_referrals r
+           JOIN users u ON u.id = r.inviter_user_id
+           WHERE r.waitlist_id = ?
+           ORDER BY r.created_at ASC`
+        )
+        .all(r.id) as Array<{
+        inviter_user_id: string;
+        met_context: string;
+        created_at: number;
+        handle: string;
+        display_name: string;
+      }>;
+      return {
+        id: r.id,
+        appleIdEmail: r.apple_id_email,
+        displayName: r.display_name,
+        deviceType: r.device_type,
+        status: r.status,
+        joinedUserId: r.joined_user_id,
+        createdAt: r.created_at,
+        tappedInBy: refs.map((rf) => ({
+          id: rf.inviter_user_id,
+          handle: rf.handle,
+          displayName: rf.display_name,
+          metContext: rf.met_context,
+          tappedAt: rf.created_at,
+        })),
+      };
+    });
+
+    // App Store Connect TestFlight CSV format: First Name,Last Name,Email
+    const csvLines = ['First Name,Last Name,Email'];
+    for (const e of entries) {
+      if (e.status === 'joined') continue;
+      const parts = e.displayName.trim().split(/\s+/).filter(Boolean);
+      const first = parts[0] ?? '';
+      const last = parts.slice(1).join(' ');
+      csvLines.push(`${csvSafeCell(first)},${csvSafeCell(last)},${csvSafeCell(e.appleIdEmail)}`);
+    }
+
+    res.json({
+      entries,
+      pendingCount: entries.filter((e) => e.status === 'pending').length,
+      testFlightCsv: csvLines.join('\n'),
+    });
+  });
+
+  app.patch('/api/admin/waitlist/:id', requireAuth, requireAdmin, (req, res) => {
+    const status = req.body?.status;
+    if (status !== 'pending' && status !== 'invited') {
+      res.status(400).json({ error: 'Status must be pending or invited' });
+      return;
+    }
+    const info = db
+      .prepare('UPDATE waitlist_signups SET status = ?, updated_at = ? WHERE id = ? AND status != ?')
+      .run(status, Date.now(), String(req.params.id), 'joined');
+    if (Number(info.changes) === 0) {
+      res.status(404).json({ error: 'Waitlist entry not found or already joined' });
+      return;
+    }
+    res.json({ ok: true, status });
+  });
+
+  // =========================================================================
+  // 5. MEDIA UPLOAD (Silent Authenticity Check) + CIRCLE-GATED RANGE STREAMING
+  // =========================================================================
+  app.post('/api/media/upload', requireAuth, async (req: AuthedRequest, res) => {
+    const rl = limiter.check(`upload:${req.user!.id}`, 20, 60_000);
+    if (!rl.allowed) {
+      res.status(429).setHeader('Retry-After', String(rl.retryAfterSec)).json({ error: 'Upload rate limit reached' });
+      return;
+    }
+
+    const kind = req.body?.kind;
+    const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType : '';
+    const dataBase64 = typeof req.body?.dataBase64 === 'string' ? req.body.dataBase64 : '';
+    const proxyDataUrl = validateProxyDataUrl(req.body?.proxyDataUrl) ?? undefined;
+
+    if (kind !== 'photo' && kind !== 'video' && kind !== 'audio') {
+      res.status(400).json({ error: 'Invalid media kind' });
+      return;
+    }
+    if (!dataBase64) {
+      res.status(400).json({ error: 'Missing media data' });
+      return;
+    }
+
+    const raw = Buffer.from(dataBase64, 'base64');
+    const authCheck = verifyUploadedBufferAuthenticity(raw, mimeType, kind);
+    if (!authCheck.ok) {
+      res.status(400).json({
+        error: authCheck.reason,
+        code: 'UNVERIFIED_MEDIA',
+      });
+      return;
+    }
+
+    try {
+      const saved = await storage.saveVerifiedMedia(raw, mimeType, kind);
+      db.prepare(
+        `INSERT INTO media_objects (media_key, owner_id, kind, mime_type, auth_source, size_bytes, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        saved.mediaKey,
+        req.user!.id,
+        kind,
+        saved.mimeType,
+        authCheck.source ?? 'bits-camera',
+        saved.sizeBytes,
+        Date.now()
+      );
+
+      res.status(201).json({
+        mediaKey: saved.mediaKey,
+        mediaUrl: `/media/${saved.mediaKey}`,
+        proxyDataUrl,
+        sizeBytes: saved.sizeBytes,
+        authSource: authCheck.source,
+      });
+    } catch (err: unknown) {
+      const status =
+        typeof err === 'object' && err !== null && 'statusCode' in err
+          ? Number((err as { statusCode?: number }).statusCode)
+          : 500;
+      res.status(status).json({ error: err instanceof Error ? err.message : 'Upload failed' });
+    }
+  });
+
+  // Fixes C2: Strictly require auth + mutual circle connection with media owner!
+  app.get('/media/:mediaKey', requireAuth, async (req: AuthedRequest, res) => {
+    const mediaKey = String(req.params.mediaKey);
+    if (!MEDIA_KEY_RE.test(mediaKey)) {
+      res.status(400).json({ error: 'Invalid media key' });
+      return;
+    }
+    const meta = db
+      .prepare('SELECT owner_id FROM media_objects WHERE media_key = ?')
+      .get(mediaKey) as { owner_id: string } | undefined;
+    if (!meta) {
+      res.status(404).json({ error: 'Media not found' });
+      return;
+    }
+    if (!areConnected(db, req.user!.id, meta.owner_id)) {
+      res.status(403).json({ error: 'You are not connected with this media owner' });
+      return;
+    }
+    await storage.serveMedia(mediaKey, req, res);
+  });
+
+  // =========================================================================
+  // 6. FEED (Paginated, Instant commentCount, Low-Res Proxy, Circle-Aware Video Replies)
+  // =========================================================================
+  function serializePostForViewer(
+    row: Record<string, unknown>,
+    viewerId: string,
+    circleSet: Set<string>
+  ) {
+    // Fixes H-P2-4: count ONLY comments from people in viewer's mutual circle (plus viewer)
+    const visibleCommenters = [viewerId, ...circleSet];
+    const cPh = visibleCommenters.map(() => '?').join(',');
+    const commentCount = (
+      db
+        .prepare(`SELECT COUNT(*) AS c FROM comments WHERE post_id = ? AND author_id IN (${cPh})`)
+        .get(row.id as string, ...visibleCommenters) as { c: number }
+    ).c;
+
+    let replyingTo = undefined;
+    if (row.replying_to_post_id) {
+      const origAuthorId = row.replying_to_author_id as string | null;
+      const origInCircle = Boolean(origAuthorId && (origAuthorId === viewerId || circleSet.has(origAuthorId)));
+      if (origInCircle && origAuthorId) {
+        const origAuthor = db
+          .prepare('SELECT display_name FROM users WHERE id = ?')
+          .get(origAuthorId) as { display_name: string } | undefined;
+        const origPost = db
+          .prepare('SELECT text, caption FROM posts WHERE id = ?')
+          .get(row.replying_to_post_id as string) as
+          | { text: string | null; caption: string | null }
+          | undefined;
+        replyingTo = {
+          postId: row.replying_to_post_id as string,
+          authorId: origAuthorId,
+          authorName: origAuthorId === viewerId ? 'Your' : origAuthor?.display_name.split(' ')[0] ?? 'Friend',
+          snippet: (origPost?.text ?? origPost?.caption ?? 'Bit').slice(0, 62),
+          originalInCircle: true,
+        };
+      } else {
+        replyingTo = {
+          postId: row.replying_to_post_id as string,
+          originalInCircle: false,
+        };
+      }
+    }
+
+    const createdAt = Number(row.created_at);
+    const isOlder = Date.now() - createdAt > 18 * 3600 * 1000;
+
+    return {
+      id: row.id as string,
+      authorId: row.author_id as string,
+      type: row.type as string,
+      timestamp: relativeTimeLabel(createdAt),
+      createdAt,
+      isOlder,
+      text: (row.text as string | null) ?? undefined,
+      caption: (row.caption as string | null) ?? undefined,
+      mediaUrl: (row.media_url as string | null) ?? (row.media_key ? `/media/${row.media_key}` : undefined),
+      proxyDataUrl: (row.proxy_data_url as string | null) ?? undefined,
+      videoUrl: (row.video_url as string | null) ?? (row.video_key ? `/media/${row.video_key}` : undefined),
+      durationSec: (row.duration_sec as number | null) ?? undefined,
+      voiceMemo: row.voice_memo_json ? JSON.parse(row.voice_memo_json as string) : undefined,
+      videoEdit: row.video_edit_json ? JSON.parse(row.video_edit_json as string) : undefined,
+      replyingTo,
+      commentCount,
+      isOwnPost: row.author_id === viewerId,
+    };
+  }
+
+  app.get('/api/feed', requireAuth, (req: AuthedRequest, res) => {
+    const myId = req.user!.id;
+    const friendIds = getCircleIds(db, myId);
+    const visibleAuthors = [myId, ...friendIds];
+    const circleSet = new Set(friendIds);
+
+    const limit = Math.max(1, Math.min(30, Number.parseInt(String(req.query.limit ?? '12'), 10) || 12));
+    const cursor = req.query.cursor ? Number.parseInt(String(req.query.cursor), 10) : null;
+
+    const placeholders = visibleAuthors.map(() => '?').join(',');
+    const sql = cursor
+      ? `SELECT * FROM posts WHERE author_id IN (${placeholders}) AND created_at < ? ORDER BY created_at DESC LIMIT ?`
+      : `SELECT * FROM posts WHERE author_id IN (${placeholders}) ORDER BY created_at DESC LIMIT ?`;
+
+    const params = cursor ? [...visibleAuthors, cursor, limit + 1] : [...visibleAuthors, limit + 1];
+    const rows = db.prepare(sql).all(...params) as Record<string, unknown>[];
+
+    const hasMore = rows.length > limit;
+    const slice = hasMore ? rows.slice(0, limit) : rows;
+    const posts = slice.map((r) => serializePostForViewer(r, myId, circleSet));
+    const nextCursor = hasMore ? Number(slice[slice.length - 1].created_at) : null;
+
+    res.json({ posts, nextCursor, hasMore });
+  });
+
+  app.get('/api/posts/:id', requireAuth, (req: AuthedRequest, res) => {
+    const row = db.prepare('SELECT * FROM posts WHERE id = ?').get(String(req.params.id)) as
+      | Record<string, unknown>
+      | undefined;
+    if (!row) {
+      res.status(404).json({ error: 'Post not found' });
+      return;
+    }
+    const authorId = row.author_id as string;
+    if (!areConnected(db, req.user!.id, authorId)) {
+      res.status(403).json({ error: 'You are not connected with this poster' });
+      return;
+    }
+    const circleSet = new Set(getCircleIds(db, req.user!.id));
+    res.json({ post: serializePostForViewer(row, req.user!.id, circleSet) });
+  });
+
+  app.post('/api/posts', requireAuth, async (req: AuthedRequest, res) => {
+    const rl = limiter.check(`post:${req.user!.id}`, 30, 60_000);
+    if (!rl.allowed) {
+      res.status(429).setHeader('Retry-After', String(rl.retryAfterSec)).json({ error: 'Slow down posting' });
+      return;
+    }
+
+    const type = req.body?.type;
+    if (type !== 'photo' && type !== 'video' && type !== 'discussion' && type !== 'video-reply') {
+      res.status(400).json({ error: 'Invalid post type' });
+      return;
+    }
+
+    const text = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 1200) : null;
+    const caption = typeof req.body?.caption === 'string' ? req.body.caption.trim().slice(0, 400) : null;
+    const proxyDataUrl = validateProxyDataUrl(req.body?.proxyDataUrl);
+    const durationSec =
+      typeof req.body?.durationSec === 'number'
+        ? Math.max(1, Math.min(30, Math.round(req.body.durationSec)))
+        : null;
+
+    // Fixes H1: strictly verify owned mediaKey/videoKey (never accept arbitrary external URLs or client authSource!)
+    const mediaRef = resolveVerifiedMediaRef(req.user!.id, {
+      mediaKey: req.body?.mediaKey,
+      mediaUrl: req.body?.mediaUrl,
+      expectedKind: 'photo',
+    });
+    if (!mediaRef.ok) {
+      res.status(400).json({ error: mediaRef.error });
+      return;
+    }
+
+    const videoRef = resolveVerifiedMediaRef(req.user!.id, {
+      mediaKey: req.body?.videoKey,
+      mediaUrl: req.body?.videoUrl,
+      expectedKind: 'video',
+    });
+    if (!videoRef.ok) {
+      res.status(400).json({ error: videoRef.error });
+      return;
+    }
+
+    if (type === 'photo' && !mediaRef.url) {
+      res.status(400).json({ error: 'Photo post requires verified media' });
+      return;
+    }
+    if ((type === 'video' || type === 'video-reply') && !mediaRef.url && !videoRef.url) {
+      res.status(400).json({ error: 'Video post requires verified media' });
+      return;
+    }
+
+    let voiceMemoJson: string | null = null;
+    if (req.body?.voiceMemo) {
+      const vm = req.body.voiceMemo;
+      const dur = Number(vm.durationSec);
+      if (!Number.isFinite(dur) || dur < 1 || dur > 60) {
+        res.status(400).json({ error: 'Talk voice memos must be between 1 and 60 seconds' });
+        return;
+      }
+      const bars = Array.isArray(vm.bars)
+        ? vm.bars.slice(0, 48).map((n: unknown) => Math.max(10, Math.min(100, Number(n) || 40)))
+        : [30, 50, 75, 45, 80, 60];
+      const autoCaption =
+        !text && typeof vm.autoCaption === 'string' && vm.autoCaption.trim()
+          ? vm.autoCaption.trim().slice(0, 600)
+          : undefined;
+      voiceMemoJson = JSON.stringify({ durationSec: Math.round(dur), bars, autoCaption });
+    }
+
+    if (type === 'discussion' && !text && !voiceMemoJson) {
+      res.status(400).json({ error: 'Talk requires text, a voice memo, or both' });
+      return;
+    }
+
+    let replyingToPostId: string | null = null;
+    let replyingToAuthorId: string | null = null;
+    if (type === 'video-reply' && typeof req.body?.replyingToPostId === 'string') {
+      const orig = db
+        .prepare('SELECT id, author_id FROM posts WHERE id = ?')
+        .get(req.body.replyingToPostId) as { id: string; author_id: string } | undefined;
+      if (!orig || !areConnected(db, req.user!.id, orig.author_id)) {
+        res.status(403).json({ error: 'Cannot video-reply to a post outside your circle' });
+        return;
+      }
+      replyingToPostId = orig.id;
+      replyingToAuthorId = orig.author_id;
+    }
+
+    const videoEditJson = sanitizeVideoEdit(req.body?.videoEdit, db, req.user!.id, demoEnabled);
+    const derivedAuthSource = videoRef.key ? videoRef.authSource : mediaRef.authSource;
+
+    const id = `post_${crypto.randomBytes(8).toString('hex')}`;
+    const now = Date.now();
+    db.prepare(
+      `INSERT INTO posts
+       (id, author_id, type, text, caption, media_key, media_url, proxy_data_url, video_key, video_url, duration_sec, voice_memo_json, video_edit_json, replying_to_post_id, replying_to_author_id, auth_source, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      req.user!.id,
+      type,
+      text,
+      caption,
+      mediaRef.key,
+      mediaRef.url,
+      proxyDataUrl,
+      videoRef.key,
+      videoRef.url,
+      durationSec,
+      voiceMemoJson,
+      videoEditJson,
+      replyingToPostId,
+      replyingToAuthorId,
+      derivedAuthSource,
+      now
+    );
+
+    // NEVER notify friends for plain post shares — ONLY notify if direct Video Reply to someone else!
+    if (replyingToAuthorId && replyingToAuthorId !== req.user!.id) {
+      await push.notifyUser({
+        userId: replyingToAuthorId,
+        kind: 'video_reply',
+        actorId: req.user!.id,
+        targetPostId: id,
+        title: 'bits',
+        body: `${req.user!.display_name} sent a video reply to your bit`,
+        url: '/',
+      });
+    }
+
+    bus.publish('feed.new_post', { postId: id, authorId: req.user!.id });
+
+    const created = db.prepare('SELECT * FROM posts WHERE id = ?').get(id) as Record<string, unknown>;
+    const circleSet = new Set(getCircleIds(db, req.user!.id));
+    res.status(201).json({ post: serializePostForViewer(created, req.user!.id, circleSet) });
+  });
+
+  // =========================================================================
+  // 7. LAZY COMMENTS + @MENTIONS + STRICT OFFICIAL GIF VALIDATION
+  // =========================================================================
+  app.get('/api/posts/:id/comments', requireAuth, (req: AuthedRequest, res) => {
+    const post = db.prepare('SELECT id, author_id FROM posts WHERE id = ?').get(String(req.params.id)) as
+      | { id: string; author_id: string }
+      | undefined;
+    if (!post) {
+      res.status(404).json({ error: 'Post not found' });
+      return;
+    }
+    if (!areConnected(db, req.user!.id, post.author_id)) {
+      res.status(403).json({ error: 'You are not connected with this poster' });
+      return;
+    }
+
+    // Fixes H-P2-4: filter comments strictly to viewer + viewer's mutual circle (no third-party stranger leaks!)
+    const visibleCommenters = [req.user!.id, ...getCircleIds(db, req.user!.id)];
+    const cPh = visibleCommenters.map(() => '?').join(',');
+    const rows = db
+      .prepare(`SELECT * FROM comments WHERE post_id = ? AND author_id IN (${cPh}) ORDER BY created_at ASC`)
+      .all(post.id, ...visibleCommenters) as Record<string, unknown>[];
+
+    const comments = rows.map((r) => {
+      const audio = r.audio_json ? JSON.parse(r.audio_json as string) : undefined;
+      const gif = r.gif_json ? JSON.parse(r.gif_json as string) : undefined;
+      return {
+        id: r.id as string,
+        authorId: r.author_id as string,
+        type: r.type as 'text' | 'audio' | 'gif',
+        text: (r.text as string | null) ?? undefined,
+        mentions: r.mentions_json ? (JSON.parse(r.mentions_json as string) as string[]) : [],
+        replyToCommentId: (r.reply_to_comment_id as string | null) ?? undefined,
+        replyToName: (r.reply_to_name as string | null) ?? undefined,
+        audioDurationSec: audio?.durationSec,
+        audioBars: audio?.bars,
+        gif,
+        timestamp: relativeTimeLabel(Number(r.created_at)),
+        createdAt: Number(r.created_at),
+      };
+    });
+
+    res.json({ comments });
+  });
+
+  app.post('/api/posts/:id/comments', requireAuth, async (req: AuthedRequest, res) => {
+    const rl = limiter.check(`comment:${req.user!.id}`, 40, 60_000);
+    if (!rl.allowed) {
+      res.status(429).setHeader('Retry-After', String(rl.retryAfterSec)).json({ error: 'Slow down' });
+      return;
+    }
+
+    const post = db.prepare('SELECT id, author_id FROM posts WHERE id = ?').get(String(req.params.id)) as
+      | { id: string; author_id: string }
+      | undefined;
+    if (!post) {
+      res.status(404).json({ error: 'Post not found' });
+      return;
+    }
+    if (!areConnected(db, req.user!.id, post.author_id)) {
+      res.status(403).json({ error: 'You are not connected with this poster' });
+      return;
+    }
+
+    const type = req.body?.type;
+    if (type !== 'text' && type !== 'audio' && type !== 'gif') {
+      res.status(400).json({ error: 'Invalid comment type' });
+      return;
+    }
+
+    let text: string | null = null;
+    let mentions: string[] = [];
+    let audioJson: string | null = null;
+    let gifJson: string | null = null;
+    let validatedGif = undefined;
+
+    if (type === 'text') {
+      text = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 600) : '';
+      if (!text) {
+        res.status(400).json({ error: 'Comment text cannot be empty' });
+        return;
+      }
+      mentions = extractMentions(text);
+    } else if (type === 'audio') {
+      const dur = Number(req.body?.audioDurationSec);
+      if (!Number.isFinite(dur) || dur < 1 || dur > 60) {
+        res.status(400).json({ error: 'Audio comment must be 1–60 seconds' });
+        return;
+      }
+      const bars = Array.isArray(req.body?.audioBars)
+        ? req.body.audioBars.slice(0, 24).map((n: unknown) => Math.max(15, Math.min(100, Number(n) || 40)))
+        : [30, 60, 80, 50, 70, 40];
+      audioJson = JSON.stringify({ durationSec: Math.round(dur), bars });
+    } else if (type === 'gif') {
+      const check = validateOfficialGifPayload(req.body?.gif);
+      if (!check.ok) {
+        res.status(400).json({ error: check.error });
+        return;
+      }
+      validatedGif = check.gif;
+      gifJson = JSON.stringify(check.gif);
+    }
+
+    const replyToName =
+      typeof req.body?.replyToName === 'string' ? req.body.replyToName.trim().slice(0, 40) : null;
+
+    // Instagram-style 1-level nested comment replies: resolve replyToCommentId to root parent comment
+    let resolvedParentCommentId: string | null = null;
+    if (typeof req.body?.replyToCommentId === 'string' && req.body.replyToCommentId.trim()) {
+      const targetCmt = db
+        .prepare('SELECT id, post_id, author_id, reply_to_comment_id FROM comments WHERE id = ?')
+        .get(req.body.replyToCommentId.trim()) as
+        | { id: string; post_id: string; author_id: string; reply_to_comment_id: string | null }
+        | undefined;
+      if (
+        targetCmt &&
+        targetCmt.post_id === post.id &&
+        areConnected(db, req.user!.id, targetCmt.author_id)
+      ) {
+        resolvedParentCommentId = targetCmt.reply_to_comment_id || targetCmt.id;
+      }
+    }
+
+    const id = `cmt_${crypto.randomBytes(8).toString('hex')}`;
+    const now = Date.now();
+
+    db.prepare(
+      `INSERT INTO comments (id, post_id, author_id, type, text, mentions_json, reply_to_comment_id, reply_to_name, audio_json, gif_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      post.id,
+      req.user!.id,
+      type,
+      text,
+      mentions.length > 0 ? JSON.stringify(mentions) : null,
+      resolvedParentCommentId,
+      replyToName,
+      audioJson,
+      gifJson,
+      now
+    );
+
+    const notifiedUserIds = new Set<string>();
+
+    // Fixes H4: notify @mentioned user ONLY if connected to BOTH commenter AND post author!
+    for (const handle of mentions) {
+      const target = db.prepare('SELECT id FROM users WHERE handle = ?').get(handle) as
+        | { id: string }
+        | undefined;
+      if (
+        target &&
+        target.id !== req.user!.id &&
+        areConnected(db, req.user!.id, target.id) &&
+        areConnected(db, post.author_id, target.id)
+      ) {
+        notifiedUserIds.add(target.id);
+        await push.notifyUser({
+          userId: target.id,
+          kind: 'mention',
+          actorId: req.user!.id,
+          targetPostId: post.id,
+          title: 'bits',
+          body: `${req.user!.display_name} mentioned you in a comment`,
+          url: '/',
+        });
+      }
+    }
+
+    if (post.author_id !== req.user!.id && !notifiedUserIds.has(post.author_id)) {
+      const summary =
+        type === 'gif'
+          ? 'replied with a GIF'
+          : type === 'audio'
+            ? 'left a voice comment'
+            : `commented: "${(text ?? '').slice(0, 60)}"`;
+      await push.notifyUser({
+        userId: post.author_id,
+        kind: 'comment_reply',
+        actorId: req.user!.id,
+        targetPostId: post.id,
+        title: 'bits',
+        body: `${req.user!.display_name} ${summary}`,
+        url: '/',
+      });
+    }
+
+    const audio = audioJson ? JSON.parse(audioJson) : undefined;
+    res.status(201).json({
+      comment: {
+        id,
+        authorId: req.user!.id,
+        type,
+        text: text ?? undefined,
+        mentions,
+        replyToCommentId: resolvedParentCommentId ?? undefined,
+        replyToName: replyToName ?? undefined,
+        audioDurationSec: audio?.durationSec,
+        audioBars: audio?.bars,
+        gif: validatedGif,
+        timestamp: 'Just now',
+        createdAt: now,
+      },
+    });
+  });
+
+  // =========================================================================
+  // 8. DAILY PROMPT (10-Minute Window, Ephemeral Visual Replies, Full Persistence - H2/H3)
+  // =========================================================================
+  app.get('/api/prompt/today', requireAuth, (req: AuthedRequest, res) => {
+    const prompt = db
+      .prepare('SELECT * FROM daily_prompts ORDER BY triggered_at DESC LIMIT 1')
+      .get() as
+      | { id: string; question: string; window_minutes: number; triggered_at: number; expires_at: number }
+      | undefined;
+    if (!prompt) {
+      res.json({ prompt: null });
+      return;
+    }
+
+    const myId = req.user!.id;
+    const visibleAuthors = [myId, ...getCircleIds(db, myId)];
+    const ph = visibleAuthors.map(() => '?').join(',');
+    const responses = db
+      .prepare(
+        `SELECT * FROM prompt_responses WHERE prompt_id = ? AND author_id IN (${ph}) ORDER BY created_at DESC`
+      )
+      .all(prompt.id, ...visibleAuthors) as Record<string, unknown>[];
+
+    const mapped = responses.map((r) => {
+      const vrs = db
+        .prepare(
+          `SELECT * FROM prompt_visual_replies WHERE response_id = ? AND author_id IN (${ph}) ORDER BY created_at ASC`
+        )
+        .all(r.id as string, ...visibleAuthors) as Record<string, unknown>[];
+      return {
+        id: r.id as string,
+        authorId: r.author_id as string,
+        mediaType: r.media_type as 'photo' | 'video',
+        mediaUrl: r.media_url as string,
+        videoUrl: (r.video_url as string | null) ?? undefined,
+        durationSec: (r.duration_sec as number | null) ?? undefined,
+        timestamp: relativeTimeLabel(Number(r.created_at)),
+        isOwnPost: r.author_id === myId,
+        visualReplies: vrs.map((v) => ({
+          id: v.id as string,
+          authorId: v.author_id as string,
+          mediaType: v.media_type as 'photo' | 'video',
+          mediaUrl: v.media_url as string,
+          videoUrl: (v.video_url as string | null) ?? undefined,
+          timestamp: relativeTimeLabel(Number(v.created_at)),
+        })),
+      };
+    });
+
+    res.json({
+      prompt: {
+        id: prompt.id,
+        question: prompt.question,
+        windowMinutes: prompt.window_minutes,
+        secondsRemaining: Math.max(0, Math.floor((prompt.expires_at - Date.now()) / 1000)),
+        responses: mapped,
+      },
+      scheduler: promptScheduler.getPublicStatus(),
+    });
+  });
+
+  // Fixes H3: Real persisted Daily Prompt answer endpoint (enforces 10-min expiry & 1 per user!)
+  app.post('/api/prompt/:promptId/responses', requireAuth, (req: AuthedRequest, res) => {
+    const promptId = String(req.params.promptId);
+    const prompt = db
+      .prepare('SELECT id, expires_at FROM daily_prompts WHERE id = ?')
+      .get(promptId) as { id: string; expires_at: number } | undefined;
+    if (!prompt) {
+      res.status(404).json({ error: 'Daily prompt not found' });
+      return;
+    }
+    if (Date.now() >= prompt.expires_at) {
+      res.status(410).json({ error: 'The 10-minute prompt window has closed — no late answers allowed' });
+      return;
+    }
+
+    const mediaType = req.body?.mediaType;
+    if (mediaType !== 'photo' && mediaType !== 'video') {
+      res.status(400).json({ error: 'Daily prompt accepts live photo or video only' });
+      return;
+    }
+
+    const existing = db
+      .prepare('SELECT 1 FROM prompt_responses WHERE prompt_id = ? AND author_id = ?')
+      .get(prompt.id, req.user!.id);
+    if (existing) {
+      res.status(409).json({ error: 'You already answered today’s prompt' });
+      return;
+    }
+
+    const photoRef = resolveVerifiedMediaRef(req.user!.id, {
+      mediaKey: req.body?.mediaKey,
+      mediaUrl: req.body?.mediaUrl,
+      expectedKind: 'photo',
+    });
+    if (!photoRef.ok) {
+      res.status(400).json({ error: photoRef.error });
+      return;
+    }
+
+    const videoRef = resolveVerifiedMediaRef(req.user!.id, {
+      mediaKey: req.body?.videoKey,
+      mediaUrl: req.body?.videoUrl,
+      expectedKind: 'video',
+    });
+    if (!videoRef.ok) {
+      res.status(400).json({ error: videoRef.error });
+      return;
+    }
+
+    const resolvedMediaUrl = photoRef.url || videoRef.url;
+    if (!resolvedMediaUrl) {
+      res.status(400).json({ error: 'Verified camera photo or video is required' });
+      return;
+    }
+
+    const durationSec =
+      mediaType === 'video' && typeof req.body?.durationSec === 'number'
+        ? Math.max(1, Math.min(30, Math.round(req.body.durationSec)))
+        : null;
+
+    const id = `pr_${crypto.randomBytes(8).toString('hex')}`;
+    const now = Date.now();
+    db.prepare(
+      `INSERT INTO prompt_responses (id, prompt_id, author_id, media_type, media_url, video_url, duration_sec, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(id, prompt.id, req.user!.id, mediaType, resolvedMediaUrl, videoRef.url, durationSec, now);
+
+    res.status(201).json({
+      response: {
+        id,
+        authorId: req.user!.id,
+        mediaType,
+        mediaUrl: resolvedMediaUrl,
+        videoUrl: videoRef.url ?? undefined,
+        durationSec: durationSec ?? undefined,
+        timestamp: 'Just now',
+        isOwnPost: true,
+        visualReplies: [],
+      },
+    });
+  });
+
+  // Fixes H3 & M-P2-6: Real persisted ephemeral visual reply with rate limit!
+  app.post('/api/prompt/responses/:responseId/replies', requireAuth, async (req: AuthedRequest, res) => {
+    const rl = limiter.check(`prompt:reply:${req.user!.id}`, 20, 60_000);
+    if (!rl.allowed) {
+      res.status(429).setHeader('Retry-After', String(rl.retryAfterSec)).json({ error: 'Slow down sending prompt replies' });
+      return;
+    }
+    const responseId = String(req.params.responseId);
+    const parent = db
+      .prepare('SELECT id, prompt_id, author_id FROM prompt_responses WHERE id = ?')
+      .get(responseId) as { id: string; prompt_id: string; author_id: string } | undefined;
+    if (!parent) {
+      res.status(404).json({ error: 'Prompt answer not found' });
+      return;
+    }
+    if (!areConnected(db, req.user!.id, parent.author_id)) {
+      res.status(403).json({ error: 'You are not connected with this friend' });
+      return;
+    }
+
+    const mediaType = req.body?.mediaType;
+    if (mediaType !== 'photo' && mediaType !== 'video') {
+      res.status(400).json({ error: 'Prompt replies must be a photo or video' });
+      return;
+    }
+
+    const photoRef = resolveVerifiedMediaRef(req.user!.id, {
+      mediaKey: req.body?.mediaKey,
+      mediaUrl: req.body?.mediaUrl,
+      expectedKind: 'photo',
+    });
+    if (!photoRef.ok) {
+      res.status(400).json({ error: photoRef.error });
+      return;
+    }
+    const videoRef = resolveVerifiedMediaRef(req.user!.id, {
+      mediaKey: req.body?.videoKey,
+      mediaUrl: req.body?.videoUrl,
+      expectedKind: 'video',
+    });
+    if (!videoRef.ok) {
+      res.status(400).json({ error: videoRef.error });
+      return;
+    }
+    const resolvedMediaUrl = photoRef.url || videoRef.url;
+    if (!resolvedMediaUrl) {
+      res.status(400).json({ error: 'Verified camera photo or video is required' });
+      return;
+    }
+
+    const id = `pvr_${crypto.randomBytes(8).toString('hex')}`;
+    const now = Date.now();
+    db.prepare(
+      `INSERT INTO prompt_visual_replies (id, response_id, author_id, media_type, media_url, video_url, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).run(id, parent.id, req.user!.id, mediaType, resolvedMediaUrl, videoRef.url, now);
+
+    if (parent.author_id !== req.user!.id) {
+      await push.notifyUser({
+        userId: parent.author_id,
+        kind: 'comment_reply',
+        actorId: req.user!.id,
+        title: 'bits',
+        body: `${req.user!.display_name} sent a ${mediaType} reply to your Daily Prompt`,
+        url: '/',
+      });
+    }
+
+    res.status(201).json({
+      reply: {
+        id,
+        authorId: req.user!.id,
+        mediaType,
+        mediaUrl: resolvedMediaUrl,
+        videoUrl: videoRef.url ?? undefined,
+        timestamp: 'Just now',
+      },
+    });
+  });
+
+  // Fixes H2 & H3: Admin-only + cooldown + delegates to DailyPromptScheduler.triggerNow()!
+  app.post('/api/prompt/trigger', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
+    const rl = limiter.check(`prompt:trigger:${req.user!.id}`, 2, 60_000);
+    if (!rl.allowed) {
+      res.status(429).setHeader('Retry-After', String(rl.retryAfterSec)).json({ error: 'Wait before triggering another prompt' });
+      return;
+    }
+    const created = await promptScheduler.triggerNow();
+    res.status(201).json({ id: created.id, secondsRemaining: created.secondsRemaining });
+  });
+
+  // =========================================================================
+  // 9. WEB PUSH & NOTIFICATION PREFERENCES (GC Hub Pattern, Hardened C3)
+  // =========================================================================
+  app.get('/api/push/key', requireAuth, (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ publicKey: push.getPublicKey() });
+  });
+
+  app.get('/api/push/devices', requireAuth, (req: AuthedRequest, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const here = typeof req.query.here === 'string' ? req.query.here : undefined;
+    res.json(push.listDevices(req.user!.id, here));
+  });
+
+  app.post('/api/push/subscribe', requireAuth, (req: AuthedRequest, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const result = push.subscribe({
+      userId: req.user!.id,
+      endpoint: req.body?.endpoint,
+      p256dh: req.body?.keys?.p256dh,
+      auth: req.body?.keys?.auth,
+      label: req.body?.label,
+      userAgent: String(req.headers['user-agent'] ?? ''),
+      takeOver: Boolean(req.body?.takeOver),
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error, reason: result.reason });
+      return;
+    }
+    res.json({ ok: true, device: result.device });
+  });
+
+  app.post('/api/push/unsubscribe', requireAuth, (req: AuthedRequest, res) => {
+    const removed = push.unsubscribe(req.user!.id, {
+      id: typeof req.body?.id === 'string' ? req.body.id : undefined,
+      endpoint: typeof req.body?.endpoint === 'string' ? req.body.endpoint : undefined,
+    });
+    res.json({ removed });
+  });
+
+  app.post('/api/push/test', requireAuth, async (req: AuthedRequest, res) => {
+    const id = typeof req.body?.id === 'string' ? req.body.id : '';
+    // Fixes C3: enforce strict user_id ownership on test push!
+    const dev = push.getDeviceViewById(id, req.user!.id);
+    if (!dev) {
+      res.status(404).json({ error: 'Device not found' });
+      return;
+    }
+
+    const rlDev = limiter.check(`pushtest:dev:${dev.endpointKey}`, 1, 15_000);
+    if (!rlDev.allowed) {
+      res.status(429).setHeader('Retry-After', String(rlDev.retryAfterSec)).json({ error: 'Wait 15s before sending another test push' });
+      return;
+    }
+    const rlUser = limiter.check(`pushtest:user:${req.user!.id}`, 10, 3600_000);
+    if (!rlUser.allowed) {
+      res.status(429).setHeader('Retry-After', String(rlUser.retryAfterSec)).json({ error: 'Hourly test push limit reached' });
+      return;
+    }
+
+    const out = await push.sendToDevice(
+      id,
+      {
+        title: 'bits',
+        body: 'Test notification — Push is working on this device.',
+        tag: `bits-test-${computeEndpointKey(id)}`,
+        url: '/',
+      },
+      { ttl: 600, isTest: true }
+    );
+    res.json({ ...out, device: push.getDeviceViewById(id, req.user!.id) });
+  });
+
+  app.get('/api/notifications', requireAuth, (req: AuthedRequest, res) => {
+    const rows = db
+      .prepare('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 40')
+      .all(req.user!.id) as Record<string, unknown>[];
+    res.json({
+      notifications: rows.map((r) => ({
+        id: r.id,
+        kind: r.kind,
+        actorId: r.actor_id,
+        targetPostId: r.target_post_id,
+        title: r.title,
+        body: r.body,
+        url: r.url,
+        readAt: r.read_at,
+        createdAt: r.created_at,
+      })),
+    });
+  });
+
+  app.get('/api/notifications/prefs', requireAuth, (req: AuthedRequest, res) => {
+    res.json({ prefs: parseNotifPrefs(req.user!.notif_prefs_json) });
+  });
+
+  app.patch('/api/notifications/prefs', requireAuth, (req: AuthedRequest, res) => {
+    const prefs = push.updatePrefs(req.user!.id, req.body ?? {});
+    res.json({ prefs });
+  });
+
+  // =========================================================================
+  // 10. LIVE EVENT BUS (Circle-Filtered H4) & ADMIN-ONLY GRACEFUL GIT UPDATES (C4)
+  // =========================================================================
+  app.get('/api/live', requireAuth, (req: AuthedRequest, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const since = typeof req.query.since === 'string' ? req.query.since : undefined;
+    const myId = req.user!.id;
+    const isAdmin = req.user!.role === 'admin';
+    const circleSet = new Set([myId, ...getCircleIds(db, myId)]);
+
+    res.json(
+      bus.since(since, (ev) => {
+        if (ev.type === 'prompt.triggered' || ev.type === 'hub.update_ready') return true;
+        if (ev.type.startsWith('hub.')) return isAdmin;
+        if (ev.type === 'feed.new_post') {
+          const authorId = typeof ev.payload?.authorId === 'string' ? ev.payload.authorId : '';
+          return circleSet.has(authorId);
+        }
+        if (ev.type === 'circle.connected') {
+          return ev.payload?.userA === myId || ev.payload?.userB === myId;
+        }
+        return false;
+      })
+    );
+  });
+
+  app.get('/api/updates/status', requireAuth, requireAdmin, async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(await updates.getStatus());
+  });
+
+  app.post('/api/updates/check', requireAuth, requireAdmin, async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(await updates.checkForUpdates());
+  });
+
+  app.post('/api/updates/apply', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
+    const result = await updates.applyUpdate({
+      dryRun: Boolean(req.body?.dryRun),
+      force: Boolean(req.body?.force),
+    });
+    res.status(result.status).json(result);
+  });
+
+  // Machine-to-machine deploy hook for Mac `npm run ship -- web` CLI (protected by BITS_DEPLOY_TOKEN!)
+  app.post('/api/updates/deploy', async (req, res) => {
+    const rl = limiter.check(`deploy:${req.ip}`, 6, 60_000);
+    if (!rl.allowed) {
+      res.status(429).setHeader('Retry-After', String(rl.retryAfterSec)).json({ error: 'Deploy rate limit reached' });
+      return;
+    }
+
+    const configuredToken = (process.env.BITS_DEPLOY_TOKEN ?? '').trim();
+    if (configuredToken.length < 24) {
+      res.status(503).json({ error: 'Remote deploy hook disabled (set BITS_DEPLOY_TOKEN >= 24 chars on host)' });
+      return;
+    }
+
+    const authHeader = String(req.headers.authorization ?? '');
+    const suppliedToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!suppliedToken) {
+      res.status(401).json({ error: 'Missing Bearer deploy token' });
+      return;
+    }
+
+    const expectedDigest = crypto.createHash('sha256').update(configuredToken).digest();
+    const suppliedDigest = crypto.createHash('sha256').update(suppliedToken).digest();
+    if (!crypto.timingSafeEqual(expectedDigest, suppliedDigest)) {
+      res.status(403).json({ error: 'Invalid deploy token' });
+      return;
+    }
+
+    if (req.body?.checkFirst !== false) {
+      await updates.checkForUpdates();
+    }
+    const result = await updates.applyUpdate({
+      dryRun: Boolean(req.body?.dryRun),
+      force: Boolean(req.body?.force),
+    });
+    res.status(result.status).json(result);
+  });
+
+  // =========================================================================
+  // 11. STATIC PUBLIC MEDIA + PRODUCTION SPA SERVING
+  // =========================================================================
+  if (fs.existsSync(publicDir)) {
+    app.use(express.static(publicDir, { maxAge: '1h' }));
+  }
+  if (fs.existsSync(distDir)) {
+    // Fixes M-P2-3: index: false so dist/index.html is ALWAYS served with Cache-Control: no-cache across updates!
+    app.use(
+      express.static(distDir, {
+        maxAge: '7d',
+        index: false,
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('.html')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
+    app.get(/^(?!\/api\/|\/media\/|\/healthz$).*/, (_req, res) => {
+      const idx = path.join(distDir, 'index.html');
+      if (fs.existsSync(idx)) {
+        res.setHeader('Cache-Control', 'no-cache');
+        res.sendFile(idx);
+      } else {
+        res.status(404).send('Run npm run build to generate client bundle');
+      }
+    });
+  }
+
+  const close = async () => {
+    clearInterval(healthTimer);
+    clearInterval(cleanupTimer);
+    promptScheduler.stop();
+    for (const v of pqcSessions.values()) {
+      v.key.fill(0);
+    }
+    pqcSessions.clear();
+    checkpointAndCloseDatabase(db);
+  };
+
+  return { app, db, storage, push, bus, updates, promptScheduler, pqcIdentity, close };
+}

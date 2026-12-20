@@ -1,0 +1,191 @@
+export type TabId = 'today' | 'circle' | 'you';
+
+export interface NotificationPrefs {
+  replies: boolean;
+  mentions: boolean;
+  videoReplies: boolean;
+  nfcConnects: boolean;
+  dailyPrompt: boolean;
+}
+
+export interface Friend {
+  id: string;
+  handle: string;
+  name: string;
+  firstName: string;
+  initials: string;
+  bio: string;
+  currentVibe?: string;
+  avatarGradient: string;
+  metViaNfcDate: string;
+  metContext: string;
+  /** IDs of friends in your circle that this person ALSO knows (followers are never exposed) */
+  mutualFriendIds: string[];
+  role?: string;
+  notifPrefs?: NotificationPrefs;
+  isYou?: boolean;
+}
+
+export type ReplyType = 'text' | 'audio' | 'gif';
+
+export interface CommentGif {
+  provider: 'giphy' | 'klipy' | 'bits-demo';
+  id: string;
+  mp4Url?: string;
+  webpUrl?: string;
+  width: number;
+  height: number;
+  title: string;
+}
+
+export interface Reply {
+  id: string;
+  authorId: string;
+  type: ReplyType;
+  text?: string;
+  mentions?: string[];
+  /** Root parent comment ID for Instagram-style nested replies */
+  replyToCommentId?: string;
+  replyToName?: string;
+  audioDurationSec?: number;
+  audioBars?: number[];
+  /** Official verified GIPHY / KLIPY inline autoplaying GIF */
+  gif?: CommentGif;
+  gifTitle?: string;
+  gifEmoji?: string;
+  gifBg?: string;
+  timestamp: string;
+}
+
+export type AuthSource = 'bits-camera' | 'phone-camera' | 'bits-draft';
+
+export interface VideoEditMeta {
+  brightness: number; // -40 to +40 (0 = neutral)
+  contrast: number; // -40 to +40 (0 = neutral)
+  overlayText?: string;
+  overlayTextY?: number; // percentage 15..85
+  secondLayerUrl?: string;
+  audioTrackCount?: number;
+  downscaledFrom?: string;
+  resolutionLabel?: string; // "720p"
+}
+
+export interface PromptVisualReply {
+  id: string;
+  authorId: string;
+  mediaType: 'photo' | 'video';
+  mediaUrl: string;
+  videoUrl?: string;
+  timestamp: string;
+}
+
+export interface PromptResponse {
+  id: string;
+  authorId: string;
+  mediaType: 'photo' | 'video';
+  /** Official 720p Medium-Light photo or video poster */
+  mediaUrl: string;
+  /** Official 720p Medium-Light video stream */
+  videoUrl?: string;
+  sizeKb?: number;
+  authSource?: AuthSource;
+  durationSec?: number;
+  timestamp: string;
+  /** Strictly photo or video replies — ephemeral (deleted at next prompt) & never shown on your account */
+  visualReplies: PromptVisualReply[];
+  isOwnPost?: boolean;
+}
+
+export interface DailyPrompt {
+  id: string;
+  dateLabel: string;
+  question: string;
+  triggeredAtLabel: string;
+  windowMinutes: number;
+  awakeHoursLabel: string;
+  responses: PromptResponse[];
+}
+
+export type PostType = 'photo' | 'video' | 'discussion' | 'video-reply';
+
+export interface FeedPost {
+  id: string;
+  authorId: string;
+  type: PostType;
+  timestamp: string;
+  createdAt?: number;
+  isOlder?: boolean;
+  /** Official 720p Medium-Light photo or video poster */
+  mediaUrl?: string;
+  /** Low-res inline micro-proxy (~1.2 KB) rendered immediately while 720p loads */
+  proxyDataUrl?: string;
+  /** Official 720p Medium-Light video stream */
+  videoUrl?: string;
+  sizeKb?: number;
+  authSource?: AuthSource;
+  durationSec?: number;
+  text?: string;
+  /** Optional voice memo attached to a Talk (discussion) post (capped at 60s) */
+  voiceMemo?: {
+    durationSec: number;
+    bars: number[];
+    /** Auto-transcribed caption strictly for audio-only Talk posts (never on audio replies!) */
+    autoCaption?: string;
+  };
+  caption?: string;
+  videoEdit?: VideoEditMeta;
+  replyingTo?: {
+    postId: string;
+    authorId?: string;
+    authorName?: string;
+    snippet?: string;
+    originalInCircle?: boolean;
+  };
+  /** Instant comment count delivered on feed even before comments are lazily fetched */
+  commentCount?: number;
+  /** Lazily loaded comments when the user opens the Comments Sheet */
+  replies: Reply[];
+  commentsLoaded?: boolean;
+  isOwnPost?: boolean;
+}
+
+export type ComposeMode = 'discussion' | 'photo' | 'video' | 'video-reply';
+
+export interface ComposeContext {
+  mode: ComposeMode;
+  replyingTo?: {
+    postId: string;
+    authorId?: string;
+    authorName: string;
+    snippet: string;
+  };
+}
+
+export interface PushDeviceInfo {
+  id: string;
+  endpointKey: string;
+  service: string;
+  label: string;
+  createdAt: number;
+  lastOkAt: number | null;
+  lastError: string | null;
+  lastErrorAt: number | null;
+  testOkAt: number | null;
+  fails: number;
+}
+
+export interface UpdateStatusInfo {
+  currentVersion: string;
+  currentSha: string | null;
+  branch: string | null;
+  dirty: boolean;
+  updateAvailable: boolean;
+  commitsBehind: number;
+  remoteSha: string | null;
+  repoAuthMode: string;
+  lastCheckedAt: number | null;
+  lastError: string | null;
+  busy: string[];
+  blocking: string[];
+  updateInProgress: boolean;
+}

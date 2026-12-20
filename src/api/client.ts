@@ -1,0 +1,380 @@
+import {
+  CommentGif,
+  FeedPost,
+  Friend,
+  NotificationPrefs,
+  PushDeviceInfo,
+  Reply,
+  UpdateStatusInfo,
+} from '../types';
+
+export class BitsApiError extends Error {
+  status: number;
+  code?: string;
+  reason?: string;
+  constructor(message: string, status: number, code?: string, reason?: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.reason = reason;
+  }
+}
+
+/**
+ * Reverse-proxy resilient JSON reader (GC Hub pattern):
+ * Verifies X-Bits-App: 1 header so 502/503 HTML proxy error pages during restarts never crash JSON.parse.
+ */
+async function readJson<T>(res: Response): Promise<T> {
+  const isBitsApp = res.headers.get('x-bits-app') === '1';
+  const text = await res.text();
+  if (!isBitsApp && res.status >= 500) {
+    throw new BitsApiError('Server restarting — retrying shortly', res.status, 'SERVER_RESTARTING');
+  }
+  let parsed: Record<string, unknown> = {};
+  if (text) {
+    try {
+      parsed = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      throw new BitsApiError(
+        res.ok ? 'Invalid server response' : `Request failed (HTTP ${res.status})`,
+        res.status
+      );
+    }
+  }
+  if (!res.ok) {
+    throw new BitsApiError(
+      typeof parsed.error === 'string' ? parsed.error : `Request failed (HTTP ${res.status})`,
+      res.status,
+      typeof parsed.code === 'string' ? parsed.code : undefined,
+      typeof parsed.reason === 'string' ? parsed.reason : undefined
+    );
+  }
+  return parsed as T;
+}
+
+async function apiFetch<T>(
+  url: string,
+  init: RequestInit & { background?: boolean } = {}
+): Promise<T> {
+  const headers = new Headers(init.headers);
+  headers.set('X-Bits-Client', '1');
+  if (init.body && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  if (init.background) {
+    headers.set('X-Bits-Background', '1');
+  }
+  const res = await fetch(url, {
+    credentials: 'same-origin',
+    ...init,
+    headers,
+  });
+  return readJson<T>(res);
+}
+
+export interface ApiUser {
+  id: string;
+  handle: string;
+  displayName: string;
+  firstName: string;
+  initials: string;
+  bio: string;
+  currentVibe?: string;
+  avatarGradient: string;
+  role: string;
+  notifPrefs?: NotificationPrefs;
+}
+
+export function apiUserToFriend(u: ApiUser, isYou = false): Friend {
+  return {
+    id: u.id,
+    handle: u.handle,
+    name: u.displayName,
+    firstName: isYou ? 'You' : u.firstName,
+    initials: u.initials,
+    bio: u.bio || '',
+    currentVibe: u.currentVibe,
+    avatarGradient: u.avatarGradient,
+    metViaNfcDate: isYou ? 'Account Protected' : 'Connected',
+    metContext: isYou ? 'PQ-Hybrid + Recovery Code' : 'Connected in person via NFC',
+    mutualFriendIds: [],
+    role: u.role,
+    notifPrefs: u.notifPrefs,
+    isYou,
+  };
+}
+
+export const bitsApi = {
+  // Auth
+  me: () => apiFetch<{ user: ApiUser }>('/api/auth/me', { cache: 'no-store' }),
+  register: (body: {
+    handle: string;
+    displayName: string;
+    password: string;
+    inviteCode?: string;
+    appleIdEmail?: string;
+    waitlistClaimToken?: string;
+  }) =>
+    apiFetch<{
+      user: ApiUser;
+      recoveryCode: string;
+      connectedWith: { id: string; handle: string; displayName: string } | null;
+      retroactiveConnections?: Array<{ id: string; handle: string; displayName: string }>;
+    }>('/api/auth/register', { method: 'POST', body: JSON.stringify(body) }),
+  login: (body: { handle: string; password: string; inviteCode?: string }) =>
+    apiFetch<{
+      user: ApiUser;
+      connectedWith: { id: string; handle: string; displayName: string } | null;
+    }>('/api/auth/login', { method: 'POST', body: JSON.stringify(body) }),
+  recover: (body: { handle: string; recoveryCode: string; newPassword: string }) =>
+    apiFetch<{ user: ApiUser; recoveryCode: string }>('/api/auth/recover', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  logout: () => apiFetch<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+  updateProfile: (body: { bio?: string; currentVibe?: string }) =>
+    apiFetch<{ user: ApiUser }>('/api/profile', { method: 'PATCH', body: JSON.stringify(body) }),
+
+  // Circle & NFC
+  getCircle: () =>
+    apiFetch<{
+      friends: Array<
+        ApiUser & { metContext: string; metViaNfcDate: string; mutualFriendIds: string[] }
+      >;
+    }>('/api/circle'),
+  createNfcInvite: (label?: string) =>
+    apiFetch<{ invite: { code: string; label: string; url: string; path: string; expiresAt: number } }>(
+      '/api/nfc/invites',
+      { method: 'POST', body: JSON.stringify({ label }) }
+    ),
+  previewNfcInvite: (code: string) =>
+    apiFetch<{
+      code: string;
+      label: string;
+      inviter: { id: string; handle: string; displayName: string; initials: string; avatarGradient: string };
+    }>(`/api/nfc/invites/${encodeURIComponent(code)}`),
+  acceptNfcInvite: (code: string) =>
+    apiFetch<{ ok: boolean; connectedWith: { id: string; handle: string; displayName: string } }>(
+      `/api/nfc/invites/${encodeURIComponent(code)}/accept`,
+      { method: 'POST' }
+    ),
+
+  // NFC Waitlist (required Apple ID email for TestFlight + retroactive tap memory)
+  joinWaitlist: (body: {
+    appleIdEmail: string;
+    displayName?: string;
+    deviceType?: 'ios' | 'android';
+    inviteCode?: string;
+  }) =>
+    apiFetch<{
+      ok: boolean;
+      waitlistId: string;
+      claimToken: string;
+      appleIdEmail: string;
+      tappedInBy: { id: string; handle: string; displayName: string } | null;
+    }>('/api/waitlist', { method: 'POST', body: JSON.stringify(body) }),
+  getAdminWaitlist: () =>
+    apiFetch<{
+      entries: Array<{
+        id: string;
+        appleIdEmail: string;
+        displayName: string;
+        deviceType: 'ios' | 'android';
+        status: 'pending' | 'invited' | 'joined';
+        createdAt: number;
+        tappedInBy: Array<{
+          id: string;
+          handle: string;
+          displayName: string;
+          metContext: string;
+          tappedAt: number;
+        }>;
+      }>;
+      pendingCount: number;
+      testFlightCsv: string;
+    }>('/api/admin/waitlist', { cache: 'no-store' }),
+  updateWaitlistStatus: (id: string, status: 'pending' | 'invited') =>
+    apiFetch<{ ok: boolean; status: string }>(`/api/admin/waitlist/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    }),
+
+  // Feed & Lazy Comments
+  getFeed: (cursor?: number | null, limit = 15) =>
+    apiFetch<{ posts: FeedPost[]; nextCursor: number | null; hasMore: boolean }>(
+      `/api/feed?limit=${limit}${cursor ? `&cursor=${cursor}` : ''}`
+    ),
+  getPost: (id: string) => apiFetch<{ post: FeedPost }>(`/api/posts/${encodeURIComponent(id)}`),
+  createPost: (body: Record<string, unknown>) =>
+    apiFetch<{ post: FeedPost }>('/api/posts', { method: 'POST', body: JSON.stringify(body) }),
+  uploadMedia: (body: {
+    kind: 'photo' | 'video' | 'audio';
+    mimeType: string;
+    dataBase64: string;
+    proxyDataUrl?: string;
+  }) =>
+    apiFetch<{ mediaKey: string; mediaUrl: string; proxyDataUrl?: string; sizeBytes: number }>(
+      '/api/media/upload',
+      { method: 'POST', body: JSON.stringify(body) }
+    ),
+  getComments: (postId: string) =>
+    apiFetch<{ comments: Reply[] }>(`/api/posts/${encodeURIComponent(postId)}/comments`),
+  addComment: (
+    postId: string,
+    body: {
+      type: 'text' | 'audio' | 'gif';
+      text?: string;
+      replyToCommentId?: string;
+      replyToName?: string;
+      audioDurationSec?: number;
+      audioBars?: number[];
+      gif?: CommentGif;
+    }
+  ) =>
+    apiFetch<{ comment: Reply }>(`/api/posts/${encodeURIComponent(postId)}/comments`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  // Daily Prompt
+  getTodayPrompt: () =>
+    apiFetch<{
+      prompt: {
+        id: string;
+        question: string;
+        windowMinutes: number;
+        secondsRemaining: number;
+        responses: Array<{
+          id: string;
+          authorId: string;
+          mediaType: 'photo' | 'video';
+          mediaUrl: string;
+          videoUrl?: string;
+          durationSec?: number;
+          timestamp: string;
+          isOwnPost: boolean;
+          visualReplies: Array<{
+            id: string;
+            authorId: string;
+            mediaType: 'photo' | 'video';
+            mediaUrl: string;
+            videoUrl?: string;
+            timestamp: string;
+          }>;
+        }>;
+      } | null;
+    }>('/api/prompt/today'),
+  triggerPrompt: () =>
+    apiFetch<{ id: string; secondsRemaining: number }>('/api/prompt/trigger', { method: 'POST' }),
+  postPromptResponse: (
+    promptId: string,
+    body: {
+      mediaType: 'photo' | 'video';
+      mediaKey?: string;
+      mediaUrl?: string;
+      videoKey?: string;
+      videoUrl?: string;
+      durationSec?: number;
+    }
+  ) =>
+    apiFetch<{
+      response: {
+        id: string;
+        authorId: string;
+        mediaType: 'photo' | 'video';
+        mediaUrl: string;
+        videoUrl?: string;
+        durationSec?: number;
+        timestamp: string;
+        isOwnPost: boolean;
+        visualReplies: Array<{
+          id: string;
+          authorId: string;
+          mediaType: 'photo' | 'video';
+          mediaUrl: string;
+          videoUrl?: string;
+          timestamp: string;
+        }>;
+      };
+    }>(`/api/prompt/${encodeURIComponent(promptId)}/responses`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  postPromptVisualReply: (
+    responseId: string,
+    body: {
+      mediaType: 'photo' | 'video';
+      mediaKey?: string;
+      mediaUrl?: string;
+      videoKey?: string;
+      videoUrl?: string;
+    }
+  ) =>
+    apiFetch<{
+      reply: {
+        id: string;
+        authorId: string;
+        mediaType: 'photo' | 'video';
+        mediaUrl: string;
+        videoUrl?: string;
+        timestamp: string;
+      };
+    }>(`/api/prompt/responses/${encodeURIComponent(responseId)}/replies`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  // Web Push & Notification Preferences
+  getPushKey: () => apiFetch<{ publicKey: string }>('/api/push/key', { cache: 'no-store' }),
+  getPushDevices: (here?: string | null) =>
+    apiFetch<{
+      devices: PushDeviceInfo[];
+      here: { on: boolean; mine: boolean; id: string | null; label: string | null } | null;
+    }>(`/api/push/devices${here ? `?here=${encodeURIComponent(here)}` : ''}`, { cache: 'no-store' }),
+  subscribePush: (body: {
+    endpoint: string;
+    keys: { p256dh: string; auth: string };
+    label?: string;
+    takeOver?: boolean;
+  }) =>
+    apiFetch<{ ok: boolean; device: PushDeviceInfo }>('/api/push/subscribe', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  unsubscribePush: (body: { id?: string; endpoint?: string }) =>
+    apiFetch<{ removed: boolean }>('/api/push/unsubscribe', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  testPush: (id: string) =>
+    apiFetch<{ ok: boolean; error?: string; gone?: boolean }>('/api/push/test', {
+      method: 'POST',
+      body: JSON.stringify({ id }),
+    }),
+  getNotifPrefs: () => apiFetch<{ prefs: NotificationPrefs }>('/api/notifications/prefs'),
+  updateNotifPrefs: (patch: Partial<NotificationPrefs>) =>
+    apiFetch<{ prefs: NotificationPrefs }>('/api/notifications/prefs', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  // Live Bus & Graceful Updates (GC Hub pattern)
+  pollLive: (since?: string) =>
+    apiFetch<{
+      bootId: string;
+      version: string;
+      seq: number;
+      reset: boolean;
+      events: Array<{ seq: number; type: string; at: number; payload?: Record<string, unknown> }>;
+    }>(`/api/live${since ? `?since=${encodeURIComponent(since)}` : ''}`, {
+      cache: 'no-store',
+      background: true,
+    }),
+  getUpdateStatus: () => apiFetch<UpdateStatusInfo>('/api/updates/status', { cache: 'no-store' }),
+  checkUpdates: () => apiFetch<UpdateStatusInfo>('/api/updates/check', { method: 'POST' }),
+  applyUpdate: (opts?: { dryRun?: boolean; force?: boolean }) =>
+    apiFetch<{ ok: boolean; message: string; snapshot: UpdateStatusInfo }>('/api/updates/apply', {
+      method: 'POST',
+      body: JSON.stringify(opts ?? {}),
+    }),
+};

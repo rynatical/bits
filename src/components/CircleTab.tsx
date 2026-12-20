@@ -1,0 +1,123 @@
+import React from 'react';
+import { motion } from 'framer-motion';
+import { ChevronRight, EyeOff, Nfc, Sparkles } from 'lucide-react';
+import { Friend } from '../types';
+import { Avatar } from './Avatar';
+import { playSoftTap } from '../utils/sound';
+
+interface CircleTabProps {
+  friends: Friend[];
+  friendsMap: Record<string, Friend>;
+  onOpenNfc: () => void;
+  onSelectFriend: (friendId: string) => void;
+}
+
+export const CircleTab: React.FC<CircleTabProps> = ({
+  friends,
+  friendsMap,
+  onOpenNfc,
+  onSelectFriend,
+}) => {
+  const realFriends = friends.filter((f) => !f.isYou);
+
+  return (
+    <div className="space-y-4 pb-6">
+      {/* NFC Add Friend Card — Lives exclusively inside Circle */}
+      <motion.button
+        type="button"
+        whileTap={{ scale: 0.98 }}
+        transition={{ type: 'spring', stiffness: 460, damping: 32 }}
+        onClick={() => {
+          playSoftTap();
+          onOpenNfc();
+        }}
+        className="w-full text-left relative overflow-hidden rounded-[26px] p-5 cursor-pointer shadow-md"
+        style={{
+          background: 'linear-gradient(135deg, #101114 0%, #1C1E24 100%)',
+        }}
+      >
+        <div
+          className="pointer-events-none absolute -top-12 -right-10 w-40 h-40 rounded-full blur-2xl opacity-55"
+          style={{
+            background:
+              'radial-gradient(circle, var(--warm-tint) 0%, transparent 72%)',
+          }}
+        />
+        <div className="relative flex items-start justify-between gap-3">
+          <div>
+            <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold uppercase tracking-[0.07em] px-2.5 py-0.5 rounded-full bg-white/12 text-white/90">
+              <Sparkles className="w-3 h-3 text-[var(--warm-accent-dark)]" />
+              In-Person Only
+            </span>
+            <h2 className="font-display text-[21px] font-bold text-white tracking-[-0.025em] mt-2">
+              Tap NFC to Add a Friend
+            </h2>
+            <p className="text-[13px] text-white/75 leading-snug mt-1 max-w-[235px]">
+              Hold phones together to exchange a one-time key. No search bar, no links to text.
+            </p>
+          </div>
+          <div className="w-12 h-12 rounded-[16px] bg-white/12 border border-white/12 text-white flex items-center justify-center shrink-0">
+            <Nfc className="w-6 h-6" />
+          </div>
+        </div>
+      </motion.button>
+
+      {/* Mutual-only privacy note */}
+      <div className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-[18px] bg-[var(--bg-card)] border border-[var(--separator)] text-[12px] text-[var(--label-secondary)]">
+        <EyeOff className="w-4 h-4 text-[var(--warm-accent)] shrink-0" />
+        <span>
+          Followers are hidden everywhere. Profiles only show{' '}
+          <strong className="text-[var(--label-primary)] font-semibold">mutual friends</strong>.
+        </span>
+      </div>
+
+      {/* Inset Grouped Friends Directory */}
+      <div className="space-y-2">
+        <div className="flex items-center justify-between px-1">
+          <h3 className="text-[11px] font-semibold uppercase tracking-[0.07em] text-[var(--label-secondary)]">
+            Your Circle · {realFriends.length}
+          </h3>
+          <span className="text-[11px] text-[var(--label-tertiary)]">Tap to view profile</span>
+        </div>
+
+        <div className="ios-card rounded-[24px] overflow-hidden divide-y divide-[var(--separator)]">
+          {realFriends.map((friend) => {
+            const mutualNames = friend.mutualFriendIds
+              .map((id) => friendsMap[id]?.firstName)
+              .filter(Boolean);
+            return (
+              <motion.button
+                key={friend.id}
+                type="button"
+                whileTap={{ scale: 0.99 }}
+                onClick={() => {
+                  playSoftTap();
+                  onSelectFriend(friend.id);
+                }}
+                className="w-full flex items-center gap-3 px-4 py-3.5 text-left hover:bg-black/[0.02] dark:hover:bg-white/[0.03] transition-colors cursor-pointer"
+              >
+                <Avatar friend={friend} size="md" />
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[15px] font-semibold text-[var(--label-primary)] truncate">
+                      {friend.name}
+                    </p>
+                    <span className="text-[11px] text-[var(--label-tertiary)] shrink-0">
+                      {friend.metViaNfcDate}
+                    </span>
+                  </div>
+                  <p className="text-[12.5px] text-[var(--label-secondary)] truncate mt-0.5">
+                    {mutualNames.length > 0
+                      ? `${mutualNames.length} mutual · ${mutualNames.slice(0, 3).join(', ')}`
+                      : friend.metContext}
+                  </p>
+                </div>
+                <ChevronRight className="w-4 h-4 text-[var(--label-tertiary)] shrink-0" />
+              </motion.button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+};

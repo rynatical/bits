@@ -1,0 +1,48 @@
+# ==============================================================================
+# Bits v1.0 — Reference Dockerfile for Windows Docker Desktop / Linux Server
+# (Provided for Claude / server setup — NOT executed on this Mac)
+#
+# Uses Node 24 LTS (includes built-in `node:sqlite`, zero native C++ addons!)
+# ==============================================================================
+FROM node:24-bookworm-slim
+
+# git is required for GC Hub-style internal graceful git updates (public & private repos)
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates openssh-client \
+  && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# Install dependencies first for optimal layer caching
+COPY package.json package-lock.json ./
+RUN npm ci
+
+# Copy repository (keep .git if you want in-app `git pull --ff-only` updates!)
+COPY . .
+
+# Optional build-time GIF API keys (compiled into client bundle)
+ARG VITE_GIF_PROVIDER=giphy
+ARG VITE_GIPHY_API_KEY=""
+ARG VITE_KLIPY_API_KEY=""
+ENV VITE_GIF_PROVIDER=$VITE_GIF_PROVIDER
+ENV VITE_GIPHY_API_KEY=$VITE_GIPHY_API_KEY
+ENV VITE_KLIPY_API_KEY=$VITE_KLIPY_API_KEY
+
+# Build mobile PWA client bundle into /app/dist
+RUN npm run build
+
+# Runtime defaults
+ENV NODE_ENV=production
+ENV HOST=0.0.0.0
+ENV PORT=3000
+ENV BITS_DATA_DIR=/data
+ENV BITS_SEED_DEMO=0
+
+VOLUME ["/data"]
+EXPOSE 3000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 3000) + '/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+
+# `restart: always` in docker-compose automatically restarts the container when
+# Graceful Git Updates drains & exits with code 75!
+CMD ["npm", "run", "server"]
