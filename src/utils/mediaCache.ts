@@ -1,3 +1,5 @@
+import { proxyPictureSize } from './pictureShape';
+
 /**
  * 120Hz Feed Virtualization Window + Strategic Preload & Eviction Cache Manager.
  *
@@ -160,8 +162,9 @@ export async function generateLowResProxyDataUrl(file: File): Promise<string | u
     img.onload = () => {
       try {
         const canvas = document.createElement('canvas');
-        canvas.width = 32;
-        canvas.height = Math.max(24, Math.round((img.naturalHeight / (img.naturalWidth || 1)) * 32));
+        const size = proxyPictureSize({ width: img.naturalWidth, height: img.naturalHeight });
+        canvas.width = size.width;
+        canvas.height = size.height;
         const ctx = canvas.getContext('2d');
         if (ctx) {
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);

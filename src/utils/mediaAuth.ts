@@ -1,6 +1,8 @@
 // Client-side authentic capture verifier + official 720p medium-light on-device downscaler
 // Checks real binary EXIF / QuickTime camera metadata OR embedded BITS_VERIFIED_V1 signature.
 
+import { savedPictureSize } from './pictureShape';
+
 export type AuthSource = 'bits-camera' | 'phone-camera' | 'bits-draft';
 
 export interface MediaVerificationResult {
@@ -138,8 +140,8 @@ export function embedBitsSignatureInJpegDataUrl(jpegDataUrl: string, note = 'res
 }
 
 /**
- * Official Bits on-device downscaler: targets 720px wide (720×960)
- * at medium-light JPEG compression (~0.77) and stamps it with the Bits verification metadata marker.
+ * Official Bits on-device downscaler: shrinks a photo to the size bits saves (see savedPictureSize),
+ * keeping its shape, at medium-light JPEG compression (~0.77) and stamps it with the Bits verification metadata marker.
  * Resolves to a signed JPEG data URL, or to the untouched file's blob: URL if this browser cannot decode it.
  */
 export async function downscaleImageTo720p(file: File): Promise<string> {
@@ -147,10 +149,10 @@ export async function downscaleImageTo720p(file: File): Promise<string> {
     const img = new Image();
     const objUrl = URL.createObjectURL(file);
     img.onload = () => {
-      const origW = img.naturalWidth || 1080;
-      const origH = img.naturalHeight || 1440;
-      const targetW = Math.min(720, origW);
-      const targetH = Math.max(1, Math.round((origH / origW) * targetW));
+      const { width: targetW, height: targetH } = savedPictureSize({
+        width: img.naturalWidth || 1080,
+        height: img.naturalHeight || 1440,
+      });
       const canvas = document.createElement('canvas');
       canvas.width = targetW;
       canvas.height = targetH;
@@ -201,7 +203,7 @@ export function stampBitsSignatureOnVideoBlob(blob: Blob): Blob {
 }
 
 /**
- * Reads a captured video File on-device: a signed 720p JPEG poster frame and how long it runs.
+ * Reads a captured video File on-device: a signed JPEG poster frame and how long it runs.
  * Either is undefined when this browser cannot tell.
  */
 export async function readCapturedVideo(file: File): Promise<{ posterUrl?: string; durationSec?: number }> {
@@ -228,10 +230,10 @@ export async function readCapturedVideo(file: File): Promise<{ posterUrl?: strin
     video.preload = 'metadata';
     video.onloadeddata = () => {
       try {
-        const vw = video.videoWidth || 720;
-        const vh = video.videoHeight || 960;
-        const w = Math.min(720, vw);
-        const h = Math.max(1, Math.round((vh / vw) * w));
+        const { width: w, height: h } = savedPictureSize({
+          width: video.videoWidth || 720,
+          height: video.videoHeight || 960,
+        });
         const canvas = document.createElement('canvas');
         canvas.width = w;
         canvas.height = h;
