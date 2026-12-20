@@ -156,11 +156,12 @@ describe('Pull to refresh', () => {
   it('listens before the finger lands, as iPhones need, but only while the list is at its top', () => {
     const add = vi.spyOn(HTMLElement.prototype, 'addEventListener');
     const remove = vi.spyOn(HTMLElement.prototype, 'removeEventListener');
-    const moves = (spy: typeof add | typeof remove) => spy.mock.calls.filter(([type]) => type === 'touchmove');
     render(<Page load={async () => {}} />);
+    const list = screen.getByTestId('list');
+    const moves = (spy: typeof add | typeof remove) =>
+      spy.mock.calls.filter(([type], i) => type === 'touchmove' && spy.mock.contexts[i] === list);
     expect(moves(add).map((call) => call[2])).toEqual([{ passive: false }]);
 
-    const list = screen.getByTestId('list');
     remove.mockClear();
     list.scrollTop = 300;
     fireEvent.scroll(list);
