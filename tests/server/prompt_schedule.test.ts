@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createBitsServer } from '../../server/app.ts';
 import { pickPromptTime, type PromptTimingRules } from '../../server/promptTiming.ts';
+import { CURATED_DAILY_PROMPTS } from '../../server/promptScheduler.ts';
 
 const RULES: PromptTimingRules = {
   startHour: 8,
@@ -146,20 +147,50 @@ describe('the running scheduler', () => {
     expect(firedAt()).toHaveLength(1);
   });
 
-  it('only asks about the afternoon or evening at that time of day', async () => {
+  it('asks questions about the start or end of the day only then', async () => {
     const asked = async (hour: number) => {
       const questions = new Set<string>();
-      for (let i = 0; i < 120; i++) {
+      for (let i = 0; i < 600; i++) {
         srv.db.prepare('DELETE FROM daily_prompts').run();
         questions.add((await srv.promptScheduler.triggerNow(at(5, hour))).question);
       }
       return [...questions].join(' ');
     };
 
-    expect(await asked(9)).not.toMatch(/afternoon|evening/);
-    expect(await asked(14)).toMatch(/afternoon/);
-    expect(await asked(14)).not.toMatch(/evening/);
-    expect(await asked(19)).toMatch(/evening/);
-    expect(await asked(19)).not.toMatch(/afternoon/);
+    expect(await asked(9)).toMatch(/nervous about today/);
+    expect(await asked(9)).not.toMatch(/tonight/);
+    expect(await asked(14)).not.toMatch(/nervous about today|tonight/);
+    expect(await asked(19)).toMatch(/tonight/);
+    expect(await asked(19)).not.toMatch(/nervous about today/);
+  });
+
+  it('does not repeat a question for 30 days', async () => {
+    const asked: string[] = [];
+    for (let day = 0; day < 90; day++) {
+      const { question } = await srv.promptScheduler.triggerNow(at(5, 19) + day * 24 * 3_600_000);
+      expect(asked.slice(-30)).not.toContain(question);
+      asked.push(question);
+    }
+  });
+});
+
+describe('the Daily Prompt questions', () => {
+  it('are fifty different ones', () => {
+    expect(CURATED_DAILY_PROMPTS).toHaveLength(50);
+    expect(new Set(CURATED_DAILY_PROMPTS.map((q) => q.toLowerCase())).size).toBe(50);
+  });
+
+  it.each([...CURATED_DAILY_PROMPTS])('"%s" is one short question without a dash', (q) => {
+    expect(q).toMatch(/^[^.?!:;]+\?$/);
+    expect(q).not.toMatch(/[\u2012-\u2015]| - |--/);
+    expect(q.length).toBeLessThanOrEqual(42);
+  });
+
+  it.each([...CURATED_DAILY_PROMPTS])('"%s" leaves out what the ten minutes already imply', (q) => {
+    expect(q).not.toMatch(/\b(show|you doing|up to)\b/i);
+  });
+
+  it.each([...CURATED_DAILY_PROMPTS])('"%s" is about the present, so a photo can answer it too', (q) => {
+    expect(q).not.toMatch(/\b(did|didn't|last|was|were|been|got|made|had|have you|lately|ago|yesterday)\b/i);
   });
 });

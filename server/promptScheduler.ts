@@ -7,31 +7,70 @@ import { activeStartHour, pickPromptTime, type PromptTimingRules } from './promp
 
 /** Questions that only make sense at one time of day: first hour, and the hour they stop. */
 const QUESTION_HOURS: Readonly<Record<string, readonly [number, number]>> = {
-  'What does your afternoon look like unfiltered?': [12, 17],
-  'What does your evening look like right this second?': [17, 24],
+  'What are you nervous about today?': [0, 12],
+  "What's keeping you up tonight?": [17, 24],
 };
 
+/** A question comes back after this many other prompts at the earliest. */
+const PROMPTS_BEFORE_REPEAT = 30;
+
+/**
+ * Short, and about the present, so that a photo can answer them as well as a video. They don't say
+ * "show what you are doing": the ten minutes already imply that.
+ */
 export const CURATED_DAILY_PROMPTS: readonly string[] = [
-  "What's sitting right in front of you?",
-  'Show the view from where you are right now.',
-  'What does your evening look like right this second?',
-  'One ordinary thing that made today better.',
-  'Show what you are drinking or eating right now.',
-  'Look up from your screen — what do you see?',
-  'Your current workspace, couch, or table.',
-  'Step outside or near a window — what is the sky doing?',
-  'Something within arm’s reach that you use every day.',
-  'A quiet corner of your day right now.',
-  'Who or what is keeping you company today?',
-  'Show the shoes or floor beneath your feet.',
-  'Something in motion around you right now.',
-  'The light in the room you are sitting in.',
-  'What does your afternoon look like unfiltered?',
-  'Show the last thing you picked up before your phone.',
-  'A detail from your day nobody else has seen yet.',
-  'Show the nearest door, window, or street.',
-  'What is playing, cooking, or happening nearby?',
-  'Capture the exact vibe of this ten-minute window.',
+  // Honest
+  'How are you, really?',
+  'What are you avoiding?',
+  'What are you pretending is fine?',
+  'Who do you miss?',
+  'What do you need right now?',
+  'What feels heavy today?',
+  'What are you proud of?',
+  'Who should you text back?',
+  'What are you scared of?',
+  'What feels like home?',
+  'What are you overthinking?',
+  'What do people get wrong about you?',
+  'What are you holding on to?',
+  'What do you keep putting off?',
+  'Are you actually happy?',
+  'What do you wish someone asked you?',
+  'What do you want more than you admit?',
+  'Do you feel like yourself today?',
+  'Where would you rather be?',
+  "What's quietly making you happy?",
+  'What are you tired of?',
+  'What are you afraid to start?',
+  'What calms you down?',
+  'Who makes you feel safe?',
+  'What would you never post?',
+  "What can't you stop thinking about?",
+  'What are you looking forward to?',
+  'What are you still waiting for?',
+  'Who do you want to make proud?',
+  'What are you nervous about today?',
+  "What's keeping you up tonight?",
+  // To talk about
+  'How does this weather make you feel?',
+  'What is the sky doing to your mood?',
+  'What song feels like you right now?',
+  "What's your hot take today?",
+  "What's overrated right now?",
+  'What deserves more hype?',
+  'What are you obsessed with right now?',
+  'What could you talk about for an hour?',
+  'What small thing makes life better?',
+  "What's beautiful around you?",
+  "What's oddly interesting near you?",
+  'What makes no sense to you?',
+  'What would you change about the world?',
+  'What does a good life look like?',
+  'Is your phone good for you?',
+  "What do you believe that others don't?",
+  'What are you curious about right now?',
+  'Does money make people happy?',
+  'Can you be too honest?',
 ];
 
 export interface PromptScheduleRecord {
@@ -81,7 +120,7 @@ function formatHourLabel(hour24: number): string {
  * - Persists the daily slot in SQLite `settings_kv` so Docker/host restarts NEVER double-fire or skip a day.
  * - Never exposes the scheduled timestamp or upcoming question in advance!
  * - On trigger: deletes previous ephemeral visual replies (+ disk files), creates a fresh 10-minute prompt,
- *   fans out `"Time to share a bit of yourself — 10 minutes left"` Web Push in batches, and emits `prompt.triggered`.
+ *   fans out `"Time to share a bit of yourself. 10 minutes left."` Web Push in batches, and emits `prompt.triggered`.
  */
 export class DailyPromptScheduler {
   private db: DatabaseSync;
@@ -203,8 +242,8 @@ export class DailyPromptScheduler {
 
   private pickNextQuestion(nowMs: number): string {
     const recentRows = this.db
-      .prepare('SELECT question FROM daily_prompts ORDER BY triggered_at DESC LIMIT 10')
-      .all() as { question: string }[];
+      .prepare('SELECT question FROM daily_prompts ORDER BY triggered_at DESC LIMIT ?')
+      .all(PROMPTS_BEFORE_REPEAT) as { question: string }[];
     const recentSet = new Set(recentRows.map((r) => r.question));
     const hour = new Date(nowMs).getHours();
     const fitting = CURATED_DAILY_PROMPTS.filter((q) => {
@@ -263,7 +302,7 @@ export class DailyPromptScheduler {
             userId: u.id,
             kind: 'daily_prompt',
             title: 'bits',
-            body: 'Time to share a bit of yourself — 10 minutes left',
+            body: 'Time to share a bit of yourself. 10 minutes left.',
             url: '/',
             urgent: true,
           })
