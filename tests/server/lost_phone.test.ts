@@ -158,10 +158,13 @@ describe('A phone that is signed out gets no notifications any more', () => {
       w.srv.db.prepare("UPDATE push_subscriptions SET session_hash = NULL WHERE label IN ('home', 'thief')").run();
       await act({ pushEndpoint: addressOf('home') });
       expect(await whoHears()).toEqual(['home']);
-      // From now on it is known which sign-in they belong to
+      // From now on it is known which sign-in they belong to: they stay when another phone is signed out, and end with this one
       const password = _what === 'changes the password' ? NEXT : PASSWORD;
-      const again = await w.call(null, 'post', '/api/auth/login').send({ handle: 'ana', password }).expect(200);
-      await turnOn({ ...w.ana, cookies: cookiesOf(again) }, 'again');
+      const logIn = () => w.call(null, 'post', '/api/auth/login').send({ handle: 'ana', password }).expect(200);
+      await logIn();
+      await signOutOther(w.ana);
+      expect(await whoHears()).toEqual(['home']);
+      await turnOn({ ...w.ana, cookies: cookiesOf(await logIn()) }, 'again');
       await w.call({ ...w.ana }, 'post', '/api/auth/logout').expect(200);
       expect(await whoHears()).toEqual(['again']);
     });

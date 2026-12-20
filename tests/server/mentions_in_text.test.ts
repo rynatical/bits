@@ -253,6 +253,7 @@ describe('A handle in a text', () => {
       await w.befriend(eva, quill);
       // How two people met says nothing about who of them wrote it, so both have to have known him
       run('INSERT OR IGNORE INTO connection_removals VALUES (min(?1, ?2), max(?1, ?2), 1)', quill.id, friendOfEva);
+      run("UPDATE connections SET met_context = 'At @quillon' WHERE user_a = min(?1, ?2) AND user_b = max(?1, ?2)", eva.id, w.cleo.id);
       const words = () =>
         ['users', 'posts', 'comments', 'notifications', 'nfc_invites', 'connections', 'waitlist_signups', 'waitlist_referrals']
           .flatMap((table) => w.srv.db.prepare(`SELECT * FROM ${table}`).all().map((row) => [table, JSON.stringify(row)]))
@@ -263,9 +264,9 @@ describe('A handle in a text', () => {
         return sums;
       };
       const each = { users: 3, posts: 4, comments: 2, notifications: 1, nfc_invites: 1, connections: 1, waitlist_signups: 1, waitlist_referrals: 1 };
-      expect(count(1)).toEqual(Object.fromEntries(Object.entries(each).map(([table, n]) => [table, 2 * n])));
+      expect(count(1)).toEqual({ ...Object.fromEntries(Object.entries(each).map(([table, n]) => [table, 2 * n])), connections: 3 });
       await leave(quill);
-      expect([count(1), count(2)]).toEqual([each, each]);
+      expect([count(1), count(2)]).toEqual([{ ...each, connections: 2 }, each]);
     });
   });
 
