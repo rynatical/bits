@@ -144,6 +144,7 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
           <input
             type="text"
             value={caption}
+            readOnly={posting}
             onChange={(e) => onCaption(e.target.value)}
             aria-label="Caption"
             placeholder="Add a caption (optional)"

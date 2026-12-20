@@ -256,6 +256,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
               <textarea
                 rows={4}
                 value={text}
+                readOnly={posting}
                 onChange={(e) => setText(e.target.value)}
                 placeholder="Write a thought, ask a question, or record a voice memo below..."
                 className="w-full bg-transparent text-[16px] leading-relaxed text-[var(--label-primary)] placeholder:text-[var(--label-tertiary)] outline-none resize-none"

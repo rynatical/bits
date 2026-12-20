@@ -288,6 +288,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
           <input
             type="text"
             value={caption}
+            readOnly={publishing}
             onChange={(e) => setCaption(e.target.value)}
             placeholder="Caption (optional)..."
             className="flex-1 max-w-[190px] h-8 px-3 rounded-full bg-black/55 backdrop-blur-md text-[16px] leading-none text-white placeholder:text-white/55 outline-none"
