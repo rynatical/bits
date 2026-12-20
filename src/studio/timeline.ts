@@ -229,6 +229,7 @@ export function trimTrack(project: StudioProject, id: string, edge: 'start' | 'e
     if (track.kind === 'main') start = Math.max(start, end - MAX_FINISHED_SEC);
   }
   const offset = Number.isFinite(track.sourceSec) ? Math.max(0, track.offset + (start - track.start)) : 0;
+  if (start === track.start && end === track.end && offset === track.offset) return project;
   return replace(project, { ...track, start, end, offset });
 }
 
@@ -256,6 +257,7 @@ export function moveTrack(project: StudioProject, id: string, toStart: number): 
   if (!track) return project;
   const length = track.end - track.start;
   const start = clamp(toTenths(toStart), 0, laneSec(project) - length);
+  if (start === track.start) return project;
   if (track.kind === 'main' && Number.isFinite(track.sourceSec)) return moveMain(project, track, start);
   return replace(project, { ...track, start, end: start + length });
 }
@@ -265,7 +267,63 @@ export function slipTrack(project: StudioProject, id: string, toOffset: number):
   const track = project.tracks.find((t) => t.id === id);
   if (!track || !Number.isFinite(track.sourceSec)) return project;
   const offset = clamp(toTenths(toOffset), 0, track.sourceSec - (track.end - track.start));
+  if (offset === track.offset) return project;
   return replace(project, { ...track, offset });
+}
+
+/** Whether a non-main track can be split into two valid pieces at `atSec`. */
+export function canSplitTrack(project: StudioProject, id: string, atSec: number): boolean {
+  const track = project.tracks.find((t) => t.id === id);
+  if (!track || track.kind === 'main') return false;
+  if (track.kind === 'overlay' && project.tracks.filter((t) => t.kind === 'overlay').length >= MAX_OVERLAYS) return false;
+  const cut = toTenths(atSec);
+  return cut - track.start >= MIN_TRACK_SEC - 0.001 && track.end - cut >= MIN_TRACK_SEC - 0.001;
+}
+
+/** Splits a non-main track into two consecutive pieces at `atSec`, keeping media offset continuous. */
+export function splitTrack(project: StudioProject, id: string, atSec: number): StudioProject {
+  if (!canSplitTrack(project, id, atSec)) return project;
+  const index = project.tracks.findIndex((t) => t.id === id);
+  const track = project.tracks[index];
+  const cut = toTenths(atSec);
+  const first: StudioTrack = { ...track, end: cut };
+  const second: StudioTrack = {
+    ...track,
+    id: newId(track.kind),
+    start: cut,
+    offset: Number.isFinite(track.sourceSec) ? track.offset + (cut - track.start) : 0,
+  };
+  const tracks = [...project.tracks];
+  tracks.splice(index, 1, first, second);
+  return { ...project, tracks };
+}
+
+/** Interesting timeline edges for subtle magnetic snapping while trimming or moving a track. */
+export function snapPoints(project: StudioProject, excludeId: string, playhead: number): number[] {
+  const main = mainTrack(project);
+  const raw = new Set<number>([toTenths(main.start), toTenths(main.end), toTenths(playhead)]);
+  for (const track of project.tracks) {
+    if (track.id === excludeId || track.hidden) continue;
+    raw.add(toTenths(track.start));
+    raw.add(toTenths(track.end));
+  }
+  return Array.from(raw).sort((a, b) => a - b);
+}
+
+/** Snaps `sec` to the nearest target within `thresholdSec` when close enough. */
+export function snapSec(sec: number, points: number[], thresholdSec: number): { sec: number; snapped: boolean } {
+  let best = sec;
+  let bestDist = thresholdSec;
+  let snapped = false;
+  for (const pt of points) {
+    const dist = Math.abs(sec - pt);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = pt;
+      snapped = true;
+    }
+  }
+  return { sec: best, snapped };
 }
 
 /** A track whose file is damaged: everything before this second of the file can be shown or heard. */

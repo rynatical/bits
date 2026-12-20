@@ -6,7 +6,8 @@ import {
   stampBitsSignatureOnVideoBlob,
   verifyMediaAuthenticity,
 } from '../utils/mediaAuth';
-import { ClipLayer, openPicture, PictureSource } from './media';
+import { canFastExport, fastExport, isAbortError } from './fastExport';
+import { ClipLayer, openPicture, PictureSource, releaseSource } from './media';
 import { ClipSoundState, Mixer } from './mixer';
 import { drawFrame, frameSize, LayerPicture, Size } from './picture';
 import { record, Recording, videoBitsPerSec } from './recording';
@@ -71,9 +72,16 @@ const NO_PICTURE_MS = 3000;
 /** Even a quiet room is louder than this; a microphone that is switched off is not. */
 const NOTHING = 0.0001;
 
-function isSilent(buffer: AudioBuffer): boolean {
+function isSilent(buffer: AudioBuffer, skipSec = 0): boolean {
   for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
-    if (buffer.getChannelData(channel).some((sample) => Math.abs(sample) > NOTHING)) return false;
+    const data = buffer.getChannelData(channel);
+    const start =
+      skipSec > 0 && buffer.duration > 0
+        ? Math.min(data.length, Math.max(0, Math.floor((skipSec / buffer.duration) * data.length)))
+        : 0;
+    for (let i = start; i < data.length; i++) {
+      if (Math.abs(data[i]) > NOTHING) return false;
+    }
   }
   return true;
 }
@@ -99,7 +107,12 @@ export class StudioEngine {
   private raf = 0;
   private lastTimeEvent = 0;
   private lastDrawn = 0;
-  private making: { stop: (problem: MakeProblem, broken?: BrokenPart) => void; finish: () => void; inDoubt: boolean } | null = null;
+  private making: {
+    stop: (problem: MakeProblem, broken?: BrokenPart) => void;
+    finish: () => void;
+    inDoubt: boolean;
+    awake: boolean;
+  } | null = null;
   private disposed = false;
   /** The clip has sound, but this phone cannot play it. */
   soundLost = false;
@@ -118,6 +131,11 @@ export class StudioEngine {
     });
     this.mixer.ctx.addEventListener('statechange', this.onAudioState);
     document.addEventListener('visibilitychange', this.onVisibility);
+    this.scheduleTick();
+  }
+
+  private scheduleTick() {
+    if (this.disposed || this.raf) return;
     this.raf = requestAnimationFrame(this.tick);
   }
 
@@ -172,7 +190,7 @@ export class StudioEngine {
     const source = await openPicture(file);
     const problem = source.photo ? null : chosenVideoProblem(file, source.durationSec);
     if (this.disposed || problem) {
-      if (source.url) URL.revokeObjectURL(source.url);
+      releaseSource(source);
       throw problem ? new RefusedFile(problem) : new Error('closed');
     }
     this.sources.set(sourceId, source);
@@ -180,11 +198,16 @@ export class StudioEngine {
   }
 
   /** Turns a recorded voice into a sound that tracks can use. Silent when there is no voice in it, nor anything else. */
-  async addVoice(recorded: Blob): Promise<{ sourceId: string; sourceSec: number; isSilent: boolean }> {
+  async addVoice(recorded: Blob, skipSec = 0): Promise<{ sourceId: string; sourceSec: number; isSilent: boolean }> {
     const buffer = await this.mixer.ctx.decodeAudioData(await recorded.arrayBuffer());
     const sourceId = newId('source');
     this.mixer.addBuffer(sourceId, buffer);
-    return { sourceId, sourceSec: buffer.duration, isSilent: isSilent(buffer) };
+    return { sourceId, sourceSec: buffer.duration, isSilent: isSilent(buffer, skipSec) };
+  }
+
+  /** Normalized waveform bars sampled from already-decoded sound buffers (zero extra decode). */
+  getWaveformPeaks(sourceId: string, bars?: number): number[] | null {
+    return this.mixer.getWaveformPeaks(sourceId, bars);
   }
 
   setProject(project: StudioProject) {
@@ -201,11 +224,23 @@ export class StudioEngine {
       if (!this.layers.has(track.id)) {
         const source = this.sources.get(track.sourceId!)!;
         const onDoubt = (verdict: Promise<number | null>) => void this.onDoubt(track.id, verdict);
-        this.layers.set(track.id, new ClipLayer(source, this.stage, () => (this.dirty = true), onDoubt));
+        this.layers.set(
+          track.id,
+          new ClipLayer(
+            source,
+            this.stage,
+            () => {
+              this.dirty = true;
+              this.scheduleTick();
+            },
+            onDoubt
+          )
+        );
       }
     }
     this.position = clampToFinished(project, this.position);
     this.dirty = true;
+    this.scheduleTick();
     if (this.origin === null || !before) return;
     // While playing, only a change in what is heard when needs the sounds to be set up again.
     const now = this.now();
@@ -228,6 +263,7 @@ export class StudioEngine {
       return;
     }
     this.dirty = true;
+    this.scheduleTick();
     const track = this.project?.tracks.find((t) => t.id === trackId);
     if (goodSec === null || !track) return;
     this.pause();
@@ -271,44 +307,49 @@ export class StudioEngine {
   }
 
   private tick = () => {
-    this.raf = requestAnimationFrame(this.tick);
+    this.raf = 0;
     const { project } = this;
-    if (!project) return;
-    if (this.startingTurn === this.turn) return;
-    const playing = this.origin !== null;
-    const end = mainTrack(project).end;
-    const heard = this.now();
-    const shown = this.shownNow();
-    const ended = playing && Math.min(heard, shown) >= end;
-    const t = clampToFinished(project, shown);
-    for (const track of project.tracks) {
-      const layer = this.layers.get(track.id);
-      if (!layer) continue;
-      const on = t >= track.start && t < track.end && !track.hidden;
-      if (on && playing && !ended) layer.follow(mediaTimeAt(track, t));
-      else if (on) layer.hush(mediaTimeAt(track, t));
-      else if (t < track.start && t > track.start - CUE_AHEAD_SEC) layer.hush(track.offset);
-      else if (!layer.video.paused) layer.hush(track.offset);
-    }
-    if (playing) this.mixer.follow(soundCues(project, clampToFinished(project, heard)));
-    if (playing || this.dirty) {
-      this.dirty = !this.draw(t);
-    }
-    if (playing && performance.now() - this.lastTimeEvent > TIME_EVENT_MS) {
-      this.lastTimeEvent = performance.now();
-      this.events.onTime(t);
-    }
-    if (!ended) return;
-    if (this.making) {
-      if (this.making.inDoubt || Math.min(heard, shown) < end + RECORD_ON_SEC) return;
-      this.halt();
-      this.making.finish();
-    } else if (this.loops) {
-      this.halt();
-      this.position = mainTrack(project).start;
-      void this.play();
-    } else {
-      this.pause();
+    if (!project || this.startingTurn === this.turn) return;
+    try {
+      const playing = this.origin !== null;
+      const end = mainTrack(project).end;
+      const heard = this.now();
+      const shown = this.shownNow();
+      const ended = playing && Math.min(heard, shown) >= end;
+      const t = clampToFinished(project, shown);
+      for (const track of project.tracks) {
+        const layer = this.layers.get(track.id);
+        if (!layer) continue;
+        const on = t >= track.start && t < track.end && !track.hidden;
+        if (on && playing && !ended) layer.follow(mediaTimeAt(track, t));
+        else if (on) layer.hush(mediaTimeAt(track, t));
+        else if (t < track.start && t > track.start - CUE_AHEAD_SEC) layer.hush(track.offset);
+        else if (!layer.video.paused) layer.hush(track.offset);
+      }
+      if (playing && this.mixer.hasFileVoices) {
+        this.mixer.follow(soundCues(project, clampToFinished(project, heard)));
+      }
+      if (playing || this.dirty) {
+        this.dirty = !this.draw(t);
+      }
+      if (playing && performance.now() - this.lastTimeEvent > TIME_EVENT_MS) {
+        this.lastTimeEvent = performance.now();
+        this.events.onTime(t);
+      }
+      if (!ended) return;
+      if (this.making) {
+        if (this.making.inDoubt || Math.min(heard, shown) < end + RECORD_ON_SEC) return;
+        this.halt();
+        this.making.finish();
+      } else if (this.loops) {
+        this.halt();
+        this.position = mainTrack(project).start;
+        void this.play();
+      } else {
+        this.pause();
+      }
+    } finally {
+      if (this.origin !== null || this.dirty) this.scheduleTick();
     }
   };
 
@@ -339,6 +380,7 @@ export class StudioEngine {
     this.startingTurn = -1;
     onStart?.();
     this.startSounds();
+    this.scheduleTick();
     return true;
   }
 
@@ -348,6 +390,7 @@ export class StudioEngine {
     this.recordingOrigin = null;
     this.mixer.stop();
     this.dirty = true;
+    this.scheduleTick();
   }
 
   get playing() {
@@ -394,18 +437,30 @@ export class StudioEngine {
     this.turn++;
     if (wasPlaying) this.halt();
     this.position = clampToFinished(this.project, t);
+    // Start video seeks immediately instead of waiting for the next animation frame.
+    for (const track of this.project.tracks) {
+      const layer = this.layers.get(track.id);
+      if (!layer) continue;
+      const on = this.position >= track.start && this.position < track.end && !track.hidden;
+      if (on) layer.hush(mediaTimeAt(track, this.position));
+      else if (this.position < track.start && this.position > track.start - CUE_AHEAD_SEC) layer.hush(track.offset);
+      else if (!layer.video.paused) layer.hush(track.offset);
+    }
     this.dirty = true;
+    this.scheduleTick();
     this.events.onTime(this.position);
     if (wasPlaying) this.events.onPlaying(false);
   }
 
   // --- the finished file -------------------------------------------------------------------------
 
-  /** Plays the whole edit once and records it. Takes as long as the video. Call from a tap. */
+  /** Makes the finished video: uses fast offline WebCodecs when supported, otherwise records real-time playback. */
   async make(options: { signal: AbortSignal; onProgress: (done: number) => void }): Promise<FinishedVideo> {
     const project = this.project;
     if (!project || this.making) throw new MakeError('failed');
-    if (typeof MediaRecorder === 'undefined' || !this.canvas.captureStream) throw new MakeError('failed');
+    const tryFast = canFastExport(project, this.sources, this.mixer);
+    const canRecord = typeof MediaRecorder !== 'undefined' && Boolean(this.canvas.captureStream);
+    if (!tryFast && !canRecord) throw new MakeError('failed');
     this.pause();
     const returnTo = this.position;
     const main = mainTrack(project);
@@ -416,23 +471,56 @@ export class StudioEngine {
     let settle!: { resolve: () => void; reject: (err: MakeError) => void };
     const played = new Promise<void>((resolve, reject) => (settle = { resolve, reject }));
     played.catch(() => {});
+    const fastAbort = new AbortController();
+    let stoppedError: MakeError | null = null;
+    const stopMaking = (problem: MakeProblem, broken?: BrokenPart) => {
+      const err = new MakeError(problem, broken);
+      stoppedError ??= err;
+      fastAbort.abort();
+      settle.reject(err);
+    };
     this.making = {
-      stop: (problem, broken) => settle.reject(new MakeError(problem, broken)),
+      stop: stopMaking,
       finish: settle.resolve,
       inDoubt: false,
+      awake: false,
     };
-    const onAbort = () => settle.reject(new MakeError('cancelled'));
+    const onAbort = () => stopMaking('cancelled');
     options.signal.addEventListener('abort', onAbort);
 
     const wakeLock = navigator.wakeLock?.request('screen').catch(() => undefined);
-    const capture = this.mixer.startCapture();
+    let capture: { track: MediaStreamTrack; stop: () => void } | undefined;
     const take: { picture?: MediaStream; recording?: Recording } = {};
     let watch = 0;
     try {
       if (options.signal.aborted) throw new MakeError('cancelled');
       const broken = this.knownBreak(project);
       if (broken) throw new MakeError('broken', broken);
+
+      if (tryFast) {
+        try {
+          const fast = await fastExport({
+            project,
+            frame: this.frame,
+            sources: this.sources,
+            mixer: this.mixer,
+            signal: fastAbort.signal,
+            onProgress: options.onProgress,
+          });
+          if (stoppedError) throw stoppedError;
+          if (options.signal.aborted) throw new MakeError('cancelled');
+          if (fast) return fast;
+        } catch (err) {
+          if (stoppedError) throw stoppedError;
+          if (options.signal.aborted || isAbortError(err)) throw new MakeError('cancelled');
+          // Hardware encode/decode failed for this clip; fall through to MediaRecorder when available.
+        }
+        if (!canRecord) throw new MakeError('failed');
+      }
+
+      capture = this.mixer.startCapture();
       if (!(await this.mixer.wake())) throw new MakeError('sound');
+      if (this.making) this.making.awake = true;
       this.mixer.setSpeaker(false);
       // Needed at the end; without it there is no way to tell whether the file turned out whole.
       const { isWhole, tidyVideoFile } = await import('./tidyFile');
@@ -476,7 +564,7 @@ export class StudioEngine {
     } finally {
       window.clearInterval(watch);
       options.signal.removeEventListener('abort', onAbort);
-      capture.stop();
+      capture?.stop();
       take.picture?.getTracks().forEach((track) => track.stop());
       void wakeLock?.then((lock) => lock?.release()).catch(() => {});
       this.turn++;
@@ -517,7 +605,7 @@ export class StudioEngine {
 
   private onAudioState = () => {
     if (this.mixer.ctx.state === 'running') return;
-    if (this.making && this.origin !== null) this.making.stop('left');
+    if (this.making?.awake) this.making.stop('left');
     else if (this.origin !== null) this.interrupt();
   };
 
@@ -530,13 +618,14 @@ export class StudioEngine {
     this.disposed = true;
     this.turn++;
     cancelAnimationFrame(this.raf);
+    this.raf = 0;
     this.making?.stop('cancelled');
     document.removeEventListener('visibilitychange', this.onVisibility);
     this.mixer.ctx.removeEventListener('statechange', this.onAudioState);
     for (const layer of this.layers.values()) layer.dispose();
     this.layers.clear();
     this.mixer.dispose();
-    for (const source of this.sources.values()) if (source.url) URL.revokeObjectURL(source.url);
+    for (const source of this.sources.values()) releaseSource(source);
     this.sources.clear();
   }
 }

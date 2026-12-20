@@ -80,31 +80,49 @@ export async function listPictures(clip: Blob): Promise<(sec: number) => Promise
 /** Rejects when the file cannot be read at all. */
 export async function copySoundOut(clip: Blob): Promise<ClipSound> {
   const input = openFile(clip);
-  const tracks = await input.getAudioTracks();
-  if (tracks.length === 0) return { kind: 'none' };
-  const track = await bestTrack(tracks);
-  const format = await track.getCodec();
-  const codec = (await track.getCodecParameterString()) ?? String(await track.getInternalCodecId());
-  if (!format) return { kind: 'other', codec };
+  try {
+    const tracks = await input.getAudioTracks();
+    if (tracks.length === 0) return { kind: 'none' };
+    const track = await bestTrack(tracks);
+    const format = await track.getCodec();
+    const codec = (await track.getCodecParameterString()) ?? String(await track.getInternalCodecId());
+    if (!format) return { kind: 'other', codec };
 
-  const target = new BufferTarget();
-  const isRaw = format.startsWith('pcm-');
-  const output = new Output({ target, format: isRaw ? new WavOutputFormat() : new Mp4OutputFormat({ fastStart: 'in-memory' }) });
-  const copy = new EncodedAudioPacketSource(format);
-  output.addAudioTrack(copy);
-  await output.start();
-  const decoderConfig = (await track.getDecoderConfig()) ?? undefined;
-  let startSec: number | undefined;
-  let end = 0;
-  let packedSec = 0;
-  for await (const packet of new EncodedPacketSink(track).packets()) {
-    startSec ??= packet.timestamp;
-    end = packet.timestamp + packet.duration;
-    packedSec += packet.duration;
-    await copy.add(packet.clone({ timestamp: packet.timestamp - startSec }), { decoderConfig });
+    const target = new BufferTarget();
+    const isRaw = format.startsWith('pcm-');
+    const output = new Output({
+      target,
+      format: isRaw ? new WavOutputFormat() : new Mp4OutputFormat({ fastStart: 'in-memory' }),
+    });
+    const copy = new EncodedAudioPacketSource(format);
+    output.addAudioTrack(copy);
+    await output.start();
+    const decoderConfig = (await track.getDecoderConfig()) ?? undefined;
+    let startSec: number | undefined;
+    let end = 0;
+    let packedSec = 0;
+    let sentConfig = false;
+    try {
+      for await (const packet of new EncodedPacketSink(track).packets()) {
+        startSec ??= packet.timestamp;
+        end = packet.timestamp + packet.duration;
+        packedSec += packet.duration;
+        const shifted = startSec === 0 ? packet : packet.clone({ timestamp: packet.timestamp - startSec });
+        await copy.add(shifted, sentConfig ? undefined : { decoderConfig });
+        sentConfig = true;
+      }
+      if (startSec === undefined) {
+        await output.cancel().catch(() => {});
+        return { kind: 'none' };
+      }
+      await output.finalize();
+    } catch (err) {
+      await output.cancel().catch(() => {});
+      throw err;
+    }
+    const file = new Blob([target.buffer!], { type: isRaw ? 'audio/wav' : 'audio/mp4' });
+    return { kind: 'copy', file, startSec, sec: end - startSec, packedSec, codec };
+  } finally {
+    input.dispose();
   }
-  if (startSec === undefined) return { kind: 'none' };
-  await output.finalize();
-  const file = new Blob([target.buffer!], { type: isRaw ? 'audio/wav' : 'audio/mp4' });
-  return { kind: 'copy', file, startSec, sec: end - startSec, packedSec, codec };
 }

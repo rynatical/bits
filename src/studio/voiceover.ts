@@ -71,7 +71,7 @@ export async function startVoiceover(engine: StudioEngine, cancelled: () => bool
       finish: async () => {
         stopWatching();
         try {
-          const { isSilent, ...voice } = await engine.addVoice(await recording.stop());
+          const { isSilent, ...voice } = await engine.addVoice(await recording.stop(), skipSec);
           if (isSilent) throw new VoiceError('silent');
           return { ...voice, skipSec: Math.min(skipSec, voice.sourceSec) };
         } catch (err) {

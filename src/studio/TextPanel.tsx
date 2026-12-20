@@ -13,7 +13,7 @@ export const TextPanel: React.FC<{
   onChange: (track: StudioTrack, patch: Pick<StudioTrack, 'text' | 'textY'>) => void;
   onAdd: () => void;
   onRemove: (track: StudioTrack) => void;
-}> = ({ texts, active, timing, onSelect, onChange, onAdd, onRemove }) => {
+}> = React.memo(({ texts, active, timing, onSelect, onChange, onAdd, onRemove }) => {
   const textY = active?.textY ?? TEXT_STARTS_AT;
   return (
     <div className="rounded-[20px] bg-white/[0.07] border border-white/10 p-4 space-y-3 overflow-y-auto no-scrollbar">
@@ -72,6 +72,7 @@ export const TextPanel: React.FC<{
               onChange={(e) => onChange(active, { textY: Number(e.target.value) })}
               className="w-full accent-white h-11 -my-2.5 cursor-pointer"
             />
+            <p className="text-[11px] text-white/55">You can also drag the text up or down on the preview.</p>
           </div>
           <div className="space-y-1.5">
             <div className="text-[12.5px]">When it shows</div>
@@ -92,4 +93,4 @@ export const TextPanel: React.FC<{
       </button>
     </div>
   );
-};
+});

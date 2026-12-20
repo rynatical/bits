@@ -8,6 +8,8 @@ export interface PictureSource {
   /** Infinity for a photo. */
   durationSec: number;
   url?: string;
+  /** Original video blob kept for fast WebCodecs offline export. */
+  file?: Blob;
   photo?: HTMLCanvasElement;
   /** Whether a clip carries sound, where the browser says. */
   hasSound?: boolean;
@@ -15,6 +17,15 @@ export interface PictureSource {
   pictureAt?: (sec: number) => Promise<number | null>;
   /** Set once the file turned out to be damaged: everything before this second can be shown. */
   goodSec?: number;
+}
+
+/** Releases object URLs and canvas backing memory (important on iOS Safari VRAM limits). */
+export function releaseSource(source: PictureSource) {
+  if (source.url) URL.revokeObjectURL(source.url);
+  if (source.photo) {
+    source.photo.width = 0;
+    source.photo.height = 0;
+  }
 }
 
 const PHOTO_LONG_SIDE = 1280;
@@ -94,7 +105,7 @@ async function openClip(blob: Blob): Promise<PictureSource> {
     const { videoWidth: width, videoHeight: height, duration: durationSec } = video;
     video.currentTime = 0;
     if (video.error || (await landing(video, 2000)) === 'error') throw new Error('clip'); // not even its beginning
-    return { width, height, durationSec, url, hasSound, pictureAt: pictureList(blob) };
+    return { width, height, durationSec, url, file: blob, hasSound, pictureAt: pictureList(blob) };
   } catch (err) {
     URL.revokeObjectURL(url);
     throw err;
@@ -171,6 +182,7 @@ export class ClipLayer {
   private reportId = 0;
   private lookTimer = 0;
   private examining = false;
+  private activeVerdict: Promise<number | null> | null = null;
   private lastErrorAt: number | null = null;
   private disposed = false;
 
@@ -301,6 +313,7 @@ export class ClipLayer {
       .catch(() => null)
       .then((goodSec) => {
         this.examining = false;
+        this.activeVerdict = null;
         if (this.disposed) return null;
         if (this.video.error || this.video.seeking) this.video.load(); // so that it can show the good part again
         this.heldAt = null;
@@ -309,6 +322,7 @@ export class ClipLayer {
         if (goodSec !== null) this.source.goodSec = Math.min(goodSec, this.source.goodSec ?? Infinity);
         return goodSec;
       });
+    this.activeVerdict = verdict;
     this.onDoubt(verdict);
     return verdict;
   }
@@ -379,6 +393,14 @@ export class ClipLayer {
 
   /** The same, and makes sure that it is the right one. Never resolves when it is not: that is up to the verdict. */
   async holdForSure(sec: number) {
+    if (this.activeVerdict) {
+      // Wait for an in-flight scrub examination instead of deadlocking export at 0%
+      const prior = await this.activeVerdict;
+      if (prior !== null) {
+        this.onDoubt?.(Promise.resolve(prior));
+        await new Promise<never>(() => {});
+      }
+    }
     await this.hold(sec);
     if (!this.examining && this.picture() && (await this.isRight(sec)) !== false) return;
     this.examine(sec);
@@ -389,7 +411,7 @@ export class ClipLayer {
   hush(sec: number) {
     if (this.examining) return;
     if (!this.video.paused) this.video.pause();
-    this.video.playbackRate = 1;
+    if (this.video.playbackRate !== 1) this.video.playbackRate = 1;
     this.seek(sec);
   }
 
@@ -443,6 +465,10 @@ export class ClipLayer {
   dispose() {
     this.disposed = true;
     window.clearTimeout(this.lookTimer);
+    if (this.reportId && this.video.cancelVideoFrameCallback) {
+      this.video.cancelVideoFrameCallback(this.reportId);
+      this.reportId = 0;
+    }
     this.video.removeEventListener('seeked', this.onSeeked);
     this.video.removeEventListener('loadeddata', this.onLoaded);
     this.video.removeEventListener('error', this.onError);

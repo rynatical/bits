@@ -14,12 +14,13 @@ interface ClipStripProps {
   disabled?: boolean;
   /** Where the part should start. `isFirst` at the beginning of each drag or step. */
   onMove: (toSec: number, isFirst: boolean) => void;
+  onMoveEnd?: () => void;
 }
 
 /** A whole long clip on one line. Dragging anywhere on it slides the part that is used. */
-export const ClipStrip: React.FC<ClipStripProps> = ({ label, clipSec, start, length, disabled, onMove }) => {
+export const ClipStrip: React.FC<ClipStripProps> = React.memo(({ label, clipSec, start, length, disabled, onMove, onMoveEnd }) => {
   const stripRef = useRef<HTMLDivElement>(null);
-  const dragRef = useRef<{ grabbedAt: number; tick: number; moved: boolean } | null>(null);
+  const dragRef = useRef<{ left: number; travel: number; grabbedAt: number; tick: number; moved: boolean } | null>(null);
   const room = Math.max(0, clipSec - length);
   const windowWidth = `max(${SMALLEST_PX}px, ${(length / clipSec) * 100}%)`;
 
@@ -31,8 +32,7 @@ export const ClipStrip: React.FC<ClipStripProps> = ({ label, clipSec, start, len
   };
   const slideTo = (x: number) => {
     const drag = dragRef.current!;
-    const { left, travel } = measure();
-    const to = Math.min(room, Math.max(0, ((x - left - drag.grabbedAt) / travel) * room));
+    const to = Math.min(room, Math.max(0, ((x - drag.left - drag.grabbedAt) / drag.travel) * room));
     if (Math.round(to / 5) !== drag.tick) {
       drag.tick = Math.round(to / 5);
       playDetentClick();
@@ -43,15 +43,21 @@ export const ClipStrip: React.FC<ClipStripProps> = ({ label, clipSec, start, len
 
   const onPointerDown = (e: React.PointerEvent) => {
     if (disabled) return;
-    (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+    } catch {
+      // ignore non-active pointer id
+    }
     const { left, part, travel } = measure();
     const at = e.clientX - left - (room ? (start / room) * travel : 0);
     const isOnPart = at >= 0 && at <= part;
-    dragRef.current = { grabbedAt: isOnPart ? at : part / 2, tick: Math.round(start / 5), moved: false };
+    dragRef.current = { left, travel, grabbedAt: isOnPart ? at : part / 2, tick: Math.round(start / 5), moved: false };
     if (!isOnPart) slideTo(e.clientX);
   };
   const endDrag = () => {
+    const moved = dragRef.current?.moved;
     dragRef.current = null;
+    if (moved) onMoveEnd?.();
   };
   const onKeyDown = (e: React.KeyboardEvent) => {
     const steps: Record<string, number> = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1, PageDown: -10, PageUp: 10 };
@@ -59,6 +65,7 @@ export const ClipStrip: React.FC<ClipStripProps> = ({ label, clipSec, start, len
     if (to === undefined || disabled) return;
     e.preventDefault();
     onMove(Math.min(room, Math.max(0, to)), true);
+    onMoveEnd?.();
   };
 
   return (
@@ -89,4 +96,4 @@ export const ClipStrip: React.FC<ClipStripProps> = ({ label, clipSec, start, len
       </div>
     </div>
   );
-};
+});

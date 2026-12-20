@@ -7,13 +7,19 @@ function getCtx(): AudioContext | null {
   const AudioContextCtor =
     window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
   if (!AudioContextCtor) return null;
-  if (!audioCtx) {
-    audioCtx = new AudioContextCtor();
+  try {
+    if (!audioCtx || audioCtx.state === 'closed') {
+      const next = new AudioContextCtor();
+      if (typeof next.createOscillator !== 'function') return null;
+      audioCtx = next;
+    }
+    if (audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(() => {});
+    }
+    return audioCtx;
+  } catch {
+    return null;
   }
-  if (audioCtx.state === 'suspended') {
-    audioCtx.resume().catch(() => {});
-  }
-  return audioCtx;
 }
 
 export function playSoftTap() {

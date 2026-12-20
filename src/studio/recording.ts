@@ -56,16 +56,26 @@ export function record(stream: MediaStream, kind: 'video' | 'voice', videoBits?:
   recorder.ondataavailable = (e) => {
     if (e.data.size > 0) chunks.push(e.data);
   };
+  let errorTimer = 0;
+  let startTimer = 0;
   recorder.onstop = () => {
+    window.clearTimeout(errorTimer);
+    window.clearTimeout(startTimer);
     hasStopped = true;
     if (onStopped) onStopped();
     else sayBroke();
   };
   // It should stop by itself then, and hand over what it has.
-  recorder.onerror = () => window.setTimeout(sayBroke, 500);
+  recorder.onerror = () => {
+    window.clearTimeout(errorTimer);
+    errorTimer = window.setTimeout(sayBroke, 500);
+  };
   const started = new Promise<void>((resolve) => {
-    recorder.onstart = () => resolve();
-    window.setTimeout(resolve, 1000);
+    recorder.onstart = () => {
+      window.clearTimeout(startTimer);
+      resolve();
+    };
+    startTimer = window.setTimeout(resolve, 1000);
   });
   recorder.start(1000);
   return {
@@ -87,8 +97,12 @@ export function record(stream: MediaStream, kind: 'video' | 'voice', videoBits?:
         else recorder.stop();
       }),
     discard: () => {
+      window.clearTimeout(errorTimer);
+      window.clearTimeout(startTimer);
       recorder.ondataavailable = null;
       recorder.onstop = null;
+      recorder.onerror = null;
+      recorder.onstart = null;
       if (recorder.state !== 'inactive') recorder.stop();
     },
   };

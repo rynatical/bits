@@ -7,7 +7,7 @@ export const LightPanel: React.FC<{
   brightness: number;
   contrast: number;
   onChange: (light: { brightness?: number; contrast?: number }) => void;
-}> = ({ brightness, contrast, onChange }) => (
+}> = React.memo(({ brightness, contrast, onChange }) => (
   <div className="rounded-[20px] bg-white/[0.07] border border-white/10 p-4 space-y-4">
     <div className="flex items-center justify-between">
       <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-white">
@@ -57,4 +57,4 @@ export const LightPanel: React.FC<{
       Nothing leaves your phone until you publish.
     </p>
   </div>
-);
+));

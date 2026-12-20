@@ -37,7 +37,7 @@ interface FileVoice {
 }
 
 /** Loud moments of several sounds together bend towards full scale instead of crackling. */
-function softLimit(ctx: AudioContext): { input: GainNode; output: WaveShaperNode } {
+function softLimit(ctx: BaseAudioContext): { input: GainNode; output: WaveShaperNode } {
   const curve = new Float32Array(4097);
   for (let i = 0; i < curve.length; i++) {
     const level = (i / (curve.length - 1)) * 4 - 2;
@@ -71,6 +71,7 @@ export class Mixer {
   private output: AudioNode;
   private speaker: GainNode;
   private sounds = new Map<string, Sound>();
+  private waveforms = new Map<string, number[]>();
   private voices: Voice[] = [];
   private fileVoices = new Map<string, FileVoice>();
 
@@ -108,6 +109,92 @@ export class Mixer {
 
   addBuffer(sourceId: string, buffer: AudioBuffer) {
     this.sounds.set(sourceId, { buffer, startSec: 0 });
+    this.waveforms.delete(sourceId);
+  }
+
+  get hasFileVoices(): boolean {
+    if (this.fileVoices.size > 0) return true;
+    for (const s of this.sounds.values()) {
+      if (!isUnpacked(s)) return true;
+    }
+    return false;
+  }
+
+  /** Normalized 0.08..1 waveform peaks sampled from the already-decoded AudioBuffer (zero extra decode). */
+  getWaveformPeaks(sourceId: string, bars = 48): number[] | null {
+    const sound = this.sounds.get(sourceId);
+    if (!sound || !isUnpacked(sound)) return null;
+    const key = `${sourceId}:${bars}`;
+    const cached = this.waveforms.get(key);
+    if (cached) return cached;
+    const { buffer } = sound;
+    if (buffer.numberOfChannels === 0) return null;
+    const channels = Array.from({ length: buffer.numberOfChannels }, (_, c) => buffer.getChannelData(c));
+    const total = channels[0]?.length ?? 0;
+    const count = Math.max(4, Math.min(120, Math.round(bars)));
+    if (total === 0) return null;
+    const step = total / count;
+    const raw = new Array<number>(count);
+    let maxPeak = 0;
+    for (let i = 0; i < count; i++) {
+      const from = Math.floor(i * step);
+      const to = Math.max(from + 1, Math.min(total, Math.floor((i + 1) * step)));
+      // Stride inside long buckets so 5-minute buffers compute in <0.5ms
+      const stride = Math.max(1, Math.floor((to - from) / 64));
+      let peak = 0;
+      for (let s = from; s < to; s += stride) {
+        for (let c = 0; c < channels.length; c++) {
+          const v = Math.abs(channels[c][s]);
+          if (v > peak) peak = v;
+        }
+      }
+      raw[i] = peak;
+      if (peak > maxPeak) maxPeak = peak;
+    }
+    const scale = maxPeak > 0.001 ? 1 / maxPeak : 0;
+    const peaks = raw.map((v) => (scale > 0 ? Math.max(0.08, Math.min(1, v * scale)) : 0.08));
+    this.waveforms.set(key, peaks);
+    return peaks;
+  }
+
+  /** True when every cue can be rendered offline via OfflineAudioContext (no <video> audio fallback). */
+  canMixOffline(cues: SoundCue[]): boolean {
+    if (typeof OfflineAudioContext === 'undefined') return false;
+    return cues.every((cue) => {
+      const sound = this.sounds.get(cue.sourceId);
+      return !sound || isUnpacked(sound);
+    });
+  }
+
+  /** Renders all audio cues offline in milliseconds with the exact same soft-limiter and fades as live playback. */
+  async mixOffline(cues: SoundCue[], durationSec: number): Promise<AudioBuffer> {
+    const sampleRate = this.ctx.sampleRate && Number.isFinite(this.ctx.sampleRate) ? this.ctx.sampleRate : 48_000;
+    const length = Math.max(1, Math.ceil(durationSec * sampleRate));
+    const offline = new OfflineAudioContext(2, length, sampleRate);
+    const limit = softLimit(offline);
+    limit.output.connect(offline.destination);
+    for (const cue of cues) {
+      const sound = this.sounds.get(cue.sourceId);
+      if (!sound || !isUnpacked(sound)) continue;
+      const late = Math.max(0, sound.startSec - cue.offset);
+      const duration = cue.duration - late;
+      if (duration <= 0) continue;
+      const start = Math.max(0, cue.at + late);
+      const end = start + duration;
+      const fade = Math.min(FADE_SEC, duration / 2);
+      const node = offline.createBufferSource();
+      node.buffer = sound.buffer;
+      const edge = offline.createGain();
+      edge.gain.setValueAtTime(0, start);
+      edge.gain.linearRampToValueAtTime(1, start + fade);
+      edge.gain.setValueAtTime(1, Math.max(start + fade, end - fade));
+      edge.gain.linearRampToValueAtTime(0, end);
+      const volume = offline.createGain();
+      volume.gain.value = cue.volume;
+      node.connect(edge).connect(volume).connect(limit.input);
+      node.start(start, Math.max(0, cue.offset + late - sound.startSec), duration);
+    }
+    return offline.startRendering();
   }
 
   /** Takes the sound out of a clip. */
@@ -184,17 +271,18 @@ export class Mixer {
       if (duration <= 0) continue;
       const start = when + cue.at + late;
       const end = start + duration;
+      const fade = Math.min(FADE_SEC, duration / 2);
       const node = this.ctx.createBufferSource();
       node.buffer = sound.buffer;
       const edge = this.ctx.createGain();
       edge.gain.setValueAtTime(0, start);
-      edge.gain.linearRampToValueAtTime(1, start + FADE_SEC);
-      edge.gain.setValueAtTime(1, Math.max(start + FADE_SEC, end - FADE_SEC));
-      edge.gain.linearRampToValueAtTime(0, Math.max(start + 2 * FADE_SEC, end));
+      edge.gain.linearRampToValueAtTime(1, start + fade);
+      edge.gain.setValueAtTime(1, Math.max(start + fade, end - fade));
+      edge.gain.linearRampToValueAtTime(0, Math.max(start + 2 * fade, end));
       const volume = this.ctx.createGain();
       volume.gain.value = cue.volume;
       node.connect(edge).connect(volume).connect(this.mix);
-      node.start(start, cue.offset + late - sound.startSec, duration);
+      node.start(start, Math.max(0, cue.offset + late - sound.startSec), duration);
       this.voices.push({ trackId: cue.trackId, node, volume });
     }
   }
@@ -255,6 +343,7 @@ export class Mixer {
     for (const { layer } of this.fileVoices.values()) layer.dispose();
     this.fileVoices.clear();
     this.sounds.clear();
+    this.waveforms.clear();
     setAudioSession('auto');
     void this.ctx.close().catch(() => {});
   }

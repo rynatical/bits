@@ -116,6 +116,7 @@ describe('the app and the real server, when the answer gets lost', () => {
 
   it('a forgotten password is reset once, and the code on the screen is the one that works', async () => {
     const { recoveryCode } = (await w.call(w.ben, 'post', '/api/auth/recovery-code').send({ password: PASSWORD })).body;
+    window.history.replaceState(null, '', '/signin');
     render(<App />);
     await tap('Forgot password');
     await fill('Handle', 'ben');

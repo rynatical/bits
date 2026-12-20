@@ -130,14 +130,44 @@ export function textBox(frame: Size, free: Box, text: string, textY: number, mea
 
 const fontOf = (size: number) => `600 ${size}px ${FONT}`;
 
-function drawText(ctx: CanvasRenderingContext2D, frame: Size, free: Box, track: StudioTrack) {
+type TextLayout = ReturnType<typeof textBox>;
+const FREE_PART_CACHE = new Map<string, Box>();
+const TEXT_LAYOUT_CACHE = new Map<string, TextLayout>();
+const MAX_CACHE = 32;
+
+function cachedFreePart(frame: Size, isReply: boolean): Box {
+  const key = `${frame.width}x${frame.height}:${isReply ? 1 : 0}`;
+  let box = FREE_PART_CACHE.get(key);
+  if (!box) {
+    if (FREE_PART_CACHE.size >= MAX_CACHE) FREE_PART_CACHE.clear();
+    box = freePart(frame, isReply);
+    FREE_PART_CACHE.set(key, box);
+  }
+  return box;
+}
+
+function drawText(ctx: CanvasRenderingContext2D, frame: Size, free: Box, isReply: boolean, track: StudioTrack) {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  const measure = (s: string, size: number) => {
-    ctx.font = fontOf(size);
-    return ctx.measureText(s).width;
-  };
-  const { box, lines, size, padY, lineHeight } = textBox(frame, free, track.text ?? '', track.textY ?? TEXT_STARTS_AT, measure);
+  const words = track.text ?? '';
+  const textY = track.textY ?? TEXT_STARTS_AT;
+  const key = `${frame.width}x${frame.height}:${isReply ? 1 : 0}:${textY}:${words}`;
+  let layout = TEXT_LAYOUT_CACHE.get(key);
+  if (!layout) {
+    let activeFont = '';
+    const measure = (s: string, size: number) => {
+      const f = fontOf(size);
+      if (f !== activeFont) {
+        activeFont = f;
+        ctx.font = f;
+      }
+      return ctx.measureText(s).width;
+    };
+    layout = textBox(frame, free, words, textY, measure);
+    if (TEXT_LAYOUT_CACHE.size >= MAX_CACHE) TEXT_LAYOUT_CACHE.clear();
+    TEXT_LAYOUT_CACHE.set(key, layout);
+  }
+  const { box, lines, size, padY, lineHeight } = layout;
   ctx.font = fontOf(size);
   roundedRect(ctx, box, size * 0.75);
   ctx.fillStyle = 'rgba(0, 0, 0, 0.58)';
@@ -163,7 +193,8 @@ export function drawFrame(
     ctx.fillRect(0, 0, frame.width, frame.height);
   }
 
-  const free = freePart(frame, Boolean(project.isReply));
+  const isReply = Boolean(project.isReply);
+  const free = cachedFreePart(frame, isReply);
   const overlay = overlayAt(project, t);
   const layer = overlay && pictureOf(overlay);
   const box = layer && overlayBox(frame, layer, free);
@@ -193,5 +224,5 @@ export function drawFrame(
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
     ctx.stroke();
   }
-  for (const text of textsAt(project, t)) drawText(ctx, frame, free, text);
+  for (const text of textsAt(project, t)) drawText(ctx, frame, free, isReply, text);
 }

@@ -1065,4 +1065,167 @@ describe('VideoStudioPage', () => {
     unmount();
     expect(discard).toHaveBeenCalled();
   });
+
+  describe('touch usability, split, undo/redo, and zero-rerender playhead', () => {
+    it('toggles playback by tapping directly on the preview canvas', async () => {
+      await openStudio();
+      const preview = screen.getByRole('img', { name: 'Preview of your video' });
+      const surface = preview.parentElement!;
+
+      fireEvent.pointerDown(surface, { clientX: 120, clientY: 200, pointerId: 1 });
+      fireEvent.pointerUp(surface, { clientX: 121, clientY: 201, pointerId: 1 });
+      expect(engine.play).toHaveBeenCalledTimes(1);
+
+      act(() => engine.events!.onPlaying(true));
+      fireEvent.pointerDown(surface, { clientX: 120, clientY: 200, pointerId: 2 });
+      fireEvent.pointerUp(surface, { clientX: 120, clientY: 200, pointerId: 2 });
+      expect(engine.pause).toHaveBeenCalledTimes(1);
+    });
+
+    it('lets you drag text vertically on the preview, snapping gently to center and rolling back on cancel', async () => {
+      await openStudio();
+      click('Text');
+      click('Add text');
+      fireEvent.change(screen.getByLabelText('Text over your video'), { target: { value: 'Hi there' } });
+      expect(current().tracks[1].textY).toBe(70);
+
+      const surface = screen.getByRole('img', { name: 'Preview of your video' }).parentElement!;
+      Object.defineProperty(surface, 'clientHeight', { value: 300, configurable: true });
+
+      // Drag up by 60px (20% of 300px) -> 70 - 20 = 50 (snapped center!)
+      fireEvent.pointerDown(surface, { clientX: 100, clientY: 200, pointerId: 1 });
+      fireEvent.pointerMove(surface, { clientX: 100, clientY: 140, pointerId: 1 });
+      expect(current().tracks[1].textY).toBe(50);
+      fireEvent.pointerUp(surface, { clientX: 100, clientY: 140, pointerId: 1 });
+      expect(current().tracks[1].textY).toBe(50);
+
+      // Dragging and getting cancelled by OS restores 50
+      fireEvent.pointerDown(surface, { clientX: 100, clientY: 150, pointerId: 2 });
+      fireEvent.pointerMove(surface, { clientX: 100, clientY: 60, pointerId: 2 });
+      expect(current().tracks[1].textY).toBe(20);
+      fireEvent.pointerCancel(surface, { pointerId: 2 });
+      expect(current().tracks[1].textY).toBe(50);
+    });
+
+    it('splits a track at the playhead and jumps to Edit text from the expanded track drawer', async () => {
+      await openStudio();
+
+      // Scrub to 4.0s and split the clip sound cleanly into [0, 4] and [4, 12]
+      act(() => engine.events!.onTime(4));
+      click('Sound options');
+      const splitBtn = screen.getByRole('button', { name: 'Split' });
+      expect(splitBtn).toBeEnabled();
+      fireEvent.click(splitBtn);
+
+      const sounds = current().tracks.filter((t) => t.kind === 'sound');
+      expect(sounds).toHaveLength(2);
+      expect(sounds[0]).toMatchObject({ start: 0, end: 4, offset: 0 });
+      expect(sounds[1]).toMatchObject({ start: 4, end: 12, offset: 4 });
+
+      // Add a text track, switch back to Tracks, expand its drawer, and tap Edit text
+      click('Text');
+      click('Add text');
+      fireEvent.change(screen.getByLabelText('Text over your video'), { target: { value: 'Sunset' } });
+      click('Tracks');
+      click('Text options');
+      click('Edit text');
+      expect(screen.getByLabelText('Text over your video')).toHaveValue('Sunset');
+    });
+
+    it('supports multi-step Undo edit and Redo edit all the way back to untouched state', async () => {
+      const { onBack } = await openStudio();
+      const undoBtn = screen.getByRole('button', { name: 'Undo edit' });
+      const redoBtn = screen.getByRole('button', { name: 'Redo edit' });
+      expect(undoBtn).toBeDisabled();
+      expect(redoBtn).toBeDisabled();
+
+      // Step 1: Light edit
+      click('Light');
+      slide('Brightness', 20);
+      expect(current().brightness).toBe(20);
+      expect(undoBtn).toBeEnabled();
+
+      // Step 2: Add text
+      click('Text');
+      click('Add text');
+      expect(current().tracks).toHaveLength(3);
+
+      // Step 3: Mute sound
+      click('Tracks');
+      click('Sound options');
+      click('Mute');
+      expect(current().tracks.find((t) => t.kind === 'sound')?.hidden).toBe(true);
+
+      // Undo all 3 steps one by one
+      fireEvent.click(undoBtn);
+      expect(current().tracks.find((t) => t.kind === 'sound')?.hidden).toBe(false);
+      expect(redoBtn).toBeEnabled();
+
+      fireEvent.click(undoBtn);
+      expect(current().tracks).toHaveLength(2);
+
+      fireEvent.click(undoBtn);
+      expect(current().brightness).toBe(0);
+      expect(undoBtn).toBeDisabled();
+
+      // Back to untouched initial reference -> Back leaves immediately without asking Discard this?
+      click('Back');
+      expect(onBack).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText('Discard this?')).toBeNull();
+
+      // Redo restores step 1 -> step 2 -> step 3
+      fireEvent.click(redoBtn);
+      expect(current().brightness).toBe(20);
+      fireEvent.click(redoBtn);
+      expect(current().tracks).toHaveLength(3);
+      fireEvent.click(redoBtn);
+      expect(current().tracks.find((t) => t.kind === 'sound')?.hidden).toBe(true);
+      expect(redoBtn).toBeDisabled();
+    });
+
+    it('ignores vertical scroll flicks on a track bar body and rolls back cancelled trims', async () => {
+      const { container } = await openStudio();
+      // Add an overlay so we can test moving its bar body
+      pickLayer(new File(['x'], 'me.jpg', { type: 'image/jpeg' }));
+      await waitFor(() => expect(current()?.tracks).toHaveLength(3));
+      const overlayId = current().tracks[1].id;
+      const bar = container.querySelector(`[data-track="${overlayId}"]`) as HTMLElement;
+      Object.defineProperty(bar.parentElement!, 'clientWidth', { value: 240 });
+
+      // Vertical scroll flick (dy = 25, dx = 2) -> axis locks to Y and does NOT move track
+      fireEvent.pointerDown(bar, { clientX: 60, clientY: 100, pointerId: 1 });
+      fireEvent.pointerMove(bar, { clientX: 62, clientY: 125, pointerId: 1 });
+      fireEvent.pointerMove(bar, { clientX: 120, clientY: 130, pointerId: 1 });
+      fireEvent.pointerUp(bar, { clientX: 120, clientY: 130, pointerId: 1 });
+      expect(current().tracks[1].start).toBe(0);
+
+      // Trim end grip then pointerCancel -> rolls back to 5.0s
+      const grip = bar.querySelector('[data-grip="end"]') as HTMLElement;
+      fireEvent.pointerDown(grip, { clientX: 100, clientY: 100, pointerId: 2 });
+      fireEvent.pointerMove(grip, { clientX: 160, clientY: 100, pointerId: 2 });
+      expect(current().tracks[1].end).toBeGreaterThan(5);
+      fireEvent.pointerCancel(grip, { pointerId: 2 });
+      expect(current().tracks[1].end).toBe(5);
+    });
+
+    it('renders the live voiceover row aligned with tracks and scrolls it into view', async () => {
+      const scrolled = vi.fn();
+      Element.prototype.scrollIntoView = scrolled;
+      vi.mocked(startVoiceover).mockResolvedValue({
+        startSec: 2,
+        lost: new Promise(() => {}),
+        finish: vi.fn().mockResolvedValue({ sourceId: 'v', sourceSec: 2, skipSec: 0 }),
+        discard: vi.fn(),
+      });
+      const { container } = await openStudio();
+      click('Record Voiceover');
+      await screen.findByRole('button', { name: /Stop Voiceover/ });
+
+      expect(scrolled).toHaveBeenCalled();
+      expect(container.querySelector('[data-track="recording"]')).not.toBeNull();
+
+      act(() => engine.events!.onTime(4.5));
+      expect(screen.getByRole('button', { name: /Stop Voiceover \(2\.5s\)/ })).toBeInTheDocument();
+    });
+  });
 });

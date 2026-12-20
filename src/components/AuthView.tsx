@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   ArrowLeft,
@@ -73,8 +73,19 @@ export const AuthView: React.FC<AuthViewProps> = ({
     setModeState(next);
     onModeChange?.(next);
   };
+  const prevInitialModeRef = useRef(initialMode);
   useEffect(() => {
-    setModeState(initialMode === 'register' && !canCreateAccount ? 'login' : initialMode);
+    const target = initialMode === 'register' && !canCreateAccount ? 'login' : initialMode;
+    if (prevInitialModeRef.current !== initialMode) {
+      prevInitialModeRef.current = initialMode;
+      setModeState(target);
+      return;
+    }
+    setModeState((curr) => {
+      if (curr === 'register' && !canCreateAccount) return 'login';
+      if (initialMode === 'register' && canCreateAccount && curr === 'login') return 'register';
+      return curr;
+    });
   }, [initialMode, canCreateAccount]);
   const [handle, setHandle] = useState('');
   const [displayName, setDisplayName] = useState('');
