@@ -331,8 +331,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   style={{ background: 'radial-gradient(circle, var(--warm-accent) 0%, transparent 70%)' }}
                 />
 
-                <div className="relative rounded-[48px] bg-[#141417] p-[10px] shadow-[0_28px_80px_rgba(0,0,0,0.45)] ring-1 ring-white/15">
-                  <div className="relative aspect-[9/19.2] w-full rounded-[38px] overflow-hidden bg-black text-white flex flex-col">
+                <div className="relative rounded-[48px] bg-[#24221E] p-[10px] shadow-[0_28px_80px_rgba(27,26,23,0.42)] ring-1 ring-white/15">
+                  <div className="relative aspect-[9/19.2] w-full rounded-[38px] overflow-hidden bg-[#1B1A17] text-[#F2EDE3] flex flex-col">
                     {/* Dynamic Island + Status Bar */}
                     <div className="pointer-events-none absolute inset-x-0 top-0 z-30 px-6 pt-3 flex items-center justify-between text-[11px] font-semibold text-white/95">
                       <span className="tabular-nums">9:41</span>
@@ -362,8 +362,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                           {/* Top Floating App Chrome */}
                           <div className="relative z-10 pt-11 px-4 space-y-3">
                             <div className="flex items-center justify-between">
-                              <BitsWordmark fontSize={20} accentColor="#C8F542" />
-                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#C8F542] text-[#0A0A0A] text-[10.5px] font-bold tabular-nums shadow-sm">
+                              <BitsWordmark fontSize={20} accentColor="#9AB38E" />
+                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#9AB38E] text-[#171C15] text-[10.5px] font-bold tabular-nums shadow-sm">
                                 <Camera className="w-3 h-3" />
                                 07:42
                               </span>
@@ -385,12 +385,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                             <span className="px-3 py-1.5 rounded-full bg-black/55 backdrop-blur-md border border-white/15 text-[11px] font-medium text-white/95 inline-flex items-center gap-1.5">
                               {feedMuted ? (
                                 <>
-                                  <VolumeX className="w-3.5 h-3.5 text-[#C8F542]" />
+                                  <VolumeX className="w-3.5 h-3.5 text-[#9AB38E]" />
                                   <span>Tap screen to unmute</span>
                                 </>
                               ) : (
                                 <>
-                                  <Volume2 className="w-3.5 h-3.5 text-[#C8F542]" />
+                                  <Volume2 className="w-3.5 h-3.5 text-[#9AB38E]" />
                                   <span>Sound on · Hold to pause</span>
                                 </>
                               )}
@@ -426,8 +426,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
                             {/* Icon-only floating dock */}
                             <div className="pt-1 flex justify-center">
-                              <div className="px-5 py-2 rounded-full bg-black/65 backdrop-blur-xl border border-white/15 flex items-center gap-7 text-white/75">
-                                <span className="w-2 h-2 rounded-full bg-[#C8F542]" />
+                              <div className="px-5 py-2 rounded-full bg-[#1B1A17]/75 backdrop-blur-xl border border-white/15 flex items-center gap-7 text-white/75">
+                                <span className="w-2 h-2 rounded-full bg-[#9AB38E]" />
                                 <Users className="w-4 h-4" />
                                 <span className="w-5 h-5 rounded-full bg-white/20 text-[9px] font-bold flex items-center justify-center text-white">
                                   RY
@@ -445,19 +445,19 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                           animate={{ opacity: 1 }}
                           exit={{ opacity: 0 }}
                           transition={{ duration: 0.18 }}
-                          className="relative flex-1 bg-[#09090b] pt-12 px-4 pb-5 flex flex-col justify-between"
+                          className="relative flex-1 bg-[#1B1A17] pt-12 px-4 pb-5 flex flex-col justify-between"
                         >
                           <div className="space-y-3">
                             <div className="flex items-center justify-between">
-                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#C8F542]/18 text-[#C8F542] text-[10.5px] font-bold tabular-nums">
+                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#9AB38E]/18 text-[#9AB38E] text-[10.5px] font-bold tabular-nums">
                                 <Clock className="w-3 h-3" />
                                 08:14 remaining
                               </span>
                               <span className="text-[10.5px] text-white/60">10-minute window</span>
                             </div>
 
-                            <div className="rounded-[22px] bg-[#141418] border border-white/10 p-4 space-y-2.5 text-center">
-                              <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[#C8F542]">
+                            <div className="rounded-[22px] bg-[#24221E] border border-white/10 p-4 space-y-2.5 text-center">
+                              <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[#9AB38E]">
                                 Today&apos;s Daily Prompt
                               </p>
                               <h3 className="font-display text-[17px] font-bold leading-snug">
@@ -468,7 +468,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                                 friends&apos; answers.
                               </p>
                               <div className="pt-1">
-                                <span className="w-full h-9 rounded-full bg-[#C8F542] text-[#0A0A0A] text-[12px] font-bold inline-flex items-center justify-center gap-1.5">
+                                <span className="w-full h-9 rounded-full bg-[#9AB38E] text-[#171C15] text-[12px] font-bold inline-flex items-center justify-center gap-1.5">
                                   <Camera className="w-3.5 h-3.5" />
                                   Answer Now
                                 </span>
@@ -507,7 +507,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                           animate={{ opacity: 1 }}
                           exit={{ opacity: 0 }}
                           transition={{ duration: 0.18 }}
-                          className="relative flex-1 bg-[#0b0b0e] pt-12 px-4 pb-5 flex flex-col justify-between"
+                          className="relative flex-1 bg-[#1B1A17] pt-12 px-4 pb-5 flex flex-col justify-between"
                         >
                           <div className="flex items-center gap-2">
                             <span className="w-8 h-8 rounded-full bg-gradient-to-br from-amber-500 to-orange-700 text-[11px] font-bold flex items-center justify-center">
@@ -527,15 +527,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                               aria-label={talkPlaying ? 'Pause voice talk' : 'Play voice talk'}
                               className={`transition-all duration-300 cursor-pointer flex items-center justify-center ${
                                 talkPlaying
-                                  ? 'w-full h-16 px-4 rounded-[22px] bg-[#18181d] border border-[#C8F542]/45 gap-1'
-                                  : 'w-24 h-24 rounded-full bg-[#C8F542] text-[#0A0A0A] shadow-[0_0_40px_rgba(200,245,66,0.3)]'
+                                  ? 'w-full h-16 px-4 rounded-[22px] bg-[#24221E] border border-[#9AB38E]/45 gap-1'
+                                  : 'w-24 h-24 rounded-full bg-[#9AB38E] text-[#171C15] shadow-[0_0_40px_rgba(154,179,142,0.28)]'
                               }`}
                             >
                               {talkPlaying ? (
                                 WAVE_BARS.map((h, i) => (
                                   <span
                                     key={i}
-                                    className="flex-1 rounded-full bg-[#C8F542] transition-all"
+                                    className="flex-1 rounded-full bg-[#9AB38E] transition-all"
                                     style={{ height: `${Math.max(18, Math.round(h * 0.55))}%`, opacity: i < 11 ? 1 : 0.35 }}
                                   />
                                 ))
@@ -544,7 +544,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                               )}
                             </button>
 
-                            <p className="text-[11px] font-semibold text-[#C8F542]">
+                            <p className="text-[11px] font-semibold text-[#9AB38E]">
                               {talkPlaying ? '0:16 / 0:28 · Tap to pause' : 'Tap to hear the morphing player'}
                             </p>
 
@@ -570,12 +570,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                           animate={{ opacity: 1 }}
                           exit={{ opacity: 0 }}
                           transition={{ duration: 0.18 }}
-                          className="relative flex-1 bg-[#08080a] pt-11 px-3.5 pb-4 flex flex-col justify-between gap-2.5"
+                          className="relative flex-1 bg-[#1B1A17] pt-11 px-3.5 pb-4 flex flex-col justify-between gap-2.5"
                         >
                           <div className="flex items-center justify-between px-0.5">
                             <span className="text-[11px] text-white/70 font-medium">Back</span>
                             <span className="text-[11.5px] font-bold">Video Studio</span>
-                            <span className="px-2.5 py-1 rounded-full bg-[#C8F542] text-[#0A0A0A] text-[10.5px] font-bold">
+                            <span className="px-2.5 py-1 rounded-full bg-[#9AB38E] text-[#171C15] text-[10.5px] font-bold">
                               Publish
                             </span>
                           </div>
@@ -591,11 +591,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                           </div>
 
                           {/* Multi-Track Mobile Timeline */}
-                          <div className="rounded-[18px] bg-[#141418] border border-white/10 p-2.5 space-y-1.5">
+                          <div className="rounded-[18px] bg-[#24221E] border border-white/10 p-2.5 space-y-1.5">
                             {[
-                              { tag: 'V1', label: 'Main clip · 0:12', w: '92%', color: 'bg-[#C8F542]/85 text-[#0A0A0A]' },
+                              { tag: 'V1', label: 'Main clip · 0:12', w: '92%', color: 'bg-[#9AB38E]/90 text-[#171C15]' },
                               { tag: 'T', label: 'Sunday records', w: '58%', color: 'bg-white/20 text-white' },
-                              { tag: 'A1', label: 'Voiceover', w: '70%', color: 'bg-sky-400/30 text-sky-200' },
+                              { tag: 'A1', label: 'Voiceover', w: '70%', color: 'bg-[#45705b]/45 text-[#b9dfcb]' },
                             ].map((track) => (
                               <div key={track.tag} className="flex items-center gap-2">
                                 <span className="w-6 text-[10px] font-mono font-bold text-white/70">{track.tag}</span>
@@ -610,9 +610,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                               </div>
                             ))}
                             <div className="pt-1 flex items-center justify-around text-[10px] text-white/75">
-                              <span className="inline-flex items-center gap-1"><Layers className="w-3 h-3 text-[#C8F542]" />Overlay</span>
-                              <span className="inline-flex items-center gap-1"><Mic className="w-3 h-3 text-[#C8F542]" />Voice</span>
-                              <span className="inline-flex items-center gap-1"><Sliders className="w-3 h-3 text-[#C8F542]" />Light</span>
+                              <span className="inline-flex items-center gap-1"><Layers className="w-3 h-3 text-[#9AB38E]" />Overlay</span>
+                              <span className="inline-flex items-center gap-1"><Mic className="w-3 h-3 text-[#9AB38E]" />Voice</span>
+                              <span className="inline-flex items-center gap-1"><Sliders className="w-3 h-3 text-[#9AB38E]" />Light</span>
                             </div>
                           </div>
                         </motion.div>
@@ -625,28 +625,28 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                           animate={{ opacity: 1 }}
                           exit={{ opacity: 0 }}
                           transition={{ duration: 0.18 }}
-                          className="relative flex-1 bg-[#0a0a0d] pt-12 px-4 pb-5 flex flex-col justify-between gap-3"
+                          className="relative flex-1 bg-[#1B1A17] pt-12 px-4 pb-5 flex flex-col justify-between gap-3"
                         >
                           <div className="space-y-3">
-                            <div className="rounded-[20px] bg-gradient-to-br from-[#16171c] to-[#1f2128] border border-white/12 p-3.5 flex items-center justify-between gap-2">
+                            <div className="rounded-[20px] bg-gradient-to-br from-[#25231E] to-[#322E27] border border-white/12 p-3.5 flex items-center justify-between gap-2">
                               <div>
-                                <span className="text-[9.5px] font-bold uppercase tracking-[0.08em] text-[#C8F542]">
+                                <span className="text-[9.5px] font-bold uppercase tracking-[0.08em] text-[#9AB38E]">
                                   In-Person Only
                                 </span>
                                 <p className="font-display text-[14px] font-bold mt-0.5">Add a Friend</p>
                                 <p className="text-[10.5px] text-white/65">Scan or tap in person. No search bar.</p>
                               </div>
-                              <span className="w-9 h-9 rounded-[12px] bg-[#C8F542]/15 text-[#C8F542] flex items-center justify-center shrink-0">
+                              <span className="w-9 h-9 rounded-[12px] bg-[#9AB38E]/18 text-[#9AB38E] flex items-center justify-center shrink-0">
                                 <QrCode className="w-4.5 h-4.5" />
                               </span>
                             </div>
 
                             <div className="flex items-center gap-2 px-3 py-2 rounded-[14px] bg-white/5 text-[10.5px] text-white/70">
-                              <EyeOff className="w-3.5 h-3.5 text-[#C8F542] shrink-0" />
+                              <EyeOff className="w-3.5 h-3.5 text-[#9AB38E] shrink-0" />
                               <span>Follower counts hidden. Mutual friends only.</span>
                             </div>
 
-                            <div className="rounded-[18px] bg-[#141418] border border-white/10 divide-y divide-white/8">
+                            <div className="rounded-[18px] bg-[#24221E] border border-white/10 divide-y divide-white/8">
                               {[
                                 { initials: 'ML', name: 'Maya Lin', mutual: '3 mutual friends', grad: 'from-emerald-500 to-teal-700' },
                                 { initials: 'ST', name: 'Sam Torres', mutual: '3 mutual friends', grad: 'from-sky-500 to-indigo-700' },
@@ -769,8 +769,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
               {/* Dual Phone Screenshot Visual */}
               <div className="lg:col-span-7 grid grid-cols-2 gap-4 sm:gap-6">
-                <div className="rounded-[28px] bg-[#141417] p-2 shadow-xl ring-1 ring-white/10">
-                  <div className="relative aspect-[9/15] rounded-[22px] overflow-hidden bg-black text-white">
+                <div className="rounded-[28px] bg-[#24221E] p-2 shadow-xl ring-1 ring-white/10">
+                  <div className="relative aspect-[9/15] rounded-[22px] overflow-hidden bg-[#1B1A17] text-[#F2EDE3]">
                     <img src="/landing/feed-vinyl.jpg" alt="Video post with tactile scrub bar in bits" className="w-full h-full object-cover" />
                     <div className="absolute inset-0 bg-gradient-to-b from-black/50 via-transparent to-black/80" />
                     <div className="absolute top-3 left-3 right-3 flex items-center gap-2">
@@ -784,18 +784,18 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     </div>
                     <div className="absolute bottom-3 inset-x-3 space-y-2">
                       <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-black/55 backdrop-blur-md border border-white/15 text-[10px] font-medium">
-                        <CornerDownRight className="w-3 h-3 text-[#C8F542]" />
+                        <CornerDownRight className="w-3 h-3 text-[#9AB38E]" />
                         Video reply to Maya
                       </span>
                       <div className="h-1.5 rounded-full bg-white/25 overflow-hidden">
-                        <div className="h-full w-2/3 rounded-full bg-[#C8F542]" />
+                        <div className="h-full w-2/3 rounded-full bg-[#9AB38E]" />
                       </div>
                     </div>
                   </div>
                 </div>
 
-                <div className="rounded-[28px] bg-[#141417] p-2 shadow-xl ring-1 ring-white/10 translate-y-4">
-                  <div className="relative aspect-[9/15] rounded-[22px] overflow-hidden bg-black text-white">
+                <div className="rounded-[28px] bg-[#24221E] p-2 shadow-xl ring-1 ring-white/10 translate-y-4">
+                  <div className="relative aspect-[9/15] rounded-[22px] overflow-hidden bg-[#1B1A17] text-[#F2EDE3]">
                     <img src="/landing/feed-cooking.jpg" alt="Hold to pause view in the bits feed" className="w-full h-full object-cover" />
                     <div className="absolute inset-0 bg-gradient-to-b from-black/55 via-transparent to-black/75" />
                     <div className="absolute top-3 left-1/2 -translate-x-1/2 px-2.5 py-1 rounded-full bg-black/60 backdrop-blur-md border border-white/15 text-[10px] font-semibold inline-flex items-center gap-1">

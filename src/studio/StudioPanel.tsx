@@ -37,7 +37,7 @@ export const StudioPanel: React.FC<{
       animate={{ y: 0 }}
       exit={{ y: 40 }}
       transition={{ type: 'spring', stiffness: 420, damping: 36 }}
-      className="w-full rounded-t-[28px] bg-[#1b1b1a] border-t border-white/12 px-5 pt-5 pb-5 safe-bottom space-y-4"
+      className="w-full rounded-t-[28px] bg-[#24221e] border-t border-white/12 px-5 pt-5 pb-5 safe-bottom space-y-4"
     >
       <div className="space-y-1.5">
         <div className="flex items-baseline justify-between gap-3">

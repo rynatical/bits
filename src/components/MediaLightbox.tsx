@@ -45,7 +45,7 @@ export const MediaLightbox: React.FC<MediaLightboxProps> = ({
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       onClick={onClose}
-      className="absolute inset-0 z-50 bg-[#0b0b0a] overflow-hidden protected-media flex flex-col justify-between"
+      className="absolute inset-0 z-50 bg-[#1b1a17] overflow-hidden protected-media flex flex-col justify-between"
     >
       <FullScreenMedia
         photoUrl={photoUrl}

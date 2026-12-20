@@ -73,7 +73,7 @@ describe('light and dark', () => {
     new Function(html.match(/<script>([\s\S]*?)<\/script>/)![1])();
 
     expect(document.documentElement.dataset.surface).toBe(surface);
-    expect(document.querySelector('meta')!.content).toBe(surface === 'light' ? '#F4F4F6' : '#000000');
+    expect(document.querySelector('meta')!.content).toBe(surface === 'light' ? '#F4F0E7' : '#1B1A17');
     expect(renderHook(useAppearance).result.current.surfaceMode).toBe(surface);
   });
 });

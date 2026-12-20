@@ -14,8 +14,18 @@ export interface BitsPalette {
 
 export const BITS_PALETTES: BitsPalette[] = [
   {
+    id: 'matcha-oat',
+    number: '01',
+    name: 'Matcha Oat',
+    vibe: 'Calm morning cafe · muted warm sage on toasted charcoal & oat milk',
+    accentDark: '#9AB38E',
+    accentDarkFg: '#171C15',
+    accentLight: '#57704F',
+    accentLightFg: '#FBF8F1',
+  },
+  {
     id: 'night-iris',
-    number: '05',
+    number: '02',
     name: 'Night Iris',
     vibe: 'Electric lavender-iris · calm at night, bold on white',
     accentDark: '#A98BFF',
@@ -25,7 +35,7 @@ export const BITS_PALETTES: BitsPalette[] = [
   },
   {
     id: 'acid-lime',
-    number: '01',
+    number: '03',
     name: 'Acid Lime',
     vibe: 'Electric chartreuse · crisp hardware pop',
     accentDark: '#C8F542',
@@ -95,7 +105,7 @@ export const BITS_PALETTES: BitsPalette[] = [
   },
 ];
 
-export const DEFAULT_PALETTE_ID = 'acid-lime';
+export const DEFAULT_PALETTE_ID = 'matcha-oat';
 
 export function getPaletteById(id?: string | null): BitsPalette {
   return BITS_PALETTES.find((p) => p.id === id) ?? BITS_PALETTES[0];
@@ -138,11 +148,11 @@ export function applyBitsThemeToRoot(
   root.style.setProperty('--warm-accent-fg', accentFg);
   root.style.setProperty('--warm-accent-dark', p.accentDark);
   root.style.setProperty('--warm-accent-dark-fg', p.accentDarkFg);
-  root.style.setProperty('--warm-tint', `rgba(${hexToRgb(accent)}, ${isDark ? 0.16 : 0.11})`);
+  root.style.setProperty('--warm-tint', `rgba(${hexToRgb(accent)}, ${isDark ? 0.16 : 0.13})`);
 
   // Sync mobile browser / iOS PWA status bar chrome with active surface
   const themeColor =
-    surfaceMode === 'oled' ? '#000000' : surfaceMode === 'carbon' ? '#0D0D0D' : '#F4F4F6';
+    surfaceMode === 'oled' ? '#1B1A17' : surfaceMode === 'carbon' ? '#201E1A' : '#F4F0E7';
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute('content', themeColor);
 }

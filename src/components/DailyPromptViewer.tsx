@@ -237,7 +237,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
       animate={{ opacity: 1, scale: 1 }}
       exit={{ opacity: 0, scale: 0.96 }}
       transition={{ type: 'spring', stiffness: 400, damping: 34 }}
-      className="absolute inset-0 z-50 bg-[#0b0b0a] flex flex-col overflow-hidden outline-none"
+      className="absolute inset-0 z-50 bg-[#1b1a17] flex flex-col overflow-hidden outline-none"
     >
       {/* Top Progress + Revealed Prompt */}
       <div className="relative z-20 pt-3 px-3.5 pb-2 bg-gradient-to-b from-black/82 via-black/40 to-transparent safe-top">
@@ -377,7 +377,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
         ) : isGone ? (
           <div
             role="status"
-            className="relative z-20 mx-6 rounded-[28px] bg-[#161614]/90 border border-white/15 p-6 text-center text-white max-w-[320px] space-y-2.5"
+            className="relative z-20 mx-6 rounded-[28px] bg-[#24221e]/92 border border-white/15 p-6 text-center text-white max-w-[320px] space-y-2.5"
           >
             <Trash2 className="w-6 h-6 text-white/70 mx-auto" />
             <h3 className="font-display text-[19px] font-bold">
@@ -398,7 +398,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
           </div>
         ) : (
           !isLocked && (
-            <div className="relative z-20 mx-6 rounded-[28px] bg-[#161614]/90 border border-white/15 p-6 text-center text-white max-w-[320px] space-y-2.5">
+            <div className="relative z-20 mx-6 rounded-[28px] bg-[#24221e]/92 border border-white/15 p-6 text-center text-white max-w-[320px] space-y-2.5">
               <Eye className="w-6 h-6 text-[var(--warm-accent-dark)] mx-auto" />
               <h3 className="font-display text-[19px] font-bold">No answers</h3>
               <p className="text-[13px] text-white/70 leading-relaxed">
@@ -414,7 +414,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
           <motion.div
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
-            className="relative z-20 mx-5 rounded-[28px] bg-[#161614]/86 backdrop-blur-2xl border border-white/15 p-6 text-center text-white max-w-[330px] shadow-2xl"
+            className="relative z-20 mx-5 rounded-[28px] bg-[#24221e]/88 backdrop-blur-2xl border border-white/15 p-6 text-center text-white max-w-[330px] shadow-2xl"
           >
             <div className="w-12 h-12 rounded-full bg-[var(--warm-accent)]/20 text-[var(--warm-accent-dark)] flex items-center justify-center mx-auto mb-3">
               <Lock className="w-5 h-5" />

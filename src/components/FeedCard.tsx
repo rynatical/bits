@@ -251,7 +251,7 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
         }
       }}
       className={`relative w-full h-full overflow-hidden flex flex-col pt-[calc(env(safe-area-inset-top,0px)+72px)] pb-[calc(env(safe-area-inset-bottom,0px)+22px)] ${
-        isDiscussion ? 'bg-[var(--bg-card)]' : 'bg-[#111110] protected-media'
+        isDiscussion ? 'bg-[var(--bg-card)]' : 'bg-[#1b1a17] protected-media'
       }`}
     >
       {!isDiscussion && (

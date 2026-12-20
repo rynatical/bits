@@ -48,31 +48,31 @@ describe('120Hz Virtualization Window & Strategic Media Cache Manager', () => {
   });
 });
 
-describe('Theme System (Acid Lime WCAG AA + True OLED / Carbon / Light + iOS Glass / Android Flat)', () => {
-  it('defaults to Acid Lime, sets tuned dark/light CSS variables, platform attribute, and syncs theme-color meta', () => {
+describe('Theme System (Matcha Oat WCAG AA + Warm Dark / Carbon / Light + iOS Glass / Android Flat)', () => {
+  it('defaults to Matcha Oat, sets tuned dark/light CSS variables, platform attribute, and syncs theme-color meta', () => {
     const meta = document.createElement('meta');
     meta.name = 'theme-color';
     document.head.appendChild(meta);
 
-    expect(DEFAULT_PALETTE_ID).toBe('acid-lime');
+    expect(DEFAULT_PALETTE_ID).toBe('matcha-oat');
     const p = getPaletteById(DEFAULT_PALETTE_ID);
-    expect(p.accentDark).toBe('#C8F542');
-    expect(p.accentLight).toBe('#3F6A00');
+    expect(p.accentDark).toBe('#9AB38E');
+    expect(p.accentLight).toBe('#57704F');
 
-    applyBitsThemeToRoot('acid-lime', 'oled', 'ios');
+    applyBitsThemeToRoot('matcha-oat', 'oled', 'ios');
     expect(document.documentElement.dataset.surface).toBe('oled');
     expect(document.documentElement.dataset.platform).toBe('ios');
-    expect(document.documentElement.style.getPropertyValue('--warm-accent')).toBe('#C8F542');
-    expect(meta.getAttribute('content')).toBe('#000000');
+    expect(document.documentElement.style.getPropertyValue('--warm-accent')).toBe('#9AB38E');
+    expect(meta.getAttribute('content')).toBe('#1B1A17');
 
-    applyBitsThemeToRoot('acid-lime', 'carbon', 'ios');
-    expect(meta.getAttribute('content')).toBe('#0D0D0D');
+    applyBitsThemeToRoot('matcha-oat', 'carbon', 'ios');
+    expect(meta.getAttribute('content')).toBe('#201E1A');
 
-    applyBitsThemeToRoot('acid-lime', 'light', 'android');
+    applyBitsThemeToRoot('matcha-oat', 'light', 'android');
     expect(document.documentElement.dataset.surface).toBe('light');
     expect(document.documentElement.dataset.platform).toBe('android');
-    expect(document.documentElement.style.getPropertyValue('--warm-accent')).toBe('#3F6A00');
-    expect(meta.getAttribute('content')).toBe('#F4F4F6');
+    expect(document.documentElement.style.getPropertyValue('--warm-accent')).toBe('#57704F');
+    expect(meta.getAttribute('content')).toBe('#F4F0E7');
 
     meta.remove();
   });

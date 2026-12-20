@@ -48,7 +48,7 @@ describe('GC Hub-Style Web Push, Notification Preferences & Graceful Updates', (
     const manifest = await request(srv.app).get('/manifest.webmanifest').expect(200);
     expect(manifest.headers['content-type']).toContain('manifest+json');
     expect(manifest.body.display).toBe('standalone');
-    expect(manifest.body.theme_color).toBe('#000000');
+    expect(manifest.body.theme_color).toBe('#1B1A17');
   });
 
   it('generates VAPID key lazily, enforces SSRF allowlist, masks endpoints with 16-hex SHA-256, and updates notification prefs', async () => {

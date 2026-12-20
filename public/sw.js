@@ -12,8 +12,8 @@ self.addEventListener('activate', (event) => {
 const NO_CONNECTION_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>bits</title>
 <style>
-:root{color-scheme:light dark;--bg:#f4f4f6;--ink:#141413;--soft:#5b616d}
-@media (prefers-color-scheme:dark){:root{--bg:#000;--ink:#fff;--soft:#a5a8b0}}
+:root{color-scheme:light dark;--bg:#f4f0e7;--ink:#26241f;--soft:#4f4a40}
+@media (prefers-color-scheme:dark){:root{--bg:#1b1a17;--ink:#f2ede3;--soft:#beb6a7}}
 body{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;
 background:var(--bg);color:var(--ink);font:16px/1.45 -apple-system,system-ui,sans-serif;text-align:center}
 h1{font-size:21px;margin:0}p{margin:0;max-width:270px;color:var(--soft)}

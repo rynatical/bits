@@ -144,7 +144,7 @@ const PromptCountdownPill: React.FC<{
       className={`tap-area pointer-events-auto h-9 px-3 rounded-full backdrop-blur-xl border flex items-center gap-1.5 text-[12px] font-bold cursor-pointer transition-colors shadow-2xs ${
         hasUserAnswered
           ? currentSlideIsDarkMedia
-            ? 'bg-black/48 border-white/20 text-[#4ade80]'
+            ? 'bg-black/48 border-white/20 text-[#9AB38E]'
             : 'bg-[var(--bg-card)]/88 border-[var(--separator)] text-[var(--sage-accent)]'
           : windowOpen
             ? 'bg-[var(--warm-accent)] border-white/15 text-[var(--warm-accent-fg)] shadow-sm'
@@ -2032,7 +2032,7 @@ export function App() {
                     aria-label="Share a new Bit"
                     className={`tap-area w-9 h-9 rounded-full flex items-center justify-center shadow-sm cursor-pointer ${
                       currentSlideIsDarkMedia
-                        ? 'bg-white text-[#0a0a0a]'
+                        ? 'bg-[#f2ede3] text-[#1b1a17]'
                         : 'bg-[var(--accent)] text-[var(--accent-fg)]'
                     }`}
                   >

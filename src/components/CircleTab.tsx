@@ -35,7 +35,7 @@ export const CircleTab: React.FC<CircleTabProps> = ({
         }}
         className="w-full text-left relative overflow-hidden rounded-[26px] p-5 cursor-pointer shadow-md"
         style={{
-          background: 'linear-gradient(135deg, #101114 0%, #1C1E24 100%)',
+          background: 'linear-gradient(135deg, #25231E 0%, #322E27 100%)',
         }}
       >
         <div

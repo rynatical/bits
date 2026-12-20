@@ -18,115 +18,125 @@
 }
 
 :root {
-  /* Crisp Apple / GC Hub Neutral Light Mode (zero warm Claude cream!) */
-  --bg-grouped: #f4f4f6;
-  --bg-card: #ffffff;
-  --bg-secondary: #eaecef;
-  --bg-tertiary: #dde0e5;
-  --glass-bg: rgba(255, 255, 255, 0.72);
-  --glass-chrome: rgba(244, 244, 246, 0.78);
-  --glass-border: rgba(15, 23, 42, 0.08);
-  --glass-specular: inset 0 0.5px 0 rgba(255, 255, 255, 0.78);
-  --separator: rgba(15, 23, 42, 0.085);
-  --label-primary: #0f1115;
-  --label-secondary: #4d5461;
-  --label-tertiary: #646b78;
+  /* Matcha Oat Warm Light Mode (oat milk & warm cream surfaces) */
+  --bg-grouped: #f4f0e7;
+  --bg-card: #fbf8f1;
+  --bg-secondary: #ebe5d9;
+  --bg-tertiary: #dfd8c8;
+  --glass-bg: rgba(251, 248, 241, 0.78);
+  --glass-chrome: rgba(244, 240, 231, 0.82);
+  --glass-border: rgba(45, 43, 38, 0.09);
+  --glass-specular: inset 0 0.5px 0 rgba(255, 253, 247, 0.85);
+  --separator: rgba(45, 43, 38, 0.095);
+  --label-primary: #26241f;
+  --label-secondary: #4f4a40;
+  --label-tertiary: #635d51;
 
-  /* Primary interactive ink + dynamic active accent (default: Acid Lime) */
-  --accent: #0f1115;
-  --accent-fg: #ffffff;
-  --accent-soft: rgba(15, 17, 21, 0.075);
-  --warm-accent: #3f6a00;
-  --warm-accent-fg: #ffffff;
-  --warm-accent-dark: #c8f542;
-  --warm-accent-dark-fg: #0a0a0a;
-  --warm-tint: rgba(63, 106, 0, 0.11);
-  --sage-accent: #137a39;
-  --sage-tint: rgba(22, 163, 74, 0.11);
-  --danger: #c81e1e;
+  /* Primary interactive ink + dynamic active accent (default: Matcha Oat) */
+  --accent: #26241f;
+  --accent-fg: #fbf8f1;
+  --accent-soft: rgba(38, 36, 31, 0.075);
+  --warm-accent: #57704f;
+  --warm-accent-fg: #fbf8f1;
+  --warm-accent-dark: #9ab38e;
+  --warm-accent-dark-fg: #171c15;
+  --warm-tint: rgba(87, 112, 79, 0.13);
+  --sage-accent: #4c6645;
+  --sage-tint: rgba(76, 102, 69, 0.13);
+  --danger: #b43c32;
 
-  --shadow-card: 0 2px 14px rgba(15, 23, 42, 0.045), 0 0.5px 1px rgba(15, 23, 42, 0.05);
-  --shadow-float: 0 12px 32px rgba(15, 23, 42, 0.11), 0 2px 6px rgba(15, 23, 42, 0.05);
+  --shadow-card: 0 2px 14px rgba(38, 36, 31, 0.05), 0 0.5px 1px rgba(38, 36, 31, 0.06);
+  --shadow-float: 0 12px 32px rgba(38, 36, 31, 0.12), 0 2px 6px rgba(38, 36, 31, 0.06);
 }
 
-/* True OLED Black Mode (Default!) */
+/* Matcha Oat Warm Dark Mode (Default: toasted charcoal, softer than pure black) */
 :root[data-surface="oled"],
 .dark:not([data-surface]) {
-  --bg-grouped: #000000;
-  --bg-card: #0c0c0e;
-  --bg-secondary: #18181b;
-  --bg-tertiary: #26262a;
-  --glass-bg: rgba(20, 20, 24, 0.68);
-  --glass-chrome: rgba(0, 0, 0, 0.72);
-  --glass-border: rgba(255, 255, 255, 0.13);
-  --glass-specular: inset 0 0.5px 0 rgba(255, 255, 255, 0.22);
-  --separator: rgba(255, 255, 255, 0.095);
-  --label-primary: #f2f2f5;
-  --label-secondary: #9e9ea8;
-  --label-tertiary: #82828c;
+  --bg-grouped: #1b1a17;
+  --bg-card: #24221e;
+  --bg-secondary: #2f2c27;
+  --bg-tertiary: #3b3730;
+  --glass-bg: rgba(36, 34, 30, 0.74);
+  --glass-chrome: rgba(27, 26, 23, 0.78);
+  --glass-border: rgba(242, 237, 227, 0.11);
+  --glass-specular: inset 0 0.5px 0 rgba(242, 237, 227, 0.16);
+  --separator: rgba(242, 237, 227, 0.095);
+  --label-primary: #f2ede3;
+  --label-secondary: #beb6a7;
+  --label-tertiary: #9c9485;
 
-  --accent: #f2f2f5;
-  --accent-fg: #000000;
-  --accent-soft: rgba(255, 255, 255, 0.11);
-  --warm-accent: #c8f542;
-  --warm-accent-fg: #0a0a0a;
-  --warm-accent-dark: #c8f542;
-  --warm-accent-dark-fg: #0a0a0a;
-  --warm-tint: rgba(200, 245, 66, 0.15);
-  --sage-accent: #4ade80;
-  --sage-tint: rgba(74, 222, 128, 0.14);
-  --danger: #f87171;
+  --accent: #f2ede3;
+  --accent-fg: #1b1a17;
+  --accent-soft: rgba(242, 237, 227, 0.1);
+  --warm-accent: #9ab38e;
+  --warm-accent-fg: #171c15;
+  --warm-accent-dark: #9ab38e;
+  --warm-accent-dark-fg: #171c15;
+  --warm-tint: rgba(154, 179, 142, 0.16);
+  --sage-accent: #9ab38e;
+  --sage-tint: rgba(154, 179, 142, 0.15);
+  --danger: #eb8e85;
 
-  --shadow-card: 0 4px 22px rgba(0, 0, 0, 0.65), 0 0.5px 1px rgba(255, 255, 255, 0.06) inset;
-  --shadow-float: 0 14px 38px rgba(0, 0, 0, 0.78), 0 0.5px 1px rgba(255, 255, 255, 0.16) inset;
+  --shadow-card: 0 4px 22px rgba(15, 14, 11, 0.45), 0 0.5px 1px rgba(242, 237, 227, 0.06) inset;
+  --shadow-float: 0 14px 38px rgba(15, 14, 11, 0.58), 0 0.5px 1px rgba(242, 237, 227, 0.14) inset;
 }
 
-/* GC Hub Carbon Dark Mode (#0d0d0d base) */
+/* Soft Warm Carbon Dark Mode (#201e1a base) */
 :root[data-surface="carbon"] {
-  --bg-grouped: #0d0d0d;
-  --bg-card: #141414;
-  --bg-secondary: #1d1d1d;
-  --bg-tertiary: #2a2a2a;
-  --glass-bg: rgba(24, 24, 24, 0.74);
-  --glass-chrome: rgba(13, 13, 13, 0.78);
-  --glass-border: rgba(255, 255, 255, 0.11);
-  --glass-specular: inset 0 0.5px 0 rgba(255, 255, 255, 0.18);
-  --separator: #262626;
-  --label-primary: #ededed;
-  --label-secondary: #a3a3a3;
-  --label-tertiary: #868686;
+  --bg-grouped: #201e1a;
+  --bg-card: #292621;
+  --bg-secondary: #34302a;
+  --bg-tertiary: #403b34;
+  --glass-bg: rgba(41, 38, 33, 0.76);
+  --glass-chrome: rgba(32, 30, 26, 0.8);
+  --glass-border: rgba(242, 237, 227, 0.1);
+  --glass-specular: inset 0 0.5px 0 rgba(242, 237, 227, 0.14);
+  --separator: #36322c;
+  --label-primary: #f2ede3;
+  --label-secondary: #c2baa9;
+  --label-tertiary: #a1998a;
 
-  --accent: #ededed;
-  --accent-fg: #0d0d0d;
-  --accent-soft: rgba(255, 255, 255, 0.1);
-  --sage-accent: #4ade80;
-  --sage-tint: rgba(74, 222, 128, 0.14);
-  --danger: #f87171;
+  --accent: #f2ede3;
+  --accent-fg: #201e1a;
+  --accent-soft: rgba(242, 237, 227, 0.1);
+  --warm-accent: #9ab38e;
+  --warm-accent-fg: #171c15;
+  --warm-accent-dark: #9ab38e;
+  --warm-accent-dark-fg: #171c15;
+  --warm-tint: rgba(154, 179, 142, 0.16);
+  --sage-accent: #a2bc96;
+  --sage-tint: rgba(162, 188, 150, 0.15);
+  --danger: #ef958c;
 }
 
-/* Explicit Light Surface override (overrides .dark fallback if toggled) */
+/* Explicit Warm Light Surface override (overrides .dark fallback if toggled) */
 :root[data-surface="light"] {
-  --bg-grouped: #f4f4f6;
-  --bg-card: #ffffff;
-  --bg-secondary: #eaecef;
-  --bg-tertiary: #dde0e5;
-  --glass-bg: rgba(255, 255, 255, 0.72);
-  --glass-chrome: rgba(244, 244, 246, 0.78);
-  --glass-border: rgba(15, 23, 42, 0.08);
-  --glass-specular: inset 0 0.5px 0 rgba(255, 255, 255, 0.85);
-  --separator: rgba(15, 23, 42, 0.085);
-  --label-primary: #0f1115;
-  --label-secondary: #4d5461;
-  --label-tertiary: #646b78;
+  --bg-grouped: #f4f0e7;
+  --bg-card: #fbf8f1;
+  --bg-secondary: #ebe5d9;
+  --bg-tertiary: #dfd8c8;
+  --glass-bg: rgba(251, 248, 241, 0.78);
+  --glass-chrome: rgba(244, 240, 231, 0.82);
+  --glass-border: rgba(45, 43, 38, 0.09);
+  --glass-specular: inset 0 0.5px 0 rgba(255, 253, 247, 0.85);
+  --separator: rgba(45, 43, 38, 0.095);
+  --label-primary: #26241f;
+  --label-secondary: #4f4a40;
+  --label-tertiary: #635d51;
 
-  --accent: #0f1115;
-  --accent-fg: #ffffff;
-  --accent-soft: rgba(15, 17, 21, 0.075);
-  --sage-accent: #137a39;
-  --sage-tint: rgba(22, 163, 74, 0.11);
-  --danger: #c81e1e;
-  --shadow-card: 0 2px 14px rgba(15, 23, 42, 0.045), 0 0.5px 1px rgba(15, 23, 42, 0.05);
-  --shadow-float: 0 12px 32px rgba(15, 23, 42, 0.11), 0 2px 6px rgba(15, 23, 42, 0.05);
+  --accent: #26241f;
+  --accent-fg: #fbf8f1;
+  --accent-soft: rgba(38, 36, 31, 0.075);
+  --warm-accent: #57704f;
+  --warm-accent-fg: #fbf8f1;
+  --warm-accent-dark: #9ab38e;
+  --warm-accent-dark-fg: #171c15;
+  --warm-tint: rgba(87, 112, 79, 0.13);
+  --sage-accent: #4c6645;
+  --sage-tint: rgba(76, 102, 69, 0.13);
+  --danger: #b43c32;
+  --shadow-card: 0 2px 14px rgba(38, 36, 31, 0.05), 0 0.5px 1px rgba(38, 36, 31, 0.06);
+  --shadow-float: 0 12px 32px rgba(38, 36, 31, 0.12), 0 2px 6px rgba(38, 36, 31, 0.06);
 }
 
 :root {
@@ -226,14 +236,14 @@ body,
 }
 
 :root[data-platform="android"] .media-glass-btn {
-  background: rgba(12, 12, 14, 0.82);
-  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(27, 26, 23, 0.84);
+  border: 1px solid rgba(242, 237, 227, 0.22);
 }
 
 :root[data-platform="android"] .glass-pill {
   background: var(--bg-card);
   border: 1px solid var(--separator);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+  box-shadow: 0 4px 16px rgba(27, 26, 23, 0.22);
 }
 
 :root[data-platform="android"] .glass-chrome {

@@ -13,16 +13,16 @@ const GRIP_PX = 20;
 const SMALLEST_PX = 44;
 
 const BAR_COLORS = {
-  main: 'linear-gradient(90deg, #27272c 0%, #3d3d45 100%)',
-  overlay: 'linear-gradient(90deg, #334d14 0%, #4e7a18 100%)',
-  text: 'linear-gradient(90deg, #52525b 0%, #71717a 100%)',
-  sound: 'linear-gradient(90deg, #27684b 0%, #337a5a 100%)',
+  main: 'linear-gradient(90deg, #2e2b25 0%, #433f37 100%)',
+  overlay: 'linear-gradient(90deg, #43563c 0%, #5c7552 100%)',
+  text: 'linear-gradient(90deg, #565147 0%, #706a5e 100%)',
+  sound: 'linear-gradient(90deg, #345746 0%, #45705b 100%)',
 };
 const BADGE_COLORS = {
   main: 'bg-white/15 text-white',
   overlay: 'bg-[var(--warm-tint)] text-[var(--warm-accent-dark)]',
   text: 'bg-white/12 text-white/80',
-  sound: 'bg-[#2E7D5B]/30 text-[#66d4a3]',
+  sound: 'bg-[#45705b]/30 text-[#a5ccb8]',
 };
 
 /** Renders a subtle in-bar waveform from already-decoded audio peaks using canvas (zero extra decode, zero <img>). */

@@ -1082,7 +1082,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
       animate={{ x: 0 }}
       exit={{ x: '100%' }}
       transition={{ type: 'spring', stiffness: 360, damping: 36 }}
-      className="absolute inset-0 z-[58] bg-[#0d0d0c] text-white flex flex-col overflow-hidden"
+      className="absolute inset-0 z-[58] bg-[#1b1a17] text-white flex flex-col overflow-hidden"
     >
       <input
         ref={fileInputRef}
@@ -1241,7 +1241,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
                 exit={{ opacity: 0, y: -10, scale: 0.94 }}
                 transition={{ type: 'spring', stiffness: 460, damping: 32 }}
                 role="status"
-                className="pointer-events-auto flex items-center gap-2 pl-3.5 pr-1.5 py-1 rounded-full bg-[#1b1b1a]/95 border border-white/15 shadow-lg text-[12.5px] font-medium text-white max-w-full"
+                className="pointer-events-auto flex items-center gap-2 pl-3.5 pr-1.5 py-1 rounded-full bg-[#24221e]/95 border border-white/15 shadow-lg text-[12.5px] font-medium text-white max-w-full"
               >
                 <span className="truncate">Removed {removed.name}</span>
                 <motion.button
@@ -1463,7 +1463,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
               </div>
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 bottom-0 h-4 bg-gradient-to-t from-[#0d0d0c] to-transparent"
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-4 bg-gradient-to-t from-[#1b1a17] to-transparent"
               />
             </div>
 

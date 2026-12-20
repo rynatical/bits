@@ -6,7 +6,7 @@ interface BitsWordmarkProps {
 }
 
 /** The word "bits", whose "i" is a bar with its dot lifted off: one small bit separated from the whole. */
-export const BitsWordmark: React.FC<BitsWordmarkProps> = ({ fontSize = 16, accentColor = '#D45D3A' }) => (
+export const BitsWordmark: React.FC<BitsWordmarkProps> = ({ fontSize = 16, accentColor = '#57704F' }) => (
   <span
     style={{ fontSize }}
     className="inline-flex items-baseline font-display font-bold tracking-[-0.045em] leading-none select-none"

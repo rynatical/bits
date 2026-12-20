@@ -15,10 +15,10 @@ interface MobileShellProps {
 export const MobileShell: React.FC<MobileShellProps> = ({ children, surfaceMode }) => {
   const outerBg =
     surfaceMode === 'oled'
-      ? 'bg-[#000000]'
+      ? 'bg-[#151412]'
       : surfaceMode === 'carbon'
-        ? 'bg-[#0d0d0d]'
-        : 'bg-[#e8eaee]';
+        ? 'bg-[#191714]'
+        : 'bg-[#e7e1d5]';
   return (
     <MotionConfig reducedMotion="user">
       <div className={`fixed inset-0 w-full h-full overflow-hidden flex items-center justify-center ${outerBg}`}>
