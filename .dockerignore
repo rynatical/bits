@@ -1,0 +1,3 @@
+# The image only needs the entrypoint; keeps .env and data out of the build context.
+*
+!docker/entrypoint.sh

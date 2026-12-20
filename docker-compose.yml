@@ -1,0 +1,39 @@
+# Bits on Windows Docker Desktop (WSL2). Setup notes: docker/README.md
+name: bits
+
+services:
+  bits:
+    build: .
+    image: bits-server
+    container_name: bits-server
+    init: true
+    # An applied update exits with code 75; `always` brings the new version up.
+    restart: always
+    stop_grace_period: 20s
+    ports:
+      # This PC only. Phones come in through the HTTPS proxy, never over plain HTTP.
+      - "127.0.0.1:${BITS_HOST_PORT:-3010}:3000"
+    env_file:
+      - .env
+    environment:
+      HOST: 0.0.0.0
+      PORT: 3000
+      BITS_DATA_DIR: /data
+      BITS_TRUST_PROXY: "1"
+      BITS_SEED_DEMO: "0"
+    volumes:
+      # Named Linux volumes on purpose: SQLite WAL locking breaks on Windows (NTFS) bind mounts.
+      - bits_data:/data
+      - bits_app:/app
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 2g
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+volumes:
+  bits_data:
+    name: bits_data
+  bits_app:
+    name: bits_app
