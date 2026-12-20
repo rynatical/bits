@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { motion } from 'framer-motion';
+import { motion, useIsPresent } from 'framer-motion';
 import { Loader2 } from 'lucide-react';
 import { useBackLayer } from '../utils/backStack';
 import { plainError } from '../utils/plainError';
@@ -39,6 +39,10 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   useBackLayer(() => leave?.());
 
   const confirmed = useRef(false); // `busy` shows a moment later, too late for a quick second tap
+  const isPresent = useIsPresent();
+  const wasPresent = useRef(isPresent);
+  if (isPresent && !wasPresent.current) confirmed.current = false; // AnimatePresence re-entered before exit finished
+  wasPresent.current = isPresent;
   const confirm = async () => {
     if (confirmed.current) return;
     confirmed.current = true;

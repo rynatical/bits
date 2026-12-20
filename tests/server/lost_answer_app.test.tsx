@@ -85,8 +85,8 @@ describe('the app and the real server, when the answer gets lost', () => {
     const code = await codeOnScreen();
     expect(codeTroubleOf('ben')).toBe('missing');
     await doneWithCode('Done');
+    expect(await screen.findByRole('dialog', { name: 'Account' }, A_WHILE)).toBeInTheDocument();
     expect(codeTroubleOf('ben')).toBeNull();
-    expect(await screen.findByRole('dialog', { name: 'Account' })).toBeInTheDocument();
     asked.length = 0;
     await vi.waitFor(() => expect(asked.some((a) => a.includes('/api/live') && a.endsWith('200'))).toBe(true), A_WHILE);
     expect(await opensWith('/api/auth/login', { handle: 'ben', password: PASSWORD })).toBe(401);
