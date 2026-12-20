@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { rememberReplaced, stillOpens } from '../../server/replacedTokens.ts';
 import { cookiesOf, holdNext, PASSWORD, Person, World } from './world.ts';
 
 const NEXT = 'A new one 1';
@@ -228,6 +229,14 @@ describe('When the answer gets lost on its way and the app sends the same again'
     await unheard(w.ben, (who) => w.call(who, 'delete', '/api/auth/sessions'));
     await unheard(w.ben, (who) => w.call(who, 'post', '/api/auth/password').send({ currentPassword: PASSWORD, newPassword: NEXT, attemptId }));
     expect([await statusOf(oldest), await statusOf(oldest, '/api/auth/me')]).toEqual([409, 200]);
+  });
+
+  it('an old cookie never opens more than the strictest change since, whatever came after that', () => {
+    const [first, second, third, last] = [1, 2, 3, 4].map(() => crypto.randomUUID());
+    rememberReplaced(second, third, 'retry');
+    rememberReplaced(third, last, 'everything');
+    rememberReplaced(first, second, 'everything');
+    expect([first, second, third, last].map(stillOpens)).toEqual(['retry', 'retry', 'everything', 'everything']);
   });
 
   describe('a sign-up', () => {
