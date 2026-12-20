@@ -3,6 +3,7 @@ import React from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bitsApi } from '../../src/api/client.ts';
+import { CapturePreview } from '../../src/components/CapturePreview.tsx';
 import { DailyPromptViewer } from '../../src/components/DailyPromptViewer.tsx';
 import { FeedCard } from '../../src/components/FeedCard.tsx';
 import { ProfileView } from '../../src/components/ProfileView.tsx';
@@ -281,6 +282,35 @@ describe('video sound', () => {
 });
 
 describe('other full-screen places', () => {
+  it('shows a fresh capture exactly as the feed will, an uploaded sideways one included', () => {
+    const { container, rerender } = render(<CapturePreview key="a" photoUrl="data:image/jpeg;base64,up" />);
+    arrive(screen.getByAltText('Your photo') as HTMLImageElement, 1080, 1920);
+    expect(fitOf(container)).toBe('full-height');
+
+    rerender(<CapturePreview key="b" photoUrl="data:image/jpeg;base64,wide" />);
+    arrive(screen.getByAltText('Your photo') as HTMLImageElement, 1280, 720);
+    expect(fitOf(container)).toBe('full-width');
+    expect(screen.queryByRole('button', { name: /sound/i })).toBeNull();
+  });
+
+  it('plays a fresh recording with a sound button, and goes quiet while it is being posted', async () => {
+    const preview = (covered: boolean) => (
+      <CapturePreview photoUrl="data:image/jpeg;base64,poster" videoUrl="blob:clip" durationSec={4} covered={covered}>
+        <button type="button">Post it</button>
+      </CapturePreview>
+    );
+    const { container, rerender } = render(preview(false));
+    await settle();
+    const clip = videoOf(container, 'blob:clip');
+    expect(playing.has(clip)).toBe(true);
+    expect(screen.getByRole('button', { name: 'Post it' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Turn sound on' }));
+    expect(audible()).toEqual([clip]);
+    rerender(preview(true));
+    expect(audible()).toEqual([]);
+  });
+
   it('gives the profile lightbox the same shape rule and sound button', async () => {
     const post = videoPost('clip');
     vi.spyOn(bitsApi, 'getPostsBy').mockResolvedValue({

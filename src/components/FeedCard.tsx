@@ -300,7 +300,7 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
           )}
         </FullScreenMedia>
 
-        <div className="pointer-events-none absolute inset-x-0 top-0 h-48 bg-gradient-to-b from-black/72 via-black/54 to-transparent" />
+        <div className="pointer-events-none absolute inset-x-0 top-0 h-48 bg-gradient-to-b from-black/72 via-black/60 to-transparent" />
         <div className="pointer-events-none absolute inset-x-0 bottom-0 h-64 bg-gradient-to-t from-black/84 via-black/44 to-transparent" />
       </div>
 
@@ -316,7 +316,7 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
             >
               {author.isYou ? 'You' : author.name}
             </button>
-            <div className="flex items-center gap-1.5 text-[11.5px] text-white/90 flex-wrap">
+            <div className="flex items-center gap-1.5 text-[11.5px] text-white/95 flex-wrap">
               <span>{post.timestamp}</span>
               <span>·</span>
               <span>{badgeLabel}</span>
