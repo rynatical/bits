@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useState } from 'react';
 import { motion } from 'framer-motion';
 import { Loader2 } from 'lucide-react';
 import { plainError } from '../utils/plainError';
@@ -26,20 +26,16 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
 }) => {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const started = useRef(false);
   const leave = busy ? undefined : onClose;
   const box = useOverlayFocus(leave);
 
   const confirm = async () => {
-    if (started.current) return; // a second tap
-    started.current = true;
-    setBusy(true);
+    setBusy(true); // which also switches the button off, so a second tap does nothing
     setError(null);
     try {
       await onConfirm();
       onClose();
     } catch (err) {
-      started.current = false;
       setError(plainError(err));
       setBusy(false);
     }
