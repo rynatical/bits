@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { AuthedRequest } from './app.ts';
 import type { CaptionWriter } from './captions.ts';
 import { countVisibleComments, rememberWhoWasAnswered } from './comments.ts';
-import { areConnected, inTransaction } from './db.ts';
+import { areConnected, emptyWal, inTransaction } from './db.ts';
 import { circleWithSelf } from './handles.ts';
 import { kindOf } from './errorLog.ts';
 import type { MediaStorageManager } from './storage.ts';
@@ -68,6 +68,7 @@ export async function deleteWithMedia(
     }
   });
   await removeQueuedFiles(db, storage, files);
+  emptyWal(db);
 }
 
 export function queueRemoval(db: DatabaseSync, mediaKey: string) {

@@ -48,6 +48,7 @@ import {
   areConnected,
   checkpointAndCloseDatabase,
   DEFAULT_NOTIF_PREFS,
+  emptyWal,
   getCircleIds,
   inTransaction,
   openBitsDatabase,
@@ -333,6 +334,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     } catch (err) {
       console.error('[bits] Could not end old sign-ins:', kindAndPlace(err));
     }
+    emptyWal(db); // texts that were changed, invites that were cancelled
     removingFiles = removingFiles.then(tidyUpFiles);
     for (const [k, v] of pqcSessions) {
       if (v.expiresAt < now) {
