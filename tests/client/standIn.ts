@@ -147,11 +147,31 @@ const postAnswer = (p: PostSeed) => ({
   isOwnPost: p.authorId === server.me.id,
 });
 
+/** What the real server calls a conversation whose first comment is gone, or by somebody you do not know. */
+const nameOfThread = (topId: string) =>
+  `thread_${[...topId].map((letter) => letter.charCodeAt(0).toString(16)).join('').padStart(12, '0').slice(-12)}`;
+
+function answeredComment(id: string, { answeredBy }: Seed, all: Seed[]) {
+  const found = all.find((c) => c.id === id);
+  if (found && isKnown(found)) return { kind: 'visible', commentId: id, authorId: found.authorId };
+  return { kind: !found && known(answeredBy) ? 'deleted' : 'hidden' };
+}
+
+/** Somebody deletes a comment of theirs. The answers to it stay, and still know whom they answered. */
+export function deleteComment(postId: string, id: string) {
+  const gone = server.comments[postId].find((c) => c.id === id)!;
+  server.comments[postId] = server.comments[postId]
+    .filter((c) => c !== gone)
+    .map((c) => ((c.answers ?? c.replyToCommentId) === id ? { ...c, answeredBy: gone.authorId } : c));
+  happens('post.comments', { postId, authorId: findPost(postId)!.authorId });
+}
+
 /** `answers` is the very comment that was answered, `replyToCommentId` the first one of that conversation. */
 function commentAnswer(c: Seed, i: number, all: Seed[]) {
   const createdAt = c.createdAt ?? Date.now() - HOUR / 2 + i;
-  const target = c.answers ?? c.replyToCommentId;
-  const answered = all.find((other) => other.id === target);
+  const top = c.replyToCommentId;
+  const canSee = (id: string) => all.some((other) => other.id === id && isKnown(other));
+  const target = c.answers ?? top;
   const handles = [server.me, ...server.circle].map((p) => p.handle);
   const typed = [...String(c.text ?? '').matchAll(/(?<![a-z0-9_])@([a-z0-9_]{2,24})/gi)].map((m) => m[1].toLowerCase());
   return {
@@ -160,10 +180,9 @@ function commentAnswer(c: Seed, i: number, all: Seed[]) {
     type: c.type,
     text: c.text,
     mentions: [...new Set(typed)].filter((handle) => handles.includes(handle)),
-    threadId: c.threadId ?? c.replyToCommentId ?? c.id,
-    replyTo:
-      target && (answered ? { kind: 'visible', commentId: target, authorId: answered.authorId } : { kind: 'deleted' }),
-    replyToCommentId: c.replyToCommentId,
+    threadId: !top ? c.id : canSee(top) ? top : nameOfThread(top),
+    replyTo: target && answeredComment(target, c, all),
+    replyToCommentId: top && canSee(top) ? top : undefined,
     audioUrl: c.audioUrl,
     audioDurationSec: c.audioDurationSec,
     audioBars: c.audioBars,
@@ -478,8 +497,7 @@ export const routes: Record<string, (asked: Asked) => Answer> = {
   'DELETE /api/posts/:id/comments/:other': ({ id, other }) => {
     const refused = notYours(server.comments[id]?.find((c) => c.id === other), 'Comment');
     if (refused) return refused;
-    server.comments[id] = server.comments[id].filter((c) => c.id !== other);
-    happens('post.comments', { postId: id, authorId: findPost(id)!.authorId });
+    deleteComment(id, other);
     return ok({ ok: true, commentCount: commentsOf(id).length });
   },
 

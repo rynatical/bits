@@ -2,7 +2,7 @@ import { act } from '@testing-library/react';
 import { vi } from 'vitest';
 import { ask, resetServer, server } from './standIn.ts';
 
-export { happens, person, post, server, talk } from './standIn.ts';
+export { deleteComment, happens, person, post, server, talk } from './standIn.ts';
 
 /** Puts the stand-in where the app looks for the server: the app talks to it through fetch, as it does for real. */
 export function installServer() {

@@ -75,8 +75,11 @@ async function friendsShare() {
     world.comment(kim, photo, { type: 'audio', audioKey: await up('audio'), audioDurationSec: 3, audioBars: BARS })
   );
   const moving = await made(world.comment(kim, photo, { type: 'gif', gif: GIF }));
+  const cleos = await made(world.comment(cleo, photo, 'Nobody Sam knows'));
+  const toCleo = await made(world.comment(kim, photo, { type: 'text', text: 'To her', replyToCommentId: cleos }));
+  const toKim = await made(world.comment(kim, photo, { type: 'text', text: 'To myself', replyToCommentId: toCleo }));
   world.srv.db.prepare('DELETE FROM notifications').run();
-  real.ids = { sam: sam.id, kim: kim.id, photo, clip, voice, thought, hidden, hello, answer, spoken, moving };
+  real.ids = { sam: sam.id, kim: kim.id, photo, clip, voice, thought, hidden, hello, answer, spoken, moving, toCleo, toKim };
 
   resetServer();
   server.posts = [
@@ -93,10 +96,13 @@ async function friendsShare() {
     { id: 'c3', authorId: 'kim', type: 'text', text: 'And again', replyToCommentId: 'c1', createdAt: now },
     { id: 'c4', authorId: 'kim', type: 'audio', audioUrl: '/media/s.m4a', audioDurationSec: 3, audioBars: BARS, createdAt: now },
     { id: 'c5', authorId: 'kim', type: 'gif', gif: GIF, createdAt: now },
+    { id: 'c6', authorId: 'cleo', type: 'text', text: 'Nobody Sam knows', createdAt: now },
+    { id: 'c7', authorId: 'kim', type: 'text', text: 'To her', replyToCommentId: 'c6', createdAt: now },
+    { id: 'c9', authorId: 'kim', type: 'text', text: 'To myself', replyToCommentId: 'c6', answers: 'c7', createdAt: now },
   ];
   standIn.ids = {
     sam: 'sam', kim: 'kim', photo: 'p1', clip: 'p2', voice: 'p3', thought: 'p4', hidden: 'p9',
-    hello: 'c1', answer: 'c3', spoken: 'c4', moving: 'c5',
+    hello: 'c1', answer: 'c3', spoken: 'c4', moving: 'c5', toCleo: 'c7', toKim: 'c9',
   };
 }
 
@@ -249,6 +255,14 @@ const script: Array<Question | (() => Promise<void>)> = [
   q('DELETE /api/posts/{photo}/comments/{said}'),
   q('DELETE /api/posts/{photo}/comments/{said}'),
   q('DELETE /api/posts/{photo}/comments/{hello}'),
+  // The first comment of a conversation goes, and the answers to it stay together
+  q('POST /api/posts/{photo}/comments', (ids) => ({ type: 'text', text: 'Same', replyToCommentId: ids.mine }), ['under', commentId]),
+  q('POST /api/posts/{photo}/comments', (ids) => ({ type: 'text', text: 'Again', replyToCommentId: ids.under }), ['deeperStill', commentId]),
+  q('DELETE /api/posts/{photo}/comments/{mine}'),
+  q('GET /api/posts/{photo}/comments'),
+  q('POST /api/posts/{photo}/comments', (ids) => ({ type: 'text', text: 'Joining in', replyToCommentId: ids.under }), ['joined', commentId]),
+  q('POST /api/posts/{photo}/comments', (ids) => ({ type: 'text', text: 'Too late', replyToCommentId: ids.mine }), ['tooLate', commentId]),
+  q('GET /api/posts/{photo}/comments'),
 
   // The Daily Prompt
   q('GET /api/prompt/today'),
@@ -325,19 +339,26 @@ const BY_KIND = new Set(
     'avatarGradient metViaNfcDate secondsRemaining question enabled startHour endHour awakeHoursLabel todayState').split(' ')
 );
 
-/** An answer with the names of things instead of their ids, so both sides can be compared. */
-function readable(value: unknown, ids: Record<string, string>, field = ''): unknown {
+/**
+ * An answer with the names of things instead of their ids, so both sides can be compared. A conversation
+ * without a first comment has a made-up name: which comments share one counts, not what it is.
+ */
+function readable(value: unknown, ids: Record<string, string>, field = '', threads: string[] = []): unknown {
   if (value === null || value === undefined) return value;
-  if (Array.isArray(value)) return value.map((item) => readable(item, ids, field));
+  if (Array.isArray(value)) return value.map((item) => readable(item, ids, field, threads));
   if (typeof value === 'object') {
     return Object.fromEntries(
       Object.entries(value)
         .filter(([, v]) => v !== undefined)
         .sort(([a], [b]) => a.localeCompare(b))
-        .map(([k, v]) => [k, readable(v, ids, k)])
+        .map(([k, v]) => [k, readable(v, ids, k, threads)])
     );
   }
   if (BY_KIND.has(field)) return `(${typeof value})`;
+  if (field === 'threadId' && /^thread_\w{12}$/.test(String(value))) {
+    if (!threads.includes(String(value))) threads.push(String(value));
+    return `<thread ${threads.indexOf(String(value)) + 1}>`;
+  }
   if (typeof value !== 'string' || field === 'handle' || field === 'mentions') return value;
   const byLength = Object.entries(ids).sort(([, a], [, b]) => b.length - a.length);
   const named = byLength.reduce((text, [name, id]) => (text === id || /[/=]/.test(text) ? text.replace(id, `<${name}>`) : text), value);
