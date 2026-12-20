@@ -419,8 +419,8 @@ export const bitsApi = {
 
   // Web Push & Notification Preferences
   getPushKey: () => apiFetch<{ publicKey: string }>('/api/push/key', { cache: 'no-store' }),
-  getPushDevices: (here?: string | null) =>
-    apiFetch<{
+  getPushDevices: (here?: string | null, { atOnce = false } = {}) =>
+    (atOnce ? fetchOnce : apiFetch)<{
       devices: PushDeviceInfo[];
       here: {
         on: boolean;

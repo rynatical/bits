@@ -34,7 +34,7 @@ export async function linkPushToSignIn(userId: string): Promise<void> {
 /** Call before signing out. */
 export async function rememberPushBeforeSignOut(userId: string): Promise<void> {
   try {
-    const { here } = await bitsApi.getPushDevices(await getCurrentEndpointKey());
+    const { here } = await bitsApi.getPushDevices(await getCurrentEndpointKey(), { atOnce: true });
     if (here?.mine) localStorage.setItem(SIGNED_OUT_KEY, userId);
   } catch {
     // Signing out matters more

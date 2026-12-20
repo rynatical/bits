@@ -1,6 +1,6 @@
 import { act } from '@testing-library/react';
 import { vi } from 'vitest';
-import { ask, resetServer, server } from './standIn.ts';
+import { ask, loseAnswer, resetServer, server } from './standIn.ts';
 
 export { deleteComment, happens, person, post, server, talk } from './standIn.ts';
 
@@ -24,7 +24,8 @@ export function installServer() {
     if (server.restarting) return new Response('<html>502 Bad Gateway</html>', { status: 502 });
     const way = server.onTheWay?.(`${method} ${url}`);
     await way?.there;
-    const { status, body: answer } = server.instead[url.split('?')[0]] ?? ask(method, url, body);
+    const asked = way?.back && losses.has(way.back) ? loseAnswer : ask; // a cookie is lost with its answer
+    const { status, body: answer } = server.instead[url.split('?')[0]] ?? asked(method, url, body);
     await way?.back;
     return new Response(answer === undefined ? 'Cannot find that' : JSON.stringify(answer), {
       status,
@@ -34,7 +35,12 @@ export function installServer() {
 }
 
 /** For `server.onTheWay`: a request or an answer that is lost, or takes its time. */
-export const lost = () => Promise.reject(new TypeError('Failed to fetch'));
+export const lost = () => {
+  const loss = Promise.reject(new TypeError('Failed to fetch'));
+  losses.add(loss);
+  return loss;
+};
+const losses = new WeakSet<Promise<unknown>>();
 export const after = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));

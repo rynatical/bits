@@ -16,24 +16,14 @@ afterAll(() => {
   MotionGlobalConfig.skipAnimations = false;
 });
 let asked: { path: string; body: Record<string, string> }[];
-/** The password was changed and this phone has not heard of it: only sending that again ends this. */
-let between = false;
-const ONE_MOMENT = { error: 'One moment. Please try again.' };
-const STILL_OPEN = /^\/(healthz|api\/auth\/(me|password|login|register|recover|logout))/;
 beforeEach(() => {
   window.localStorage.clear();
   installServer();
   asked = [];
-  between = false;
   const app = globalThis.fetch;
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     if (init?.method === 'POST') asked.push({ path: url, body: init.body ? JSON.parse(String(init.body)) : {} });
-    if (between && !STILL_OPEN.test(url)) {
-      return new Response(JSON.stringify(ONE_MOMENT), { status: 409, headers: { 'x-bits-app': '1' } });
-    }
-    const answer = await app(url, init);
-    if (url === '/api/auth/password' && answer.ok) between = false;
-    return answer;
+    return app(url, init);
   });
   vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
 });
@@ -56,7 +46,8 @@ const bodies = (path: string) => asked.filter((a) => a.path === path).map((a) =>
 const ids = (path: string) => bodies(path).map((b) => b.attemptId);
 const inTheApp = () => screen.queryByRole('button', { name: 'Share a new Bit' });
 const error = () => screen.getByRole('alert');
-const CODE = 'BITS-AAAA-BBBB-CCCC-DDDD';
+/** The code on the screen has to be the one that works. */
+const seesTheCode = () => expect(screen.getByText(/^BITS(-[A-Z]{4}){4}$/)).toHaveTextContent(server.recoveryCode);
 const loseAnswersOf = (path: string) =>
   (server.onTheWay = (call) => (call === `POST ${path}` ? { back: lost() } : undefined));
 const noConnection = () => (server.onTheWay = () => ({ there: lost() }));
@@ -64,7 +55,7 @@ const connectionIsBack = () => (server.onTheWay = null);
 
 describe('signing in', () => {
   beforeEach(async () => {
-    server.instead['/api/auth/me'] = { status: 401, body: { error: 'Not signed in' } };
+    server.signedIn = false;
     await start();
     fill('Handle', 'sam');
     fill('Password', 'Password123!');
@@ -85,16 +76,24 @@ describe('signing in', () => {
 describe('creating an account', () => {
   const REGISTER = '/api/auth/register';
   beforeEach(async () => {
-    server.instead['/api/auth/me'] = { status: 401, body: { error: 'Not signed in' } };
-    server.instead['/healthz'] = { status: 200, body: { version: '1', firstAccount: true, writesCaptions: false } };
-    server.instead[REGISTER] = { status: 201, body: { user: person('sam', 'Sam'), recoveryCode: CODE, connectedWith: null } };
+    server.signedIn = false;
+    const ada = person('ada', 'Ada');
+    server.invitesFrom = { abc: ada };
+    server.instead['/api/nfc/invites/abc'] = { status: 200, body: { code: 'abc', label: 'Invite link', inviter: ada } };
+    window.history.replaceState(null, '', '/connect/abc');
     await start();
-    await tap('Create');
-    fill('Handle', 'sam');
+    await tap('Create account');
+    fill('Handle', 'sam2');
     fill('Display Name', 'Sam');
     fill('Password', 'Password123!');
   });
   const create = () => tap(/^Create Account/);
+  const openAgain = async () => {
+    cleanup();
+    server.signedIn = true;
+    window.history.replaceState(null, '', '/');
+    await start();
+  };
   const saveCode = async () => {
     fireEvent.click(screen.getByRole('checkbox'));
     await tap('Continue to bits');
@@ -105,7 +104,7 @@ describe('creating an account', () => {
     await create();
     connectionIsBack();
     await wait(3000);
-    expect(screen.getByText(CODE)).toBeInTheDocument();
+    seesTheCode();
     expect(ids(REGISTER)).toHaveLength(2);
     expect(ids(REGISTER)[0]).toMatch(/^[\w-]{16,64}$/);
     expect(ids(REGISTER)[1]).toBe(ids(REGISTER)[0]);
@@ -119,7 +118,7 @@ describe('creating an account', () => {
     expect(screen.getByLabelText('Handle')).toHaveAttribute('readonly');
     connectionIsBack();
     await tap('Try again');
-    expect(screen.getByText(CODE)).toBeInTheDocument();
+    seesTheCode();
     expect(new Set(ids(REGISTER)).size).toBe(1);
   });
 
@@ -132,7 +131,7 @@ describe('creating an account', () => {
     fireEvent(window, new Event('online'));
     expect(screen.getByRole('alert')).toHaveTextContent(before!); // nothing flickers while it tries
     await wait(300);
-    expect(screen.getByText(CODE)).toBeInTheDocument();
+    seesTheCode();
     const sent = ids(REGISTER).length;
     await wait(30_000);
     expect(ids(REGISTER)).toHaveLength(sent);
@@ -144,24 +143,22 @@ describe('creating an account', () => {
     await create();
     connectionIsBack();
     await wait(25_000);
-    expect(screen.getByText(CODE)).toBeInTheDocument();
+    seesTheCode();
     expect(new Set(ids(REGISTER)).size).toBe(1);
   });
 
   it('remembers that the code was never seen, when somebody gives up and signs in later', async () => {
-    fill('Handle', '@Sam');
+    fill('Handle', '@Sam2');
     loseAnswersOf(REGISTER);
     await create();
     await wait(5000);
     connectionIsBack();
-    cleanup();
-    delete server.instead['/api/auth/me'];
-    await start();
+    await openAgain();
     expect(screen.getByText(/You have no saved recovery code/)).toBeInTheDocument();
   });
 
   it('is another attempt once something was changed', async () => {
-    server.instead[REGISTER] = { status: 409, body: { error: 'That handle is already taken' } };
+    fill('Handle', 'ada');
     await create();
     expect(error()).toHaveTextContent('That handle is already taken');
     fill('Handle', 'sam2');
@@ -181,24 +178,26 @@ describe('creating an account', () => {
   });
 
   it('does not let go of the recovery code by going back', async () => {
+    window.history.replaceState({ page: 'before' }, '');
+    window.history.pushState(null, '');
     await create();
-    await act(async () => {
-      window.history.back();
-      await vi.advanceTimersByTimeAsync(1000);
-    });
-    expect(screen.getByText(CODE)).toBeInTheDocument();
+    for (let i = 0; i < 2; i++) {
+      await act(async () => {
+        window.history.back();
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      seesTheCode();
+      expect(window.history.state).not.toHaveProperty('page'); // still in bits
+    }
   });
 
   it('reminds you of the recovery code when the app was closed before it was saved', async () => {
     await create();
-    expect(JSON.stringify(window.localStorage)).not.toContain(CODE); // only that it is missing
-    cleanup();
-    delete server.instead['/api/auth/me'];
-    await start();
+    expect(JSON.stringify(window.localStorage)).not.toContain(server.recoveryCode); // only that it is missing
+    await openAgain();
     expect(error()).toHaveTextContent('You have no saved recovery code. Without one nobody can let you back in if you forget your password.');
     await tap('Make one');
     expect(screen.getByRole('dialog', { name: 'New recovery code' })).toBeInTheDocument();
-    server.instead['/api/auth/recovery-code'] = { status: 200, body: { recoveryCode: CODE } };
     fill('Password', 'Password123!');
     await tap('Make a new code');
     fireEvent.click(screen.getByRole('checkbox'));
@@ -211,9 +210,7 @@ describe('creating an account', () => {
   it('says nothing about the code once it was saved', async () => {
     await create();
     await saveCode();
-    cleanup();
-    delete server.instead['/api/auth/me'];
-    await start();
+    await openAgain();
     expect(inTheApp()).toBeInTheDocument();
     expect(screen.queryByText(/no saved recovery code/)).toBeNull();
   });
@@ -222,23 +219,21 @@ describe('creating an account', () => {
 describe('a forgotten password', () => {
   const RECOVER = '/api/auth/recover';
   beforeEach(async () => {
-    server.instead['/api/auth/me'] = { status: 401, body: { error: 'Not signed in' } };
-    server.instead[RECOVER] = { status: 200, body: { user: person('sam', 'Sam'), recoveryCode: CODE } };
+    server.signedIn = false;
     await start();
     await tap('Forgot password');
     fill('Handle', 'sam');
-    fill(/recovery code/i, 'BITS-1');
-    fill(/new password/i, 'Password123!');
+    fill(/recovery code/i, server.recoveryCode);
+    fill(/new password/i, 'the new one');
   });
   const reset = () => tap(/^Reset Password/);
 
   it('is sent again by itself with the same id, and the code of the last answer is shown', async () => {
     loseAnswersOf(RECOVER);
     await reset();
-    server.instead[RECOVER] = { status: 200, body: { user: person('sam', 'Sam'), recoveryCode: 'BITS-LAST' } };
     connectionIsBack();
     await wait(3000);
-    expect(screen.getByText('BITS-LAST')).toBeInTheDocument();
+    seesTheCode();
     expect(ids(RECOVER)).toHaveLength(2);
     expect(ids(RECOVER)[0]).toMatch(/^[\w-]{16,64}$/);
     expect(ids(RECOVER)[1]).toBe(ids(RECOVER)[0]);
@@ -252,15 +247,15 @@ describe('a forgotten password', () => {
     expect(screen.getByLabelText(/new password/i)).toHaveAttribute('readonly');
     connectionIsBack();
     await wait(5000);
-    expect(screen.getByText(CODE)).toBeInTheDocument();
+    seesTheCode();
     expect(new Set(ids(RECOVER)).size).toBe(1);
   });
 
   it('is another attempt with another code', async () => {
-    server.instead[RECOVER] = { status: 401, body: { error: 'Invalid handle or recovery code' } };
+    fill(/recovery code/i, 'BITS-1');
     await reset();
     expect(error()).toHaveTextContent('Invalid handle or recovery code');
-    fill(/recovery code/i, 'BITS-2');
+    fill(/recovery code/i, server.recoveryCode);
     await reset();
     expect(ids(RECOVER)).toHaveLength(2);
     expect(ids(RECOVER)[1]).not.toBe(ids(RECOVER)[0]);
@@ -269,9 +264,6 @@ describe('a forgotten password', () => {
 
 describe('your account', () => {
   const PASSWORD = '/api/auth/password';
-  const changed = (recoveryCode?: string) => ({
-    status: 200, body: { ok: true, signedOut: 0, invitesCancelled: 0, waitingCancelled: 0, recoveryCode },
-  });
   const open = async (row: string | RegExp) => {
     await start();
     await tap('Profile');
@@ -281,25 +273,23 @@ describe('your account', () => {
   };
   const newPassword = async () => {
     await open('Password');
-    fill('Current password', 'the old one');
+    fill('Current password', 'Password123!');
     fill('New password', 'the new one');
   };
 
   it('a new password is sent again by itself with the same id, and ends with the new code', async () => {
-    server.instead[PASSWORD] = changed(CODE);
     await newPassword();
     loseAnswersOf(PASSWORD);
     await tap('Change password');
     connectionIsBack();
     await wait(3000);
-    expect(screen.getByText(CODE)).toBeInTheDocument();
+    seesTheCode();
     expect(ids(PASSWORD)).toHaveLength(2);
     expect(ids(PASSWORD)[0]).toMatch(/^[\w-]{16,64}$/);
     expect(ids(PASSWORD)[1]).toBe(ids(PASSWORD)[0]);
   });
 
   it('a new password that nobody knows about stays open for another try, and asks before it is left', async () => {
-    server.instead[PASSWORD] = changed(CODE);
     await newPassword();
     loseAnswersOf(PASSWORD);
     await tap('Change password');
@@ -311,36 +301,67 @@ describe('your account', () => {
     await tap('Stay here');
     connectionIsBack();
     await tap('Try again');
-    expect(screen.getByText(CODE)).toBeInTheDocument();
+    seesTheCode();
     expect(new Set(ids(PASSWORD)).size).toBe(1);
   });
 
   it('lets everything else wait quietly until it was sent again', async () => {
-    server.instead[PASSWORD] = changed(CODE);
     await newPassword();
-    between = true;
     loseAnswersOf(PASSWORD);
     await tap('Change password');
     await wait(60_000);
     expect(screen.getAllByRole('alert')).toHaveLength(1); // only what the page itself says
     expect(document.body).not.toHaveTextContent(/You were signed out|Sign in|One moment/);
-    between = false;
     connectionIsBack();
     await wait(5000);
-    expect(screen.getByText(CODE)).toBeInTheDocument();
+    seesTheCode();
     fireEvent.click(screen.getByRole('checkbox'));
     await tap('Done');
     await wait(10_000);
     expect(screen.getByRole('dialog', { name: 'Account' })).toBeInTheDocument();
   });
 
-  it('another password is another attempt', async () => {
-    server.instead[PASSWORD] = { status: 403, body: { error: 'That password is not right', code: 'WRONG_PASSWORD' } };
+  it('is not deleted while this phone does not know its password: first comes the sign-in', async () => {
     await newPassword();
+    loseAnswersOf(PASSWORD);
+    await tap('Change password');
+    await wait(5000);
+    await tap('Back');
+    await tap('Leave');
+    await tap('Delete account');
+    fill('Password', 'the new one');
+    await tap("Can't hold? Type instead");
+    fill('Type sam to confirm', 'sam');
+    await tap('Delete');
+    await wait(15_000);
+    expect(screen.getByText('Your password was changed. Sign in with the new one.')).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(/was deleted|One moment/);
+    expect(server.signedIn).toBe(true); // the account is still there
+  });
+
+  it('can be signed out of at once while this phone does not know its password', async () => {
+    await newPassword();
+    loseAnswersOf(PASSWORD);
+    await tap('Change password');
+    await wait(5000);
+    await tap('Close');
+    await tap('Leave');
+    await tap('Profile');
+    await tap('Preferences');
+    await tap('Sign Out');
+    await wait(500);
+    expect(server.signedIn).toBe(false);
+    expect(screen.getByPlaceholderText('yourname')).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(/notification/i); // they end here, and nothing promises them back
+  });
+
+  it('another password is another attempt', async () => {
+    await newPassword();
+    fill('Current password', 'not this one');
     await tap('Change password');
     expect(error()).toHaveTextContent('That password is not right');
     expect(bodies(PASSWORD)).toHaveLength(1); // a clear answer is not asked for twice
-    fill('Current password', 'the right one');
+    fill('Current password', 'Password123!');
     await tap('Change password');
     expect(ids(PASSWORD)[1]).not.toBe(ids(PASSWORD)[0]);
   });
@@ -378,9 +399,8 @@ describe('your account', () => {
   });
 
   it('a new recovery code that never arrived: says that the old one may be dead, and remembers it', async () => {
-    server.instead['/api/auth/recovery-code'] = { status: 200, body: { recoveryCode: CODE } };
     await open('New recovery code');
-    fill('Password', 'the old one');
+    fill('Password', 'Password123!');
     loseAnswersOf('/api/auth/recovery-code');
     await tap('Make a new code');
     expect(error()).toHaveTextContent('Your old code may not work any more. Make a new one before you go.');
@@ -395,7 +415,7 @@ describe('your account', () => {
 
   it('is known to be deleted also when the answer got lost', async () => {
     await open('Delete account');
-    fill('Password', 'the old one');
+    fill('Password', 'Password123!');
     loseAnswersOf('/api/account/delete');
     await tap("Can't hold? Type instead");
     fill('Type sam to confirm', 'sam');
@@ -412,12 +432,11 @@ describe('a password that was changed without this phone hearing of it', () => {
 
   it('asks for the new one after the app was closed, and keeps what was not posted yet', async () => {
     window.localStorage.setItem(DRAFT, '{"text":"Half a thought"}');
-    between = true;
+    server.unheardSince = Date.now();
     render(<App />);
     await wait(20_000);
     expect(screen.getByText(NOTE)).toBeInTheDocument();
     expect(window.localStorage.getItem(DRAFT)).not.toBeNull();
-    between = false;
     fill('Handle', 'sam');
     fill('Password', 'the new one');
     await tap('Sign In');
@@ -427,16 +446,16 @@ describe('a password that was changed without this phone hearing of it', () => {
 
   it('asks for the new one when nobody sends it again', async () => {
     await start();
-    between = true;
+    server.unheardSince = Date.now();
     await wait(30_000);
     expect(screen.getByText(NOTE)).toBeInTheDocument();
   });
 
   it('goes on as if nothing was when it is sent again in time, on another page of the app', async () => {
     await start();
-    between = true;
+    server.unheardSince = Date.now();
     await wait(7000);
-    between = false;
+    server.unheardSince = null;
     await wait(10_000);
     expect(inTheApp()).toBeInTheDocument();
     expect(document.body).not.toHaveTextContent(/One moment|signed out/);
