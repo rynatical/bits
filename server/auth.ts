@@ -2,6 +2,14 @@ import crypto from 'node:crypto';
 import type { Request, Response } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import { cancelAllInvites } from './friends.ts';
+import {
+  latestOf,
+  mayBeOnItsWay,
+  newTokenArrived,
+  rememberReplaced,
+  stillOpens,
+  type StillOpens,
+} from './replacedTokens.ts';
 
 const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 export const SESSION_COOKIE_NAME = 'bits_session';
@@ -138,11 +146,14 @@ export interface SessionUserRow {
   session_expires_at?: number;
 }
 
-export function getAuthenticatedUser(db: DatabaseSync, req: Request): SessionUserRow | null {
+/** `forRetry` is only for what an old token opens while the answer with the new one may be lost. */
+export function getAuthenticatedUser(db: DatabaseSync, req: Request, forRetry = false): SessionUserRow | null {
   const token = extractSessionToken(req);
   if (!token) return null;
 
-  const tokenHash = hashSessionToken(token);
+  const opens = stillOpens(hashSessionToken(token));
+  if (opens === 'nothing' || (opens === 'retry' && !forRetry)) return null;
+  const tokenHash = sessionHashOf(req);
   const now = Date.now();
   const row = db
     .prepare(
@@ -160,7 +171,8 @@ export function getAuthenticatedUser(db: DatabaseSync, req: Request): SessionUse
     return null;
   }
 
-  if (req.headers['x-bits-background'] !== '1') {
+  newTokenArrived(hashSessionToken(token));
+  if (opens === 'everything' && req.headers['x-bits-background'] !== '1') {
     db.prepare('UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?').run(now, tokenHash);
   }
   return row;
@@ -171,40 +183,33 @@ export function renewSession(db: DatabaseSync, req: Request, res: Response, expi
   const until = Date.now() + SESSION_TTL_MS;
   const token = extractSessionToken(req);
   if (!token || until - expiresAt < 24 * 60 * 60 * 1000) return;
+  if (sessionHashOf(req) !== hashSessionToken(token)) return; // the cookie with the new one must not be overwritten
   db.prepare('UPDATE sessions SET expires_at = ? WHERE token_hash = ?').run(until, hashSessionToken(token));
   if (parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME] === token) setSessionCookie(res, token, secure);
 }
 
-/** How long a phone may take to hear about its new token. */
-const REPLACED_MS = 60_000;
-/** Tokens that a device got a new one for just now. They open nothing any more. */
-const justReplaced = new Map<string, { next: string; until: number }>();
-
-/** Gives a device a new token for the same sign-in, so that a copy of the one it had is worthless at once. */
-export function replaceToken(db: DatabaseSync, tokenHash: string): string {
+/**
+ * Gives a device a new token for the same sign-in, so that a copy of the one it had is worthless.
+ * `oldOpens` is for when the answer gets lost: what the old one still opens until the new one is used.
+ */
+export function replaceToken(db: DatabaseSync, tokenHash: string, oldOpens: StillOpens): string {
   const token = crypto.randomBytes(32).toString('base64url');
   const next = hashSessionToken(token);
   db.prepare('UPDATE sessions SET token_hash = ? WHERE token_hash = ?').run(next, tokenHash);
   db.prepare('UPDATE push_subscriptions SET session_hash = ? WHERE session_hash = ?').run(next, tokenHash);
-  for (const [old, { until }] of justReplaced) if (until < Date.now()) justReplaced.delete(old);
-  justReplaced.set(tokenHash, { next, until: Date.now() + REPLACED_MS });
+  rememberReplaced(tokenHash, next, oldOpens);
   return token;
 }
 
-/**
- * Something this device sent while its new token was still on the way. Not signed in, but not signed
- * out either: the app would show the sign-in screen.
- */
-export function tokenWasJustReplaced(req: Request): boolean {
-  return (justReplaced.get(hashSessionToken(extractSessionToken(req) ?? ''))?.until ?? 0) >= Date.now();
-}
+/** The sign-in a request came with. This device can have got a new token for it since. */
+export const sessionHashOf = (req: Request) => latestOf(hashSessionToken(extractSessionToken(req) ?? ''));
 
-/** The sign-in a request came with. During slow work the device can have got a new token for it. */
-export function sessionHashOf(req: Request): string {
-  let hash = hashSessionToken(extractSessionToken(req) ?? '');
-  while (justReplaced.has(hash)) hash = justReplaced.get(hash)!.next;
-  return hash;
-}
+/**
+ * Sent with the old token while the new one may still be on its way. Not signed in, but not signed out
+ * either: the app would show the sign-in screen.
+ */
+export const isBetweenTokens = (db: DatabaseSync, req: Request) =>
+  mayBeOnItsWay(hashSessionToken(extractSessionToken(req) ?? '')) && isStillSignedIn(db, req);
 
 /** For work that began signed in and took a moment: whether this device still is. */
 export function isStillSignedIn(db: DatabaseSync, req: Request): boolean {

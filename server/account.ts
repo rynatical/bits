@@ -1,14 +1,17 @@
 import type { Express, RequestHandler, Response } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import type { AuthedRequest } from './app.ts';
+import { Attempts, attemptIdOf } from './attempts.ts';
 import {
   clearSessionCookie,
   describeDevice,
   endOtherSessions,
   endSession,
   generateRecoveryCode,
-  isStillSignedIn,
+  getAuthenticatedUser,
   hashSecretAsync,
+  hashSessionToken,
+  isStillSignedIn,
   lockOthersOut,
   replaceToken,
   sessionHashOf,
@@ -20,6 +23,7 @@ import { rememberWhoWasAnswered } from './comments.ts';
 import { getCircleIds, inTransaction, orderedPair } from './db.ts';
 import { deleteWithMedia, mediaOf } from './deletion.ts';
 import { retireHandle } from './handles.ts';
+import { latestOf } from './replacedTokens.ts';
 import type { MediaStorageManager } from './storage.ts';
 import type { LiveEventBus } from './updates.ts';
 
@@ -29,6 +33,7 @@ interface Context {
   bus: LiveEventBus;
   limiter: SlidingWindowLimiter;
   requireAuth: RequestHandler;
+  requireAuthOrRetry: RequestHandler;
   isSecureReq: (req: AuthedRequest) => boolean;
 }
 
@@ -41,7 +46,8 @@ export function cleanDisplayName(raw: string): string {
   return /[^\s\p{Cf}]/u.test(name) ? name : '';
 }
 
-export function mountAccountRoutes(app: Express, { db, storage, bus, limiter, requireAuth, isSecureReq }: Context) {
+export function mountAccountRoutes(app: Express, context: Context) {
+  const { db, storage, bus, limiter, requireAuth, requireAuthOrRetry, isSecureReq } = context;
   const passwordHashOf = (userId: string) =>
     (db.prepare('SELECT password_hash FROM users WHERE id = ?').get(userId) as { password_hash: string } | undefined)
       ?.password_hash;
@@ -66,19 +72,22 @@ export function mountAccountRoutes(app: Express, { db, storage, bus, limiter, re
     return true;
   }
 
+  function isGuessing(req: AuthedRequest, res: Response): boolean {
+    const rl = limiter.check(`password:${req.user!.id}`, 10, 60_000);
+    if (rl.allowed) return false;
+    res
+      .status(429)
+      .setHeader('Retry-After', String(rl.retryAfterSec))
+      .json({ error: 'Too many attempts. Wait a minute and try again.' });
+    return true;
+  }
+
   /**
    * Asks for the password again and returns the hash it matched, or null after refusing. One limit
    * for every route that does, so none of them helps guessing.
    */
   async function confirmPassword(req: AuthedRequest, res: Response, password: unknown): Promise<string | null> {
-    const rl = limiter.check(`password:${req.user!.id}`, 10, 60_000);
-    if (!rl.allowed) {
-      res
-        .status(429)
-        .setHeader('Retry-After', String(rl.retryAfterSec))
-        .json({ error: 'Too many attempts. Wait a minute and try again.' });
-      return null;
-    }
+    if (isGuessing(req, res)) return null;
     const stored = passwordHashOf(req.user!.id);
     if (!stored || !(await verifySecretAsync(typeof password === 'string' ? password : '', stored))) {
       refusePassword(res);
@@ -87,33 +96,78 @@ export function mountAccountRoutes(app: Express, { db, storage, bus, limiter, re
     return isStillAllowed(req, res, stored) ? stored : null;
   }
 
-  app.post('/api/auth/password', requireAuth, async (req: AuthedRequest, res) => {
+  /** `passwords` is a hash of the old and the new one together, so that a retry can be told from a guess */
+  const changes = new Attempts<{
+    tokenHash: string;
+    passwords: string;
+    passwordHash: string;
+    hasCode: boolean;
+    ended: ReturnType<typeof lockOthersOut>;
+  }>();
+
+  app.post('/api/auth/password', requireAuthOrRetry, (req: AuthedRequest, res) => {
+    const id = attemptIdOf(req);
+    const attempt = id && `${req.user!.id}:${id}`;
+    return changes.inTurn(attempt, () => changePassword(req, res, attempt));
+  });
+
+  async function changePassword(req: AuthedRequest, res: Response, attempt: string | undefined) {
     res.setHeader('Cache-Control', 'no-store');
     const next = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
     if (next.length < 8 || next.length > 128) {
       res.status(400).json({ error: 'The new password needs 8 to 128 characters' });
       return;
     }
+    const passwords = JSON.stringify([req.body?.currentPassword, next]);
+    const recoveryCode = generateRecoveryCode();
+    const setCode = (codeHash: string) =>
+      db
+        .prepare("UPDATE users SET recovery_code_hash = ? WHERE id = ? AND recovery_code_hash <> ''")
+        .run(codeHash, req.user!.id);
+
+    const done = changes.get(attempt);
+    const isRetry = done && latestOf(done.tokenHash) === sessionHashOf(req); // from the device that did it
+    if (isRetry) {
+      if (isGuessing(req, res)) return;
+      if (await verifySecretAsync(passwords, done.passwords)) {
+        const codeHash = await hashSecretAsync(recoveryCode);
+        if (!isStillAllowed(req, res, done.passwordHash)) return;
+        const token = inTransaction(db, () => {
+          if (done.hasCode) setCode(codeHash); // nobody saw the last one
+          return replaceToken(db, sessionHashOf(req), 'retry');
+        });
+        setSessionCookie(res, token, isSecureReq(req));
+        res.json({ ok: true, ...done.ended, ...(done.hasCode && { recoveryCode }) });
+        return;
+      }
+    }
+    if (!getAuthenticatedUser(db, req)) {
+      // The old token is only good for a retry
+      if (isRetry) refusePassword(res);
+      else requireAuth(req, res, () => {});
+      return;
+    }
+
     const checked = await confirmPassword(req, res, req.body?.currentPassword);
     if (!checked) return;
-    const recoveryCode = generateRecoveryCode();
-    const [hash, codeHash] = await Promise.all([hashSecretAsync(next), hashSecretAsync(recoveryCode)]);
+    const [hash, codeHash, passwordsHash] = await Promise.all(
+      [next, recoveryCode, ...(attempt ? [passwords] : [])].map((secret) => hashSecretAsync(secret))
+    );
     if (!isStillAllowed(req, res, checked)) return;
     const { ended, hasCode, token } = inTransaction(db, () => {
       db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, req.user!.id);
-      // Whoever knew the old password may have made the recovery code
-      const renewed = db
-        .prepare("UPDATE users SET recovery_code_hash = ? WHERE id = ? AND recovery_code_hash <> ''")
-        .run(codeHash, req.user!.id);
+      const renewed = setCode(codeHash); // whoever knew the old password may have made the one before
       return {
         ended: lockOthersOut(db, req.user!.id, sessionHashOf(req)),
         hasCode: Number(renewed.changes) > 0,
-        token: replaceToken(db, sessionHashOf(req)),
+        token: replaceToken(db, sessionHashOf(req), attempt ? 'retry' : 'nothing'),
       };
     });
+    const tokenHash = hashSessionToken(token);
+    changes.set(attempt, { tokenHash, passwords: passwordsHash, passwordHash: hash, hasCode, ended });
     setSessionCookie(res, token, isSecureReq(req));
     res.json({ ok: true, ...ended, ...(hasCode && { recoveryCode }) });
-  });
+  }
 
   app.post('/api/auth/recovery-code', requireAuth, async (req: AuthedRequest, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -157,7 +211,8 @@ export function mountAccountRoutes(app: Express, { db, storage, bus, limiter, re
   app.delete('/api/auth/sessions', requireAuth, (req: AuthedRequest, res) => {
     const { signedOut, token } = inTransaction(db, () => ({
       signedOut: endOtherSessions(db, req.user!.id, sessionHashOf(req)),
-      token: replaceToken(db, sessionHashOf(req)), // a copy of this device's cookie is another device too
+      // A copy of this device's cookie is another device too
+      token: replaceToken(db, sessionHashOf(req), 'everything'),
     }));
     setSessionCookie(res, token, isSecureReq(req));
     res.json({ ok: true, signedOut });
