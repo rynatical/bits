@@ -17,27 +17,32 @@ import {
   Users,
 } from 'lucide-react';
 import { ApiUser, apiUserToFriend, bitsApi, BitsApiError } from './api/client';
-import { AccountSheet } from './components/AccountSheet';
-import { ActivitySheet, UnreadDot } from './components/ActivitySheet';
+import { UnreadDot } from './components/ActivitySheet';
 import { AuthView } from './components/AuthView';
 import { BitsWordmark } from './components/BitsLogos';
-import { CircleTab } from './components/CircleTab';
-import { CommentsSheet, NewComment } from './components/CommentsSheet';
-import { ComposeSheet } from './components/ComposeSheet';
-import { DailyPromptViewer } from './components/DailyPromptViewer';
-import { FeedCard } from './components/FeedCard';
-import { FriendMenu } from './components/FriendMenu';
+import { NewComment } from './components/CommentsSheet';
+import {
+  AccountSheet,
+  ActivitySheet,
+  CircleTab,
+  CommentsSheet,
+  ComposeSheet,
+  DailyPromptViewer,
+  FeedCard,
+  FriendMenu,
+  NfcConnectSheet,
+  OpenInvitesSheet,
+  PostMenu,
+  ProfileView,
+  PromptAnswerSheet,
+  SettingsSheet,
+  VideoStudioPage,
+} from './components/guarded';
 import { LandingPage } from './components/LandingPage';
 import { MobileShell } from './components/MobileShell';
-import { NfcConnectSheet } from './components/NfcConnectSheet';
 import { NfcInviteView } from './components/NfcInviteView';
-import { OpenInvitesSheet } from './components/OpenInvitesSheet';
-import { PostMenu } from './components/PostMenu';
-import { ProfileView } from './components/ProfileView';
-import { PromptAnswerSheet } from './components/PromptAnswerSheet';
 import { PullToRefresh, RefreshTitle } from './components/PullToRefresh';
-import { SettingsSheet } from './components/SettingsSheet';
-import { StudioEdits, VideoStudioPage } from './components/VideoStudioPage';
+import { StudioEdits } from './components/VideoStudioPage';
 import {
   applyBitsThemeToRoot,
   DEFAULT_PALETTE_ID,
