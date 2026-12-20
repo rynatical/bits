@@ -57,7 +57,7 @@ export const CommentRow: React.FC<CommentRowProps> = ({
     >
       <div className={nested ? 'ml-9 pl-3 border-l border-[var(--separator)]' : ''}>
         <div
-          className={`relative flex items-start gap-2.5 pb-3.5 before:absolute before:-inset-x-2 before:-top-1.5 before:bottom-1.5 before:rounded-[14px] before:transition-colors before:duration-500 ${
+          className={`relative isolate flex items-start gap-2.5 pb-3.5 before:pointer-events-none before:absolute before:-inset-x-2 before:-top-1.5 before:bottom-1.5 before:rounded-[14px] before:transition-colors before:duration-500 ${
             lit ? 'before:bg-[var(--warm-tint)]' : 'before:bg-transparent'
           }`}
         >
@@ -97,11 +97,12 @@ export const CommentRow: React.FC<CommentRowProps> = ({
               <Content comment={comment} friendsMap={friendsMap} onSelectFriend={onSelectFriend} />
             </div>
 
+            {/* Reply can be touched over the end of the words, but not over a recording or a mention */}
             <div className="mt-1 flex">
               <button
                 type="button"
                 onClick={onReply}
-                className="relative after:absolute after:-inset-x-2 after:-top-1.5 after:-bottom-3 text-[12px] leading-4 font-semibold text-[var(--label-secondary)] hover:text-[var(--label-primary)] cursor-pointer"
+                className="relative after:absolute after:-inset-x-2 after:-top-5 after:-bottom-3.5 text-[12px] leading-4 font-semibold text-[var(--label-secondary)] hover:text-[var(--label-primary)] cursor-pointer"
               >
                 Reply
               </button>
@@ -127,12 +128,14 @@ const Content: React.FC<Pick<CommentRowProps, 'comment' | 'friendsMap' | 'onSele
   }
   if (comment.type === 'audio' && comment.audioUrl) {
     return (
-      <AudioBubble
-        audioUrl={comment.audioUrl}
-        durationSec={comment.audioDurationSec ?? 1}
-        bars={comment.audioBars}
-        compact
-      />
+      <div className="relative z-[1]">
+        <AudioBubble
+          audioUrl={comment.audioUrl}
+          durationSec={comment.audioDurationSec ?? 1}
+          bars={comment.audioBars}
+          compact
+        />
+      </div>
     );
   }
   if (comment.type === 'audio') {
@@ -155,7 +158,7 @@ function withMentions(text: string, friendsMap: Record<string, Friend>, onSelect
         key={i}
         type="button"
         onClick={() => onSelectFriend(friend.id)}
-        className="font-semibold text-[var(--warm-accent)] cursor-pointer"
+        className="relative z-[1] font-semibold text-[var(--warm-accent)] cursor-pointer"
       >
         {part.text}
       </button>
