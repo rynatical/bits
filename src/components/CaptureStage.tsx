@@ -11,6 +11,7 @@ import { SendState } from '../utils/useSend';
 import { AuthenticityModal, AuthenticityModalState } from './AuthenticityModal';
 import { CaptureNote, CaptureTop, overPictureButton, PostButton } from './CaptureLayer';
 import { CapturePreview } from './CapturePreview';
+import { useAskBeforeLeaving } from './DiscardDialog';
 import { CharactersLeft } from './FormParts';
 import { InlineCameraCaptureResult, InlineCameraViewfinder } from './InlineCameraViewfinder';
 import { SendCard } from './SendStatus';
@@ -108,6 +109,11 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
     else onVideo({ videoUrl: res.videoUrl, posterUrl: res.mediaUrl, durationSec: res.durationSec });
   };
 
+  const { leave: askFirst, question } = useAskBeforeLeaving(
+    true,
+    `Your ${kind} isn't posted yet, and it won't be kept.`,
+    'Keep it'
+  );
   const handleRetake = () => {
     playSoftTap();
     if (kind === 'photo') onPhoto(null);
@@ -151,7 +157,7 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
           />
           <CharactersLeft text={caption} max={TEXT_LIMITS.caption} overPicture />
           <div className="flex items-center gap-2">
-            <button type="button" disabled={posting} onClick={handleRetake} className={overPictureButton}>
+            <button type="button" disabled={posting} onClick={() => askFirst(handleRetake)} className={overPictureButton}>
               <RotateCcw className="w-4 h-4" />
               Retake
             </button>
@@ -213,6 +219,7 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
         </CaptureTop>
       )}
 
+      {question}
       <AnimatePresence>
         {authModal && <AuthenticityModal state={authModal} onDismiss={() => setAuthModal(null)} />}
       </AnimatePresence>

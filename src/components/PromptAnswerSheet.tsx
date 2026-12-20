@@ -233,7 +233,7 @@ export const PromptAnswerSheet: React.FC<PromptAnswerSheetProps> = ({
             Won&apos;t appear on your profile · Deleted when the next prompt drops
           </p>
           <div className="flex items-center gap-2">
-            <button type="button" disabled={submitting} onClick={handleRetake} className={overPictureButton}>
+            <button type="button" disabled={submitting} onClick={() => leave(handleRetake)} className={overPictureButton}>
               <RotateCcw className="w-4 h-4" />
               Retake
             </button>
