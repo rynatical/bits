@@ -3,7 +3,7 @@ import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MotionGlobalConfig } from 'framer-motion';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { bitsApi } from '../../src/api/client.ts';
+import { bitsApi, BitsApiError } from '../../src/api/client.ts';
 import { App } from '../../src/App.tsx';
 import type { VideoStudioPageProps } from '../../src/components/VideoStudioPage.tsx';
 import * as mediaAuth from '../../src/utils/mediaAuth.ts';
@@ -173,5 +173,53 @@ describe('the studio in the app', () => {
     await act(async () => void (posted = await studio.onPublish(finished)));
     expect(posted).toBe(true);
     expect(sent.find((s) => s.path === '/api/posts')?.body).toMatchObject({ type: 'video-reply', replyingToPostId: 'p7' });
+  });
+
+  it('asks for a reply to your own bit in words that make sense', async () => {
+    posts = [{ id: 'p7', authorId: 'sam', type: 'discussion', text: 'Hello', createdAt: 1, timestamp: 'now', commentCount: 0 }];
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Video Reply' }));
+    expect(await screen.findByText('Video reply to yourself')).toBeInTheDocument();
+  });
+
+  // It was deleted, or its author took the person out of their circle. They are not told which.
+  it.each([
+    [403, 'Cannot video-reply to a post outside your circle'],
+    [404, 'Post not found'],
+  ])('says that the post is gone when there is nothing left to reply to (%s)', async (status, error) => {
+    await openStudioFromReply();
+    vi.spyOn(bitsApi, 'createPost').mockRejectedValue(new BitsApiError(error, status));
+    await act(async () => void (await studio.onPublish(finished)));
+    expect(studio.sendStatus).toEqual({ kind: 'failed', message: 'This post is gone.', final: true });
+  });
+
+  it('does not call a post gone that answers nothing', async () => {
+    await openStudioFromCompose();
+    vi.spyOn(bitsApi, 'createPost').mockRejectedValue(new BitsApiError('Cross-site request blocked', 403));
+    await act(async () => void (await studio.onPublish(finished)));
+    expect(studio.sendStatus).toMatchObject({ message: 'Cross-site request blocked' });
+  });
+
+  it('stops sending when asked to, and sends the same post when tried again', async () => {
+    await openStudioFromCompose();
+    const answer = globalThis.fetch;
+    const bodies: Record<string, unknown>[] = [];
+    vi.stubGlobal('fetch', (input: string, init?: RequestInit) => {
+      if (String(input) !== '/api/posts') return answer(input, init);
+      bodies.push(JSON.parse(String(init!.body)));
+      if (bodies.length > 1) return answer(input, init);
+      return new Promise((_, fail) => init!.signal!.addEventListener('abort', () => fail(init!.signal!.reason)));
+    });
+    let posted: boolean | undefined;
+    act(() => void studio.onPublish(finished).then((done) => (posted = done)));
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    await act(async () => studio.onStopSending!());
+    expect(posted).toBe(false);
+    expect(studio.sendStatus).toMatchObject({ kind: 'failed', final: false });
+
+    await act(async () => void (posted = await studio.onPublish(finished)));
+    expect(posted).toBe(true);
+    expect(bodies[1]).toEqual(bodies[0]);
+    expect(bitsApi.uploadMedia).toHaveBeenCalledTimes(2);
   });
 });

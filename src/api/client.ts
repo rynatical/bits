@@ -78,7 +78,7 @@ async function apiFetch<T>(
 }
 
 /** Like apiFetch, but says how much has been sent: fetch cannot do that. */
-function apiUpload<T>(url: string, body: string, onProgress: (fraction: number) => void): Promise<T> {
+function apiUpload<T>(url: string, body: string, onProgress: (fraction: number) => void, signal?: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', url);
@@ -89,6 +89,7 @@ function apiUpload<T>(url: string, body: string, onProgress: (fraction: number) 
     };
     xhr.onerror = () => reject(new BitsApiError(NO_CONNECTION, 0));
     xhr.onabort = xhr.onerror;
+    signal?.addEventListener('abort', () => xhr.abort());
     xhr.onload = () => {
       const headers = { 'x-bits-app': xhr.getResponseHeader('x-bits-app') ?? '' };
       resolve(readJson<T>(new Response(xhr.responseText, { status: xhr.status, headers })));
@@ -239,8 +240,8 @@ export const bitsApi = {
       counts: { bits: number; talk: number };
     }>(`/api/feed?author=${encodeURIComponent(authorId)}&limit=${limit}${cursor ? `&cursor=${cursor}` : ''}`),
   getPost: (id: string) => apiFetch<{ post: SentPost }>(`/api/posts/${encodeURIComponent(id)}`),
-  createPost: (body: Record<string, unknown>) =>
-    apiFetch<{ post: SentPost }>('/api/posts', { method: 'POST', body: JSON.stringify(body) }),
+  createPost: (body: Record<string, unknown>, signal?: AbortSignal) =>
+    apiFetch<{ post: SentPost }>('/api/posts', { method: 'POST', body: JSON.stringify(body), signal }),
   uploadMedia: (
     body: {
       kind: 'photo' | 'video' | 'audio';
@@ -248,13 +249,14 @@ export const bitsApi = {
       dataBase64: string;
       proxyDataUrl?: string;
     },
-    onProgress?: (fraction: number) => void
+    onProgress?: (fraction: number) => void,
+    signal?: AbortSignal
   ) => {
     type Uploaded = { mediaKey: string; mediaUrl: string; proxyDataUrl?: string; sizeBytes: number };
     const url = '/api/media/upload';
     return onProgress
-      ? apiUpload<Uploaded>(url, JSON.stringify(body), onProgress)
-      : apiFetch<Uploaded>(url, { method: 'POST', body: JSON.stringify(body) });
+      ? apiUpload<Uploaded>(url, JSON.stringify(body), onProgress, signal)
+      : apiFetch<Uploaded>(url, { method: 'POST', body: JSON.stringify(body), signal });
   },
   getComments: (postId: string) =>
     apiFetch<{ comments: Reply[] }>(`/api/posts/${encodeURIComponent(postId)}/comments`),

@@ -13,6 +13,8 @@ export interface SendJob {
   /** Goes along with the post, so the server keeps only one when an answer got lost and it is sent again. */
   clientId: string;
   onProgress: (fraction: number) => void;
+  /** Aborted when the person does not want to wait any longer. */
+  signal: AbortSignal;
   /** Does a step (an upload) once, also when the send has to be tried again. `key` names the file. */
   once: <T>(key: string, step: () => Promise<T>) => Promise<T>;
 }
@@ -24,6 +26,7 @@ export interface SendJob {
 export function useSend() {
   const [status, setStatus] = useState<SendState>({ kind: 'idle' });
   const sending = useRef(false);
+  const stopper = useRef<AbortController | null>(null);
   const attempt = useRef<{ content: string; clientId: string } | null>(null);
   const finished = useRef(new Map<string, unknown>());
 
@@ -34,12 +37,14 @@ export function useSend() {
     setStatus({ kind: 'sending', progress: null });
 
     const key = JSON.stringify(content) ?? '';
+    const stopping = (stopper.current = new AbortController());
     if (attempt.current?.content !== key) attempt.current = { content: key, clientId: newClientId() };
     try {
       await work({
         clientId: attempt.current.clientId,
+        signal: stopping.signal,
         onProgress: (progress) => {
-          if (sending.current) setStatus({ kind: 'sending', progress });
+          if (sending.current && !stopping.signal.aborted) setStatus({ kind: 'sending', progress });
         },
         once: async (name, step) => {
           if (!finished.current.has(name)) finished.current.set(name, await step());
@@ -59,6 +64,9 @@ export function useSend() {
     }
   }, []);
 
+  /** Gives up what is on its way. It can be sent again, and is still posted only once. */
+  const stop = useCallback(() => stopper.current?.abort(), []);
+
   /** What was being sent has been thrown away. */
   const forget = useCallback(() => {
     attempt.current = null;
@@ -66,7 +74,7 @@ export function useSend() {
     setStatus({ kind: 'idle' });
   }, []);
 
-  return { status, send, forget };
+  return { status, send, stop, forget };
 }
 
 function newClientId(): string {

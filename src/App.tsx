@@ -81,6 +81,11 @@ import { VoiceRecording } from './utils/useVoiceRecorder';
 
 const noAccess = (err: unknown) => err instanceof BitsApiError && (err.status === 403 || err.status === 404);
 const GONE = 'That bit is gone, or not shared with you';
+/** The post a video answers was deleted, or its author left the circle. Nobody is told which of the two it was. */
+const goneFor = (replyingTo: ComposeContext['replyingTo']) => (err: unknown): never => {
+  throw replyingTo && noAccess(err) ? new BitsApiError('This post is gone.', 410) : err;
+};
+
 const isSignedOut = (err: unknown) => err instanceof BitsApiError && err.status === 401;
 const notAvailable = (what: string) => `This ${what} isn't available any more.`;
 const messageOf = (err: unknown) => (err instanceof Error ? err.message : 'Something went wrong. Please try again.');
@@ -265,7 +270,7 @@ export function App() {
   const [studioSession, setStudioSession] = useState<StudioSession | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   // One for all: only one of the sheets that send something is open
-  const { status: sendStatus, send, forget } = useSend();
+  const { status: sendStatus, send, stop: stopSending, forget } = useSend();
 
   const toastTimerRef = useRef<number | null>(null);
   const feedRef = useRef<HTMLDivElement>(null);
@@ -756,7 +761,7 @@ export function App() {
       replyingTo: {
         postId: p.id,
         authorId: p.authorId,
-        authorName,
+        authorName: authorName === 'Your' ? 'yourself' : authorName,
         snippet: (p.text ?? p.caption ?? 'Bit').slice(0, 62),
       },
     });
@@ -912,7 +917,7 @@ export function App() {
     proxyDataUrl?: string;
     onProgress?: (fraction: number) => void;
   } = {}) =>
-    job.once(`${kind} ${url}`, () => uploadLocalMediaIfNeeded(url, kind, more.proxyDataUrl, more.onProgress));
+    job.once(`${kind} ${url}`, () => uploadLocalMediaIfNeeded(url, kind, more.proxyDataUrl, more.onProgress, job.signal));
 
   // Each of these resolves to whether it went out. If not, the open sheet says why and offers to try again.
   const handlePublishDiscussion = (text: string, voiceMemo?: VoiceRecording) =>
@@ -962,7 +967,7 @@ export function App() {
         caption: caption || undefined,
         replyingToPostId: replyingTo?.postId,
         clientId: job.clientId,
-      });
+      }).catch(goneFor(replyingTo));
       showOwnNewPost(res.post, replyingTo ? 'Posted video reply' : 'Posted video');
     });
 
@@ -976,7 +981,7 @@ export function App() {
         uploadOnce(job, posterUrl, 'photo'),
         uploadOnce(job, videoUrl, 'video', job),
       ]);
-      const res = await bitsApi.createPost({
+      const post = {
         type: replyingTo ? 'video-reply' : 'video',
         mediaKey: posterUp.mediaKey,
         videoKey: videoUp.mediaKey,
@@ -984,7 +989,8 @@ export function App() {
         caption: caption || undefined,
         replyingToPostId: replyingTo?.postId,
         clientId: job.clientId,
-      });
+      };
+      const res = await bitsApi.createPost(post, job.signal).catch(goneFor(replyingTo));
       showOwnNewPost(res.post, 'Posted video');
     });
     if (posted) {
@@ -2097,6 +2103,7 @@ export function App() {
               }}
               sendStatus={sendStatus}
               onPublish={handleStudioPublish}
+              onStopSending={stopSending}
               onShowToast={showToast}
             />
           )}
