@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { KeyRound, Loader2, RefreshCw, Send, Server } from 'lucide-react';
+import { Bell, KeyRound, Loader2, RefreshCw, Send, Server } from 'lucide-react';
 import { bitsApi } from '../api/client';
 import { establishPqcSession } from '../crypto/pqcClient';
 import { UpdateStatusInfo } from '../types';
 import { playSoftTap } from '../utils/sound';
+import type { Question } from './DiscardDialog';
 
 const messageOf = (err: unknown, fallback: string) => (err instanceof Error ? err.message : fallback);
 const mb = (bytes: number) => `${(bytes / 1_048_576).toFixed(1)} MB`;
@@ -20,8 +21,9 @@ const ToolRow: React.FC<{
   detail: React.ReactNode;
   action: string;
   busy?: boolean;
+  disabled?: boolean;
   onAction: () => void;
-}> = ({ icon, title, detail, action, busy = false, onAction }) => (
+}> = ({ icon, title, detail, action, busy = false, disabled = false, onAction }) => (
   <div className="px-4 py-3 flex items-center justify-between gap-3">
     <div className="flex items-center gap-3 min-w-0">
       <span className="w-8 h-8 rounded-[10px] bg-[var(--warm-tint)] text-[var(--warm-accent)] flex items-center justify-center shrink-0">
@@ -34,12 +36,13 @@ const ToolRow: React.FC<{
     </div>
     <button
       type="button"
-      disabled={busy}
+      disabled={busy || disabled}
+      aria-label={title.startsWith(action) ? title : `${action}: ${title}`}
       onClick={() => {
         playSoftTap();
         onAction();
       }}
-      className="tap-area px-3 py-1 rounded-full bg-[var(--bg-secondary)] text-[11.5px] font-semibold text-[var(--label-primary)] cursor-pointer shrink-0 flex items-center gap-1"
+      className="tap-area px-3 py-1 rounded-full bg-[var(--bg-secondary)] text-[11.5px] font-semibold text-[var(--label-primary)] cursor-pointer disabled:cursor-default disabled:opacity-50 shrink-0 flex items-center gap-1"
     >
       {busy && <Loader2 className="w-3 h-3 animate-spin" />}
       {action}
@@ -48,9 +51,13 @@ const ToolRow: React.FC<{
 );
 
 /** What the Debug switch opens. Only rendered for admins; the server refuses everyone else on every route here. */
-export const DebugTools: React.FC<{ onShowToast: (msg: string) => void }> = ({ onShowToast }) => {
-  const [confirmingPrompt, setConfirmingPrompt] = useState(false);
-  const [busy, setBusy] = useState<'prompt' | 'update' | 'handshake' | null>(null);
+export const DebugTools: React.FC<{
+  /** This phone's entry in the person's notification devices, when they are on here. */
+  hereDeviceId: string | null;
+  onAsk: (question: Question) => void;
+  onShowToast: (msg: string) => void;
+}> = ({ hereDeviceId, onAsk, onShowToast }) => {
+  const [busy, setBusy] = useState<'prompt' | 'push' | 'update' | 'handshake' | null>(null);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatusInfo | null>(null);
   const [status, setStatus] = useState<Awaited<ReturnType<typeof bitsApi.getAdminStatus>> | null>(null);
   const [handshake, setHandshake] = useState('Not tested yet');
@@ -81,12 +88,22 @@ export const DebugTools: React.FC<{ onShowToast: (msg: string) => void }> = ({ o
     run(
       'prompt',
       async () => {
-        setConfirmingPrompt(false);
         await bitsApi.triggerPrompt();
         onShowToast('Daily Prompt sent to everyone');
         loadStatus();
       },
       'Could not send the Daily Prompt'
+    );
+
+  const sendTestPush = () =>
+    run(
+      'push',
+      async () => {
+        if (!hereDeviceId) return;
+        const res = await bitsApi.testPush(hereDeviceId);
+        onShowToast(res.ok ? 'Test notification sent to this phone' : res.error ?? 'The test notification failed');
+      },
+      'Could not send the test notification'
     );
 
   const checkUpdates = () =>
@@ -128,40 +145,32 @@ export const DebugTools: React.FC<{ onShowToast: (msg: string) => void }> = ({ o
 
   return (
     <>
-      {confirmingPrompt ? (
-        <div className="px-4 py-3 space-y-2.5">
-          <p className="text-[13px] leading-snug text-[var(--label-primary)]">
-            This notifies everyone on bits and starts a new 10-minute prompt. The current one and its replies go away.
-          </p>
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => setConfirmingPrompt(false)}
-              className="tap-area h-9 rounded-full bg-[var(--bg-secondary)] text-[var(--label-primary)] text-[12.5px] font-semibold cursor-pointer"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={() => void sendPrompt()}
-              className="tap-area h-9 rounded-full bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] text-[12.5px] font-bold cursor-pointer"
-            >
-              Send to everyone
-            </button>
-          </div>
-        </div>
-      ) : (
-        <ToolRow
-          icon={<Send className="w-4 h-4" />}
-          title="Send Daily Prompt now"
-          detail={
-            status ? `Today: ${status.prompt.todayState} · Random time ${status.prompt.awakeHoursLabel}` : 'Asks first'
-          }
-          action="Send"
-          busy={busy === 'prompt'}
-          onAction={() => setConfirmingPrompt(true)}
-        />
-      )}
+      <ToolRow
+        icon={<Send className="w-4 h-4" />}
+        title="Send a Daily Prompt to everyone now"
+        detail="All members get a notification and 10 minutes to answer"
+        action="Send"
+        busy={busy === 'prompt'}
+        onAction={() =>
+          onAsk({
+            title: 'Send to everyone?',
+            text: 'All members get a notification right now, whatever time it is for them, and 10 minutes to answer. The current prompt and its replies go away.',
+            confirmLabel: 'Send to everyone',
+            cancelLabel: 'Cancel',
+            onConfirm: () => void sendPrompt(),
+          })
+        }
+      />
+
+      <ToolRow
+        icon={<Bell className="w-4 h-4" />}
+        title="Send a test notification to this phone"
+        detail={hereDeviceId ? 'Only this phone gets it' : 'Turn on notifications on this phone first'}
+        action="Send"
+        busy={busy === 'push'}
+        disabled={!hereDeviceId}
+        onAction={() => void sendTestPush()}
+      />
 
       <div>
         <ToolRow
@@ -197,7 +206,7 @@ export const DebugTools: React.FC<{ onShowToast: (msg: string) => void }> = ({ o
         title="Server Status"
         detail={
           status
-            ? `Up ${formatUptime(status.uptimeSec)} · ${mb(status.cache.diskUsageBytes)} of media · ${
+            ? `Up ${formatUptime(status.uptimeSec)} · Daily Prompt ${status.prompt.todayState}, ${status.prompt.awakeHoursLabel} · ${mb(status.cache.diskUsageBytes)} of media · ${
                 status.cache.cachedItems
               } files (${mb(status.cache.cachedBytes)}) in memory`
             : 'Loading…'
