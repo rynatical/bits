@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ComposeSheet } from '../../src/components/ComposeSheet.tsx';
 import * as mediaAuth from '../../src/utils/mediaAuth.ts';
+import { fakeCamera } from './cameraRecorder.ts';
 import { installFakeMicrophone } from './fakeMedia.ts';
 
 const STATUS_TEXT = 'Only live camera captures, phone camera, or Bits exported media allowed.';
@@ -296,11 +297,9 @@ describe('ComposeSheet opens the camera by itself', () => {
   const getUserMedia = vi.fn(async (wanted: MediaStreamConstraints) => {
     const entry = { video: Boolean(wanted.video), audio: Boolean(wanted.audio), stopped: false };
     open.push(entry);
-    return {
-      getTracks: () => [{ stop: () => (entry.stopped = true) }],
-      getAudioTracks: () => [{}],
-      getVideoTracks: () => [{ addEventListener: () => {} }],
-    } as unknown as MediaStream;
+    const camera = fakeCamera(entry.audio);
+    camera.tracks[0].stop.mockImplementation(() => (entry.stopped = true));
+    return camera as unknown as MediaStream;
   });
 
   beforeEach(() => {

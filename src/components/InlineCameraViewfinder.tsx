@@ -4,7 +4,9 @@ import { motion } from 'framer-motion';
 import { Camera, Image as ImageIcon, Loader2, MicOff, RefreshCw, Video } from 'lucide-react';
 import { embedBitsSignatureInJpegDataUrl, stampBitsSignatureOnVideoBlob } from '../utils/mediaAuth';
 import { usePageVisible } from '../utils/pageVisibility';
+import { watchTrack } from '../utils/lostTrack';
 import { proxyPictureSize, savedPictureSize, verticalCrop } from '../utils/pictureShape';
+import type { CheckedVideo } from '../utils/recordedVideo';
 import { playSoftTap, playVoiceNoteCue } from '../utils/sound';
 import { formatAudioTime } from './AudioBubble';
 import { canRedraw, openVerticalStream, VerticalStream } from '../utils/verticalStream';
@@ -33,10 +35,35 @@ const CAMERA_PROBLEM_TEXT: Record<CameraProblem, string> = {
   unsupported: "The camera can't open inside bits here. Use your phone's camera instead.",
 };
 
+const ENDED_BY_ITSELF = 'The recording ended by itself.';
+const NOTHING_RECORDED = 'Nothing was recorded. Please try again.';
+
+/** Only said when nothing else has ended the recording. */
+const MISSING_TEXT: Record<NonNullable<CheckedVideo['missing']>, string> = {
+  picture: 'The picture stopped early, so the video ends there.',
+  sound: 'The sound stopped early, so the video ends there.',
+  'first sound': 'The beginning of this video has no sound.',
+  'all sound': 'The microphone gave no sound, so this video has none.',
+};
+
+/** Looking into a video must not take longer than this: then it is offered as it is. */
+const LONGEST_CHECK_MS = 5000;
+const loadCheck = () => import('../utils/recordedVideo');
+
+/** Null when it is no video after all. What can't be looked into is taken as it is, rather than lost. */
+async function lookInto(recorded: Blob, withSound: boolean, ranSec: number): Promise<CheckedVideo | null> {
+  const asItIs: CheckedVideo = { file: recorded, sec: ranSec, silent: !withSound, missing: null };
+  const check = loadCheck().then(({ checkVideo }) => checkVideo(recorded, withSound, ranSec));
+  const tooLong = new Promise<CheckedVideo>((done) => window.setTimeout(() => done(asItIs), LONGEST_CHECK_MS));
+  return Promise.race([check.catch(() => asItIs), tooLong]);
+}
+
 const problemOf = (err: unknown): CameraProblem => {
   const name = err instanceof DOMException ? err.name : '';
   return name === 'NotAllowedError' || name === 'SecurityError' ? 'refused' : 'missing';
 };
+
+const canHear = (microphone?: MediaStreamTrack) => microphone?.readyState === 'live' && !microphone.muted;
 
 interface InlineCameraViewfinderProps {
   mode: 'photo' | 'video';
@@ -130,7 +157,9 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
   const [recSec, setRecSec] = useState(0);
   const [problem, setProblem] = useState<CameraProblem | null>(null);
   const [noSound, setNoSound] = useState(false);
-  const [nothingRecorded, setNothingRecorded] = useState(false);
+  /** Between the end of a recording and the video */
+  const [finishing, setFinishing] = useState(false);
+  const [misfire, setMisfire] = useState<string | null>(null);
   const endedBecauseRef = useRef<string | undefined>(undefined);
   /** The camera that another try has opened */
   const [reopened, setReopened] = useState<MediaStream | null>(null);
@@ -140,11 +169,24 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
   const onRecordingChangeRef = useRef(onRecordingChange);
   onRecordingChangeRef.current = onRecordingChange;
 
+  const busy = recording || finishing;
   useEffect(() => {
-    if (!recording) return;
+    if (!busy) return;
     onRecordingChangeRef.current?.(true);
     return () => onRecordingChangeRef.current?.(false);
-  }, [recording]);
+  }, [busy]);
+
+  const wrapUpRef = useRef<(() => Promise<void>) | null>(null);
+  const isOpenRef = useRef(true);
+  useEffect(() => {
+    isOpenRef.current = true;
+    return () => void (isOpenRef.current = false);
+  }, []);
+
+  // Fetched early, because the connection may be gone by the time it is needed
+  useEffect(() => {
+    if (mode === 'video') loadCheck().catch(() => {});
+  }, [mode]);
 
   // A selfie is kept the way the viewfinder shows it, so it is only shown mirrored where it can be kept that way
   const mirrored = facingMode === 'user' && (mode === 'photo' || canRedraw());
@@ -156,6 +198,7 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
   const stopStream = useCallback(() => {
     if (recorderRef.current && recorderRef.current.state !== 'inactive') {
       recorderRef.current.onstop = null; // leaving mid-recording discards it
+      recorderRef.current.onerror = null;
       try {
         recorderRef.current.stop();
       } catch {
@@ -215,13 +258,17 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
           return;
         }
         streamRef.current = stream;
-        setNoSound(mode === 'video' && stream.getAudioTracks().length === 0);
+        // A recording has its own way of ending when one of them is lost
+        const isRecording = () => recorderRef.current?.state === 'recording';
+        const [microphone] = stream.getAudioTracks();
+        const listen = () => {
+          if (!isRecording()) setNoSound(mode === 'video' && !canHear(microphone));
+        };
+        listen();
+        for (const event of ['ended', 'mute', 'unmute']) microphone?.addEventListener(event, listen);
         // Only fires when something else ends it: access taken away, or another app took the camera
         stream.getVideoTracks()[0]?.addEventListener('ended', () => {
-          if (recorderRef.current?.state === 'recording') {
-            endedBecauseRef.current = 'The recording ended because the camera stopped.';
-            recorderRef.current.stop(); // keep what there is
-          } else report('missing');
+          if (!isRecording()) report('missing');
         });
         const vid = videoRef.current;
         if (vid) {
@@ -253,7 +300,7 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
   }, [facingMode, mode]);
 
   // Allowed in the browser's settings: those can open above the page, without leaving it
-  const missingPermission = problem === 'refused' ? 'camera' : noSound && !recording ? 'microphone' : null;
+  const missingPermission = problem === 'refused' ? 'camera' : noSound && !busy ? 'microphone' : null;
   useEffect(() => {
     if (!missingPermission) return;
     let permission: PermissionStatus | null = null;
@@ -318,8 +365,11 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
     if (!rec || rec.state === 'inactive') return;
     endedBecauseRef.current = because;
     setRecording(false);
+    setFinishing(true);
     playVoiceNoteCue(false);
     rec.stop();
+    const wrapUp = wrapUpRef.current;
+    window.setTimeout(() => wrapUp?.(), LONGEST_CHECK_MS); // a recorder that never says that it has stopped
   }, []);
 
   useEffect(() => {
@@ -370,13 +420,18 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
 
     const mimeType = RECORDING_FORMATS.find((c) => MediaRecorder.isTypeSupported(c)) ?? '';
     chunksRef.current = [];
-    setNothingRecorded(false);
+    setMisfire(null);
     posterDuringRecRef.current = snapCanvasFrame()?.photoUrl;
     recStartRef.current = Date.now();
-    endedBecauseRef.current = undefined;
+    endedBecauseRef.current = ENDED_BY_ITSELF;
+    const [picture] = camera.getVideoTracks();
+    const microphone = camera.getAudioTracks().find(canHear);
+    const withSound = microphone !== undefined;
 
     try {
-      const vertical = openVerticalStream(vid, camera, mirrored);
+      // With a dead microphone in it some browsers wait for its sound and record next to nothing
+      const isWhole = withSound || camera.getAudioTracks().length === 0;
+      const vertical = openVerticalStream(vid, isWhole ? camera : new MediaStream([picture]), mirrored);
       verticalRef.current = vertical;
       const recorder = new MediaRecorder(vertical.stream, {
         ...(mimeType && { mimeType }),
@@ -386,29 +441,46 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
       recorder.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) chunksRef.current.push(ev.data);
       };
-      recorder.onstop = () => {
-        const elapsed = Math.max(1, Math.min(maxVideoSec, Math.round((Date.now() - recStartRef.current) / 1000)));
+      const stopWatching = [
+        watchTrack(picture, () => finishVideoRecording('The recording ended because the camera stopped.')),
+        ...(microphone ? [watchTrack(microphone, () => finishVideoRecording('The recording ended because the microphone stopped.'))] : []),
+      ];
+      let isOver = false;
+      const wrapUp = async () => {
+        if (isOver) return;
+        isOver = true;
+        stopWatching.forEach((stop) => stop());
+        const ranSec = Math.min(maxVideoSec, (Date.now() - recStartRef.current) / 1000);
         // The server takes the plain type only, without ";codecs=..."
         const outMime = (recorder.mimeType || mimeType || 'video/mp4').split(';')[0];
-        const rawBlob = new Blob(chunksRef.current, { type: outMime });
+        const recorded = new Blob(chunksRef.current, { type: outMime });
+        const endedBecause = endedBecauseRef.current;
         vertical.stop();
         setRecording(false); // the browser can end it too
-        if (rawBlob.size === 0) {
-          setNothingRecorded(true);
+        setFinishing(true);
+        const video = recorded.size > 0 ? await lookInto(recorded, withSound, ranSec) : null;
+        if (!isOpenRef.current) return;
+        setFinishing(false);
+        if (!video) {
+          setMisfire(recorded.size > 0 ? "The recording didn't turn out. Please try again." : NOTHING_RECORDED);
+          if (picture.readyState === 'ended') setProblem('missing');
+          else setNoSound(!canHear(microphone));
           return;
         }
-        const signedBlob = stampBitsSignatureOnVideoBlob(rawBlob);
-        const videoUrl = URL.createObjectURL(signedBlob);
         stopStream();
         onCapture({
           kind: 'video',
           mediaUrl: posterDuringRecRef.current ?? '',
-          videoUrl,
-          durationSec: elapsed,
-          silent: noSound,
-          endedBecause: endedBecauseRef.current,
+          videoUrl: URL.createObjectURL(stampBitsSignatureOnVideoBlob(video.file)),
+          durationSec: Math.max(1, Math.min(maxVideoSec, Math.round(video.sec))),
+          silent: video.silent,
+          endedBecause: endedBecause ?? (video.missing ? MISSING_TEXT[video.missing] : undefined),
         });
       };
+      wrapUpRef.current = wrapUp;
+      recorder.onstop = () => void wrapUp();
+      // It should stop by itself then, and hand over what it has
+      recorder.onerror = () => void window.setTimeout(() => void wrapUp(), 500);
 
       recorderRef.current = recorder;
       setRecSec(0);
@@ -496,11 +568,24 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
           </span>
         </div>
       )}
+      {finishing && (
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          transition={{ delay: 0.3 }} // most of the time it is over by then
+          className="pointer-events-none absolute inset-0 flex items-center justify-center"
+        >
+          <span className="px-4 py-2 rounded-full bg-black/55 backdrop-blur-md text-white text-[14px] font-medium inline-flex items-center gap-2">
+            <Loader2 className="w-4 h-4 animate-spin" />
+            One moment…
+          </span>
+        </motion.div>
+      )}
 
       <div className="isolate pointer-events-none absolute inset-x-0 top-0 safe-top">
         <div className="head-fade absolute inset-x-0 top-0 -bottom-24 -z-10" />
         <div className="h-11 px-2 flex justify-end">
-          {!recording && (
+          {!busy && (
             <button
               type="button"
               onClick={() => {
@@ -515,7 +600,7 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
           )}
         </div>
         <div className="mt-2.5 px-4 flex flex-col items-center gap-2.5">
-          {!recording && headingBlock}
+          {!busy && headingBlock}
           {recording && (
             <span className="px-3 py-1.5 rounded-full bg-[var(--warm-accent-dark)] text-[var(--warm-accent-dark-fg)] text-[13px] font-bold tabular-nums flex items-center gap-2">
               <span className="w-2 h-2 rounded-full bg-current animate-pulse" />
@@ -528,18 +613,18 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
               Microphone is off. No sound in this video.
             </span>
           )}
-          {nothingRecorded && !recording && <span className={pill}>Nothing was recorded. Please try again.</span>}
+          {misfire && !busy && <span className={pill}>{misfire}</span>}
         </div>
       </div>
 
       <div className="pointer-events-none absolute inset-x-0 bottom-0 safe-bottom">
         <div className="relative h-[76px] mb-2 flex items-center justify-center">
-          {!recording && uploadButton && (
+          {!busy && uploadButton && (
             <div className="pointer-events-auto absolute left-6">{uploadButton}</div>
           )}
           <motion.button
             type="button"
-            disabled={!ready}
+            disabled={!ready || finishing}
             whileTap={{ scale: 0.92 }}
             onClick={mode === 'photo' ? handleSnapPhoto : handleToggleRecordVideo}
             aria-label={mode === 'photo' ? 'Snap photo' : recording ? 'Stop recording' : 'Record video'}
