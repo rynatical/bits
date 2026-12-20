@@ -165,10 +165,11 @@ export const bitsApi = {
         ApiUser & { metViaNfcDate: string; mutualFriendIds: string[] }
       >;
     }>('/api/circle'),
-  createNfcInvite: (label?: string) =>
+  /** `reuse`: the newest link nobody has used yet, if there is one, instead of one more */
+  createNfcInvite: (label?: string, reuse = false) =>
     apiFetch<{ invite: { code: string; label: string; url: string; path: string; expiresAt: number } }>(
       '/api/nfc/invites',
-      { method: 'POST', body: JSON.stringify({ label }) }
+      { method: 'POST', body: JSON.stringify({ label, reuse }) }
     ),
   previewNfcInvite: (code: string) =>
     apiFetch<{
@@ -371,7 +372,14 @@ export const bitsApi = {
   getPushDevices: (here?: string | null) =>
     apiFetch<{
       devices: PushDeviceInfo[];
-      here: { on: boolean; mine: boolean; id: string | null; label: string | null } | null;
+      here: {
+        on: boolean;
+        mine: boolean;
+        id: string | null;
+        label: string | null;
+        /** They were on for you here, and ended only because another device was signed out */
+        droppedAtSignOut?: boolean;
+      } | null;
     }>(`/api/push/devices${here ? `?here=${encodeURIComponent(here)}` : ''}`, { cache: 'no-store' }),
   subscribePush: (body: {
     endpoint: string;

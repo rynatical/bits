@@ -2,6 +2,14 @@ import React from 'react';
 import { RotateCw } from 'lucide-react';
 import { SendState } from '../utils/useSend';
 
+/** The same as a card of its own, readable over a photo or video. */
+export const SendCard: React.FC<{ status?: SendState; onRetry: () => void }> = ({ status, onRetry }) =>
+  status && status.kind !== 'idle' ? (
+    <div className="rounded-[20px] bg-[var(--bg-card)] border border-[var(--separator)] px-3.5 py-3">
+      <SendStatus status={status} onRetry={onRetry} />
+    </div>
+  ) : null;
+
 /** Sits next to the send button: how far it is, or what went wrong and a way to try again. */
 export const SendStatus: React.FC<{ status: SendState; onRetry: () => void }> = ({ status, onRetry }) => {
   if (status.kind === 'idle') return null;

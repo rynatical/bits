@@ -253,7 +253,7 @@ describe('what each kind opens', () => {
     server.circle = [...server.circle, person('lea', 'Lea')];
     await notified('/friend/lea');
     expect(address()).toBe('/friend/lea');
-    expect(within(pushed()[0]).getByRole('heading', { name: 'Lea' })).toBeInTheDocument();
+    expect(within(pushed()[0]).getByRole('heading', { name: 'Lea, refresh' })).toBeInTheDocument();
     await notified('/friend/nobody');
     expect(screen.getByText("This profile isn't available any more.")).toBeInTheDocument();
     expect(pushed()).toHaveLength(0);

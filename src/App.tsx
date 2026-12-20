@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowUp,
@@ -16,6 +17,8 @@ import {
   Users,
 } from 'lucide-react';
 import { ApiUser, apiUserToFriend, bitsApi, BitsApiError } from './api/client';
+import { AccountSheet } from './components/AccountSheet';
+import { ActivitySheet, UnreadDot } from './components/ActivitySheet';
 import { AuthView } from './components/AuthView';
 import { BitsWordmark } from './components/BitsLogos';
 import { CircleTab } from './components/CircleTab';
@@ -23,12 +26,16 @@ import { CommentsSheet, NewComment } from './components/CommentsSheet';
 import { ComposeSheet } from './components/ComposeSheet';
 import { DailyPromptViewer } from './components/DailyPromptViewer';
 import { FeedCard } from './components/FeedCard';
+import { FriendMenu } from './components/FriendMenu';
 import { LandingPage } from './components/LandingPage';
 import { MobileShell } from './components/MobileShell';
 import { NfcConnectSheet } from './components/NfcConnectSheet';
 import { NfcInviteView } from './components/NfcInviteView';
+import { OpenInvitesSheet } from './components/OpenInvitesSheet';
+import { PostMenu } from './components/PostMenu';
 import { ProfileView } from './components/ProfileView';
 import { PromptAnswerSheet } from './components/PromptAnswerSheet';
+import { PullToRefresh, RefreshTitle } from './components/PullToRefresh';
 import { SettingsSheet } from './components/SettingsSheet';
 import { StudioEdits, VideoStudioPage } from './components/VideoStudioPage';
 import {
@@ -46,10 +53,12 @@ import {
   Reply,
   TabId,
 } from './types';
+import { AppLink, parseAppLink } from './utils/appLink';
 import { BackLayer, closeSheets, settleAddress } from './utils/backStack';
 import { FeedMediaCacheManager, getMountWindow } from './utils/mediaCache';
 import { listenForOpenRequests, OpenRequest, requestFromAddress } from './utils/openRequests';
 import { getCurrentEndpoint, registerBitsServiceWorker } from './utils/pushClient';
+import { linkPushToSignIn, rememberPushBeforeSignOut } from './utils/pushLink';
 import { playDetentClick, playSoftTap } from './utils/sound';
 import { useAppearance } from './utils/useAppearance';
 import { readWaitlistClaim } from './utils/waitlistClaim';
@@ -57,6 +66,8 @@ import { CapturedVideo } from './utils/captureFile';
 import { clearDrafts } from './utils/drafts';
 import { freshPosts, freshPrompt } from './utils/timeLabels';
 import { uploadLocalMediaIfNeeded } from './utils/uploadMedia';
+import { useRefresh } from './utils/useRefresh';
+import { SendJob, useSend } from './utils/useSend';
 import { pauseVoicePlayback } from './utils/voicePlayback';
 import { VoiceRecording } from './utils/useVoiceRecorder';
 
@@ -142,6 +153,7 @@ const DEFAULT_PREFS: NotificationPrefs = {
   videoReplies: true,
   nfcConnects: true,
   dailyPrompt: true,
+  newPosts: true,
 };
 
 type PromptCaptureContext =
@@ -230,10 +242,19 @@ export function App() {
   /** What a notification or the address asks for, until it can be shown */
   const [wanted, setWanted] = useState<OpenRequest | null>(requestFromAddress);
   const [showNfcSheet, setShowNfcSheet] = useState(false);
+  const [showInvites, setShowInvites] = useState(false);
+  const [showActivity, setShowActivity] = useState(false);
+  const [showAccount, setShowAccount] = useState(false);
+  /** The menu of one of your posts, or of a friend */
+  const [menu, setMenu] = useState<{ postId: string; friendId?: undefined } | { friendId: string; postId?: undefined } | null>(null);
+  /** New entries in the activity list */
+  const [unread, setUnread] = useState(0);
   const [showSettingsSheet, setShowSettingsSheet] = useState(false);
   const [composeContext, setComposeContext] = useState<ComposeContext | null>(null);
   const [studioSession, setStudioSession] = useState<StudioSession | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  // One for all: only one of the sheets that send something is open
+  const { status: sendStatus, send, forget } = useSend();
 
   const toastTimerRef = useRef<number | null>(null);
   const feedRef = useRef<HTMLDivElement>(null);
@@ -256,11 +277,50 @@ export function App() {
   const commentsKeyRef = useRef(0);
   const showingRef = useRef(0);
   const friendsMapRef = useRef<Record<string, Friend>>({});
+  const unreadRef = useRef(0);
+  unreadRef.current = unread;
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToast(null), 2600);
+  }, []);
+
+  /** Takes everything off the screen that belongs to somebody who is not in the circle (any more). */
+  const dropStrangers = useCallback((circle: Set<string>) => {
+    const isKnown = (item: { authorId: string }) => circle.has(item.authorId);
+    const withoutThem = (post: FeedPost): FeedPost => {
+      const originalBy = post.replyingTo?.authorId;
+      const hideOriginal = originalBy !== undefined && !circle.has(originalBy);
+      const hideComments = !post.replies.every(isKnown);
+      if (!hideOriginal && !hideComments) return post;
+      return {
+        ...post,
+        ...(hideOriginal && { replyingTo: { originalInCircle: false } }),
+        ...(hideComments && { replies: [], commentsLoaded: false }), // the rest of them loads again
+      };
+    };
+    const isKnownPost = (id: string) => {
+      const post = openedPostsRef.current[id] ?? postsRef.current.find((p) => p.id === id);
+      return post !== undefined && isKnown(post);
+    };
+    setPosts((prev) => prev.filter(isKnown).map(withoutThem));
+    setOpenedPosts((prev) =>
+      Object.fromEntries(Object.entries(prev).map(([id, p]) => [id, p && isKnown(p) ? withoutThem(p) : null]))
+    );
+    setPushedScreens((prev) =>
+      prev.filter((s) => (s.postId !== undefined ? isKnownPost(s.postId) : circle.has(s.friendId)))
+    );
+    setCommentsPostId((prev) => (prev && isKnownPost(prev) ? prev : null));
+    setDailyPrompt(
+      (prev) =>
+        prev && {
+          ...prev,
+          responses: prev.responses
+            .filter(isKnown)
+            .map((r) => ({ ...r, visualReplies: r.visualReplies.filter(isKnown) })),
+        }
+    );
   }, []);
 
   const loadCircle = useCallback(async (user: ApiUser) => {
@@ -273,9 +333,11 @@ export function App() {
         mutualFriendIds: f.mutualFriendIds,
       })),
     ];
+    const ids = new Set(everyone.map((f) => f.id));
+    if (Object.keys(friendsMapRef.current).some((id) => !ids.has(id))) dropStrangers(ids);
     setFriends(everyone);
-    return new Set(everyone.map((f) => f.id));
-  }, []);
+    return ids;
+  }, [dropStrangers]);
 
   const loadPrompt = useCallback(async () => {
     const { prompt } = await bitsApi.getTodayPrompt();
@@ -334,7 +396,7 @@ export function App() {
         bitsApi.getPost(id),
         openCommentsIdRef.current === id ? bitsApi.getComments(id) : null,
       ]).catch((err: unknown) => {
-        if (err instanceof BitsApiError && err.status === 404) removePost(id);
+        if (noAccess(err)) removePost(id);
         throw err;
       });
       changePost(id, (p) => ({
@@ -370,6 +432,12 @@ export function App() {
   );
 
   useEffect(() => void registerBitsServiceWorker(), []);
+
+  // Notifications on this phone belong to a sign-in: renewed at every start, and after signing in
+  const signedInId = currentUser?.id;
+  useEffect(() => {
+    if (signedInId) void linkPushToSignIn(signedInId);
+  }, [signedInId]);
 
   // Restore the session. Only the server's own "not signed in" counts as signed out: without a connection
   // the app waits and keeps trying, instead of showing the sign-in screen to someone who is signed in.
@@ -440,9 +508,15 @@ export function App() {
     setPromptViewer(null);
     setPromptCaptureCtx(null);
     setShowNfcSheet(false);
+    setShowInvites(false);
+    setShowActivity(false);
+    setShowAccount(false);
     setShowSettingsSheet(false);
+    setMenu(null);
+    setUnread(0);
     setComposeContext(null);
     setStudioSession(null);
+    forget();
     setNotifPrefs(DEFAULT_PREFS);
     setDailyPrompt(null);
     setPromptExpiresAt(0);
@@ -451,7 +525,7 @@ export function App() {
     setStudioSession(null);
     setUnauthedScreen('auth');
     setAuthInitialMode('login');
-  }, []);
+  }, [forget]);
 
   // GC Hub-style background /api/live poller for graceful update & version-change detection
   useEffect(() => {
@@ -476,6 +550,7 @@ export function App() {
         }
         const happened = new Set(res.events.map((e) => e.type));
         const newFriend = happened.has('circle.connected');
+        setUnread(res.unread);
         const changed = new Set<string>();
         for (const { type, payload } of res.events) {
           const postId = String(payload?.postId);
@@ -487,11 +562,17 @@ export function App() {
           }
           if (type === 'post.updated' || type === 'post.comments') changed.add(postId);
         }
-        if (before && res.reset) await refreshAll(currentUser);
-        else {
+        // Somebody changed their name or picture, perhaps you on another device
+        const profileChanged = happened.has('profile.updated');
+        const me = profileChanged || (before && res.reset) ? (await bitsApi.me()).user : currentUser;
+        if ((before && res.reset) || happened.has('circle.disconnected')) {
+          await refreshAll(me);
+          const open = openCommentsIdRef.current;
+          if (open) await reloadPost(open).catch(() => {});
+        } else {
           const shown = new Set([...postsRef.current.map((p) => p.id), ...Object.keys(openedPostsRef.current)]);
           await Promise.allSettled([...shown].filter((id) => changed.has(id)).map(reloadPost));
-          if (newFriend) await loadCircle(currentUser);
+          if (newFriend || profileChanged) await loadCircle(me);
           if (newFriend || res.events.some((e) => e.type === 'feed.new_post' && e.payload?.authorId !== currentUser.id)) {
             await checkForNewBits();
           }
@@ -502,6 +583,9 @@ export function App() {
         }
         // Only now: after a failed request the same events are handled again
         liveCursorRef.current = { bootId: res.bootId, seq: res.seq, version: res.version };
+        // Last, because it starts this effect over: any earlier, and while a request above keeps failing
+        // the app would ask again and again without a pause
+        if (active) setCurrentUser(me);
       } catch (err) {
         if (active && isSignedOut(err)) {
           endSession(); // signed out on another phone, or the password changed
@@ -552,8 +636,10 @@ export function App() {
     const el = feedRef.current;
     const at = prevSlideRef.current;
     if (!el || (at === 0 && before[0] === CAUGHT_UP)) return; // nothing today yet: show what comes in
-    const now = slideIds.indexOf(before[at]);
-    if (now === -1 || now === at) return;
+    // The one in view may be gone itself: then the next one that is still there, or else the last
+    const next = before.slice(at).find((id) => slideIds.includes(id)) ?? CAUGHT_UP;
+    const now = before.length === 0 ? at : slideIds.indexOf(next);
+    if (now === at) return;
     prevSlideRef.current = now;
     setActiveSlideIndex(now);
     el.scrollTo({ top: now * el.clientHeight, behavior: 'instant' });
@@ -622,6 +708,8 @@ export function App() {
   const handleSelectFriend = useCallback((fid: string) => {
     if (friendsMapRef.current[fid]) openProfile(fid);
   }, [openProfile]);
+
+  const openPostMenu = useCallback((postId: string) => setMenu({ postId }), []);
 
   const handleStartVideoReply = useCallback((p: FeedPost, authorName: string) => {
     setComposeContext({
@@ -702,12 +790,18 @@ export function App() {
     lastCircleScrollRef.current = top;
   };
 
+  /** Up to the newest bit. From there the same tap looks for newer ones. */
+  const goToTop = () => {
+    if (activeSlideIndex === 0) feedRefresh.refresh();
+    else snapToSlide(0);
+  };
+
   const handleTabChange = (next: TabId) => {
     playSoftTap();
     const wasToday = activeTab === 'today';
     setActiveTab(next);
     setDockVisible(true);
-    if (next === 'today' && wasToday) snapToSlide(0);
+    if (next === 'today' && wasToday) goToTop();
   };
 
   // Lazy-load comments ONLY when user taps the comments button (supports pushed Original Bit too! Fixes F10)
@@ -719,6 +813,9 @@ export function App() {
     setCommentsOpening({ key, commentId });
     setCommentsLoading(!post.commentsLoaded || commentId !== undefined);
     setCommentsError(null);
+    if (unreadRef.current > 0) {
+      bitsApi.markActivityRead({ postId: post.id }).then((res) => setUnread(res.unread), () => {});
+    }
     try {
       const { comments } = await bitsApi.getComments(post.id);
       changePost(post.id, (p) => ({
@@ -771,9 +868,17 @@ export function App() {
     showToast(message);
   };
 
-  const handlePublishDiscussion = async (text: string, voiceMemo?: VoiceRecording): Promise<boolean> => {
-    try {
-      const audio = await uploadLocalMediaIfNeeded(voiceMemo?.audioUrl, 'audio');
+  /** Uploads what exists only on this phone: once, also when sending has to be tried again. */
+  const uploadOnce = (job: SendJob, url: string | undefined, kind: 'photo' | 'video' | 'audio', more: {
+    proxyDataUrl?: string;
+    onProgress?: (fraction: number) => void;
+  } = {}) =>
+    job.once(`${kind} ${url}`, () => uploadLocalMediaIfNeeded(url, kind, more.proxyDataUrl, more.onProgress));
+
+  // Each of these resolves to whether it went out. If not, the open sheet says why and offers to try again.
+  const handlePublishDiscussion = (text: string, voiceMemo?: VoiceRecording) =>
+    send({ text, voice: voiceMemo?.audioUrl }, async (job) => {
+      const audio = await uploadOnce(job, voiceMemo?.audioUrl, 'audio', job);
       const res = await bitsApi.createPost({
         type: 'discussion',
         text: text || undefined,
@@ -782,45 +887,33 @@ export function App() {
           durationSec: voiceMemo.durationSec,
           bars: voiceMemo.bars,
         },
+        clientId: job.clientId,
       });
       showOwnNewPost(res.post, 'Posted Talk to your circle');
-      return true;
-    } catch (err: unknown) {
-      showToast(messageOf(err));
-      return false;
-    }
-  };
+    });
 
-  const handlePublishPhoto = async (
-    mediaUrl: string,
-    caption: string,
-    proxyDataUrl?: string
-  ): Promise<boolean> => {
-    try {
-      const uploaded = await uploadLocalMediaIfNeeded(mediaUrl, 'photo', proxyDataUrl);
+  const handlePublishPhoto = (mediaUrl: string, caption: string, proxyDataUrl?: string) =>
+    send({ mediaUrl, caption }, async (job) => {
+      const uploaded = await uploadOnce(job, mediaUrl, 'photo', { proxyDataUrl, onProgress: job.onProgress });
       const res = await bitsApi.createPost({
         type: 'photo',
         mediaKey: uploaded.mediaKey,
         proxyDataUrl,
         caption: caption || undefined,
+        clientId: job.clientId,
       });
       showOwnNewPost(res.post, 'Posted photo');
-      return true;
-    } catch (err: unknown) {
-      showToast(messageOf(err));
-      return false;
-    }
-  };
+    });
 
-  const handlePublishVideoQuick = async (
+  const handlePublishVideoQuick = (
     video: CapturedVideo,
     caption: string,
     replyingTo?: ComposeContext['replyingTo']
-  ): Promise<boolean> => {
-    try {
+  ) =>
+    send({ video: video.videoUrl, caption, replyingTo: replyingTo?.postId }, async (job) => {
       const [posterUp, videoUp] = await Promise.all([
-        uploadLocalMediaIfNeeded(video.posterUrl, 'photo'),
-        uploadLocalMediaIfNeeded(video.videoUrl, 'video'),
+        uploadOnce(job, video.posterUrl, 'photo'),
+        uploadOnce(job, video.videoUrl, 'video', job),
       ]);
       const res = await bitsApi.createPost({
         type: replyingTo ? 'video-reply' : 'video',
@@ -829,28 +922,31 @@ export function App() {
         durationSec: video.durationSec,
         caption: caption || undefined,
         replyingToPostId: replyingTo?.postId,
+        clientId: job.clientId,
       });
       showOwnNewPost(res.post, replyingTo ? 'Posted video reply' : 'Posted video');
-      return true;
-    } catch (err: unknown) {
-      showToast(messageOf(err));
-      return false;
-    }
-  };
+    });
 
   const handleStudioPublish = async (edits: StudioEdits): Promise<boolean> => {
     if (!studioSession) return false;
-    try {
+    const { videoUrl, posterUrl, durationSec, replyingTo } = studioSession;
+    const layer = edits.secondLayer;
+    const posted = await send({ videoUrl, edits, replyingTo: replyingTo?.postId }, async (job) => {
+      const done = { video: 0, layer: 0 };
+      const report = (part: keyof typeof done) => (fraction: number) => {
+        done[part] = fraction;
+        job.onProgress(layer ? (done.video + done.layer) / 2 : done.video);
+      };
       const [posterUp, videoUp, layerUp] = await Promise.all([
-        uploadLocalMediaIfNeeded(studioSession.posterUrl, 'photo'),
-        uploadLocalMediaIfNeeded(studioSession.videoUrl, 'video'),
-        uploadLocalMediaIfNeeded(edits.secondLayer?.url, edits.secondLayer?.kind ?? 'photo'),
+        uploadOnce(job, posterUrl, 'photo'),
+        uploadOnce(job, videoUrl, 'video', { onProgress: report('video') }),
+        uploadOnce(job, layer?.url, layer?.kind ?? 'photo', { onProgress: report('layer') }),
       ]);
       const res = await bitsApi.createPost({
-        type: studioSession.replyingTo ? 'video-reply' : 'video',
+        type: replyingTo ? 'video-reply' : 'video',
         mediaKey: posterUp.mediaKey,
         videoKey: videoUp.mediaKey,
-        durationSec: studioSession.durationSec,
+        durationSec,
         caption: edits.caption || undefined,
         videoEdit: {
           brightness: edits.brightness,
@@ -859,15 +955,59 @@ export function App() {
           overlayTextY: edits.overlayTextY,
           secondLayerUrl: layerUp.mediaUrl,
         },
-        replyingToPostId: studioSession.replyingTo?.postId,
+        replyingToPostId: replyingTo?.postId,
+        clientId: job.clientId,
       });
-      setStudioSession(null);
       showOwnNewPost(res.post, 'Posted video');
-      return true;
-    } catch (err: unknown) {
-      showToast(messageOf(err));
-      return false;
-    }
+    });
+    if (posted) setStudioSession(null);
+    return posted;
+  };
+
+  const commentsRefresh = useRefresh(async () => {
+    const id = openCommentsIdRef.current;
+    if (id) await reloadPost(id);
+    setCommentsError(null);
+  });
+
+  const feedRefresh = useRefresh(async () => {
+    if (!currentUser) return;
+    const [page] = await Promise.all([bitsApi.getFeed(null, FEED_PAGE), loadCircle(currentUser), loadPrompt()]);
+    applyNewestPage(page);
+    window.setTimeout(() => snapToSlide(0), 60); // the post in view would stay in view otherwise
+  });
+
+  const circleRefresh = useRefresh(async () => currentUser && loadCircle(currentUser));
+  const circleRef = useRef<HTMLDivElement>(null);
+
+  const handlePostEdited = (post: FeedPost) =>
+    changePost(post.id, (p) => ({ ...post, replies: p.replies, commentsLoaded: p.commentsLoaded }));
+
+  /** You are no longer friends: straight back to the circle, with nothing of theirs left anywhere. */
+  const handleFriendRemoved = (friend: Friend) => {
+    const others = friends.filter((f) => f.id !== friend.id);
+    setMenu(null);
+    setPushedScreens([]);
+    setPromptViewer(null);
+    setActiveTab('circle');
+    setDockVisible(true);
+    setFriends(others);
+    dropStrangers(new Set(others.map((f) => f.id)));
+    showToast(`${friend.firstName} is no longer in your circle`);
+    if (currentUser) refreshAll(currentUser).catch(() => {}); // comment counts and shared friends changed too
+  };
+
+  const handlePromptItemDeleted = (id: string) => {
+    setDailyPrompt(
+      (prev) =>
+        prev && {
+          ...prev,
+          responses: prev.responses
+            .filter((r) => r.id !== id)
+            .map((r) => ({ ...r, visualReplies: r.visualReplies.filter((v) => v.id !== id) })),
+        }
+    );
+    loadPrompt().catch(() => {});
   };
 
   const closeScreen = (key: number) => setPushedScreens((prev) => prev.filter((s) => s.key !== key));
@@ -911,6 +1051,20 @@ export function App() {
     }
   }, [openPost, showToast]);
 
+  /** What is opened from a notification is no longer new in the activity list. */
+  const markSeen = useCallback(async (link: AppLink) => {
+    if (link.kind === 'post') {
+      setUnread((await bitsApi.markActivityRead({ postId: link.postId })).unread);
+      return;
+    }
+    const wanted = JSON.stringify(link);
+    const { notifications } = await bitsApi.getActivity();
+    const ids = notifications
+      .filter((n) => n.readAt === null && JSON.stringify(parseAppLink(n.url)) === wanted)
+      .map((n) => n.id);
+    if (ids.length > 0) setUnread((await bitsApi.markActivityRead({ ids })).unread);
+  }, []);
+
   /** Shows what a notification, the activity list or the address asks for, over where the person is. */
   const show = useCallback(
     async ({ link, account }: OpenRequest, user: ApiUser) => {
@@ -930,6 +1084,7 @@ export function App() {
           return;
         }
         if (!(await closeSheets()) || !isLatest()) return;
+        if (link) markSeen(link).catch(() => {}); // the number simply stays until next time
         if (!link) {
           showFeed();
         } else if (link.kind === 'post') {
@@ -967,7 +1122,7 @@ export function App() {
         settleAddress(); // also when nothing opened: then it is the feed's again
       }
     },
-    [handleOpenComments, loadCircle, loadPrompt, openPost, openProfile, showToast]
+    [handleOpenComments, loadCircle, loadPrompt, markSeen, openPost, openProfile, showToast]
   );
 
   useEffect(() => listenForOpenRequests(setWanted), []);
@@ -1001,54 +1156,55 @@ export function App() {
     durationSec?: number;
   }): Promise<boolean> => {
     if (!promptCaptureCtx || !dailyPrompt) return false;
-    try {
+    const target = promptCaptureCtx.mode === 'answer' ? null : promptCaptureCtx.responseId;
+    return send({ ...payload, target, prompt: dailyPrompt.id }, async (job) => {
       const [photoUp, videoUp] = await Promise.all([
-        uploadLocalMediaIfNeeded(payload.mediaUrl, 'photo'),
-        uploadLocalMediaIfNeeded(payload.videoUrl, 'video'),
+        uploadOnce(job, payload.mediaUrl, 'photo', payload.videoUrl ? {} : job),
+        uploadOnce(job, payload.videoUrl, 'video', job),
       ]);
-
-      if (promptCaptureCtx.mode === 'answer') {
-        const res = await bitsApi.postPromptResponse(dailyPrompt.id, {
-          mediaType: payload.mediaType,
-          mediaKey: photoUp.mediaKey,
-          videoKey: videoUp.mediaKey,
+      const media = {
+        mediaType: payload.mediaType,
+        mediaKey: photoUp.mediaKey,
+        videoKey: videoUp.mediaKey,
+        clientId: job.clientId,
+      };
+      if (target === null) {
+        const { response } = await bitsApi.postPromptResponse(dailyPrompt.id, {
+          ...media,
           durationSec: payload.durationSec && Math.max(1, Math.round(payload.durationSec)),
         });
-        setDailyPrompt((prev) => prev && { ...prev, responses: [res.response, ...prev.responses.filter((r) => r.id !== res.response.id)] });
+        setDailyPrompt(
+          (prev) => prev && { ...prev, responses: [response, ...prev.responses.filter((r) => r.id !== response.id)] }
+        );
         setPromptViewer({ key: ++screenKeyRef.current, index: 0 });
         showToast('Moment posted · Not added to your profile');
       } else {
-        const targetId = promptCaptureCtx.responseId;
-        const res = await bitsApi.postPromptVisualReply(targetId, {
-          mediaType: payload.mediaType,
-          mediaKey: photoUp.mediaKey,
-          videoKey: videoUp.mediaKey,
-        });
+        const { reply } = await bitsApi.postPromptVisualReply(target, media);
         setDailyPrompt(
           (prev) =>
             prev && {
               ...prev,
               responses: prev.responses.map((r) =>
-                r.id === targetId ? { ...r, visualReplies: [...r.visualReplies.filter((v) => v.id !== res.reply.id), res.reply] } : r
+                r.id === target
+                  ? { ...r, visualReplies: [...r.visualReplies.filter((v) => v.id !== reply.id), reply] }
+                  : r
               ),
             }
         );
         showToast('Reply sent · Deletes at next prompt');
       }
-      return true;
-    } catch (err: unknown) {
-      showToast(messageOf(err));
-      return false;
-    }
+    });
+  };
+
+  const showOwnProfile = (user: ApiUser) => {
+    setCurrentUser(user);
+    setFriends((prev) => prev.map((f) => (f.id === user.id ? apiUserToFriend(user, true) : f)));
   };
 
   const handleUpdateOwnProfile = async (changes: { bio: string; currentVibe: string }): Promise<boolean> => {
     try {
       const { user } = await bitsApi.updateProfile(changes);
-      setCurrentUser(user);
-      setFriends((prev) =>
-        prev.map((f) => (f.id === user.id ? { ...f, bio: user.bio, currentVibe: user.currentVibe } : f))
-      );
+      showOwnProfile(user);
       showToast('Profile updated');
       return true;
     } catch {
@@ -1104,6 +1260,7 @@ export function App() {
   const handleLogout = async () => {
     try {
       // Whoever holds this phone next must not see this account's notifications
+      if (currentUser) await rememberPushBeforeSignOut(currentUser.id);
       const endpoint = await getCurrentEndpoint();
       if (endpoint) await bitsApi.unsubscribePush({ endpoint });
       await bitsApi.logout();
@@ -1119,8 +1276,16 @@ export function App() {
     : null;
   const activeCommentsAuthor = activeCommentsPost ? friendsMap[activeCommentsPost.authorId] : null;
 
+  const menuPost =
+    menu?.postId !== undefined ? posts.find((p) => p.id === menu.postId) ?? openedPosts[menu.postId] : null;
+  const menuFriend = menu?.friendId !== undefined ? friendsMap[menu.friendId] : null;
+
   const hasSheetOpen =
     showNfcSheet ||
+    showInvites ||
+    showActivity ||
+    showAccount ||
+    Boolean(menuPost ?? menuFriend) ||
     composeContext !== null ||
     showSettingsSheet ||
     promptCaptureCtx !== null ||
@@ -1269,9 +1434,9 @@ export function App() {
                   type="button"
                   onClick={() => {
                     playSoftTap();
-                    snapToSlide(0);
+                    goToTop();
                   }}
-                  aria-label="bits, scroll to top"
+                  aria-label={activeSlideIndex === 0 ? 'bits, refresh' : 'bits, scroll to top'}
                   className={`tap-area pointer-events-auto h-9 pl-3.5 pr-3 rounded-full backdrop-blur-xl border flex items-center gap-2 cursor-pointer transition-colors ${
                     currentSlideIsDarkMedia
                       ? 'bg-black/42 border-white/15 text-white'
@@ -1342,6 +1507,8 @@ export function App() {
                 )}
               </AnimatePresence>
 
+              <PullToRefresh refresh={feedRefresh} scrollRef={feedRef} />
+
               {/* 120Hz Virtualized Detent Feed (only mounts active ± 2 slides!) */}
               <div
                 ref={feedRef}
@@ -1362,6 +1529,7 @@ export function App() {
                         onOpenComments={handleOpenComments}
                         onOpenOriginalPost={handleOpenOriginalPost}
                         onStartVideoReply={handleStartVideoReply}
+                        onOpenMenu={openPostMenu}
                         onShowToast={showToast}
                       />
                     ) : (
@@ -1425,6 +1593,7 @@ export function App() {
                           onOpenComments={handleOpenComments}
                           onOpenOriginalPost={handleOpenOriginalPost}
                           onStartVideoReply={handleStartVideoReply}
+                          onOpenMenu={openPostMenu}
                           onShowToast={showToast}
                         />
                       ) : (
@@ -1472,16 +1641,26 @@ export function App() {
 
           {/* TAB 2: CIRCLE (NFC Exclusively Here) */}
           {activeTab === 'circle' && (
-            <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+            <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
+              <PullToRefresh
+                refresh={circleRefresh}
+                scrollRef={circleRef}
+                top="calc(env(safe-area-inset-top, 0px) + 51px)"
+              />
               <header className="shrink-0 px-5 pt-3 pb-2 flex items-center justify-between safe-top">
-                <h1 className="font-display text-[22px] font-bold tracking-[-0.03em] text-[var(--label-primary)]">
+                <RefreshTitle
+                  as="h1"
+                  refresh={circleRefresh}
+                  className="font-display text-[22px] font-bold tracking-[-0.03em] text-[var(--label-primary)]"
+                >
                   Circle
-                </h1>
+                </RefreshTitle>
                 <span className="text-[12px] font-medium text-[var(--label-tertiary)]">
                   {friends.length === 2 ? '1 friend' : `${Math.max(0, friends.length - 1)} friends`}
                 </span>
               </header>
               <div
+                ref={circleRef}
                 onScroll={handleCircleScroll}
                 className="flex-1 min-h-0 overflow-y-auto no-scrollbar px-4 pb-24"
               >
@@ -1489,6 +1668,7 @@ export function App() {
                   friends={friends}
                   friendsMap={friendsMap}
                   onOpenNfc={() => setShowNfcSheet(true)}
+                  onOpenInvites={() => setShowInvites(true)}
                   onSelectFriend={handleSelectFriend}
                 />
               </div>
@@ -1506,6 +1686,9 @@ export function App() {
                 onOpenPost={handleOpenPost}
                 onSelectFriend={handleSelectFriend}
                 onOpenSettings={() => setShowSettingsSheet(true)}
+                onOpenActivity={() => setShowActivity(true)}
+                unread={unread}
+                onRefresh={() => loadCircle(currentUser)}
                 onUpdateProfile={handleUpdateOwnProfile}
                 onExportAllData={() => void handleExportAllData()}
                 onShowToast={showToast}
@@ -1536,7 +1719,7 @@ export function App() {
                 [
                   { id: 'today', label: 'Feed', icon: Home },
                   { id: 'circle', label: 'Circle', icon: Users },
-                  { id: 'you', label: 'Profile', icon: User },
+                  { id: 'you', label: unread > 0 ? `Profile, ${unread} new` : 'Profile', icon: User },
                 ] as const
               ).map(({ id, label, icon: Icon }) => {
                 const active = activeTab === id;
@@ -1559,6 +1742,7 @@ export function App() {
                       />
                     )}
                     <Icon className="relative z-10 w-[20px] h-[20px] stroke-[2.15]" />
+                    {id === 'you' && <UnreadDot unread={unread} />}
                   </motion.button>
                 );
               })}
@@ -1616,6 +1800,7 @@ export function App() {
                     onOpenComments={handleOpenComments}
                     onOpenOriginalPost={handleOpenOriginalPost}
                     onStartVideoReply={handleStartVideoReply}
+                    onOpenMenu={openPostMenu}
                     onShowToast={showToast}
                   />
                 </>
@@ -1627,6 +1812,8 @@ export function App() {
                   openedPosts={openedPosts}
                   onOpenPost={handleOpenPost}
                   onBack={() => closeScreen(screen.key)}
+                  onOpenMenu={() => setMenu({ friendId: screen.friendId })}
+                  onRefresh={() => loadCircle(currentUser)}
                   onSelectFriend={handleSelectFriend}
                   onShowToast={showToast}
                 />
@@ -1635,7 +1822,8 @@ export function App() {
           ))}
         </AnimatePresence>
 
-        {/* Frosted Toast */}
+        {/* Frosted Toast, over everything, sheets included */}
+        {createPortal(
         <AnimatePresence>
           {toast && (
             <motion.div
@@ -1643,14 +1831,17 @@ export function App() {
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: -14, scale: 0.94 }}
               transition={{ type: 'spring', stiffness: 460, damping: 32 }}
-              className="pointer-events-none absolute top-14 left-4 right-4 z-[70] flex justify-center safe-top"
+              role="status"
+              className="pointer-events-none fixed top-14 inset-x-0 mx-auto w-full max-w-[430px] px-4 z-[90] flex justify-center safe-top"
             >
               <div className="glass-pill rounded-full px-4 py-2 text-[12.5px] font-semibold text-[var(--label-primary)] text-center max-w-[330px]">
                 {toast}
               </div>
             </motion.div>
           )}
-        </AnimatePresence>
+        </AnimatePresence>,
+        document.body
+        )}
 
         {/* Daily Prompt Viewer */}
         <AnimatePresence>
@@ -1674,6 +1865,8 @@ export function App() {
                   targetFriendName: authorFirstName,
                 })
               }
+              onDeleted={handlePromptItemDeleted}
+              onRefresh={loadPrompt}
               onShowToast={showToast}
             />
           )}
@@ -1691,7 +1884,11 @@ export function App() {
               }
               question={dailyPrompt.question}
               expiresAt={promptExpiresAt}
-              onClose={() => setPromptCaptureCtx(null)}
+              sendStatus={sendStatus}
+              onClose={() => {
+                setPromptCaptureCtx(null);
+                forget();
+              }}
               onSeeAnswers={() => {
                 setPromptCaptureCtx(null);
                 openPromptViewer();
@@ -1715,6 +1912,7 @@ export function App() {
               loading={commentsLoading}
               loadError={commentsError}
               onRetryLoad={() => void handleOpenComments(activeCommentsPost, commentsOpening.commentId)}
+              refresh={commentsRefresh}
               showCommentId={commentsOpening.commentId}
               friendsMap={friendsMap}
               currentUserId={currentUser.id}
@@ -1755,6 +1953,8 @@ export function App() {
               appearance={appearance}
               isAdmin={currentUser.role === 'admin'}
               notifPrefs={notifPrefs}
+              friendsMap={friendsMap}
+              onOpenAccount={() => setShowAccount(true)}
               onUpdateNotifPrefs={(p) => void handleUpdateNotifPrefs(p)}
               onClose={() => setShowSettingsSheet(false)}
               onChooseAppearance={chooseAppearance}
@@ -1765,17 +1965,66 @@ export function App() {
           )}
         </AnimatePresence>
 
+        <AnimatePresence>
+          {menuPost && (
+            <PostMenu
+              key={menuPost.id}
+              post={menuPost}
+              onClose={() => setMenu(null)}
+              onEdited={handlePostEdited}
+              onDeleted={(id) => {
+                removePost(id);
+                showToast('Deleted');
+              }}
+              onShowToast={showToast}
+            />
+          )}
+          {menuFriend && (
+            <FriendMenu
+              key={menuFriend.id}
+              friend={menuFriend}
+              onClose={() => setMenu(null)}
+              onRemoved={() => handleFriendRemoved(menuFriend)}
+            />
+          )}
+          {showInvites && <OpenInvitesSheet key="invites" onClose={() => setShowInvites(false)} />}
+          {showActivity && (
+            <ActivitySheet
+              key="activity"
+              friendsMap={friendsMap}
+              onClose={() => setShowActivity(false)}
+              onOpen={(link) => setWanted({ link })}
+              onUnreadChange={setUnread}
+            />
+          )}
+          {showAccount && (
+            <AccountSheet
+              key="account"
+              user={{ handle: you.handle, name: you.name }}
+              onClose={() => setShowAccount(false)}
+              onRenamed={showOwnProfile}
+              onAccountDeleted={endSession}
+              onShowToast={showToast}
+            />
+          )}
+        </AnimatePresence>
+
         {/* Compose Sheet */}
         <AnimatePresence>
           {composeContext && (
             <ComposeSheet
               context={composeContext}
-              onClose={() => setComposeContext(null)}
+              onClose={() => {
+                setComposeContext(null);
+                forget();
+              }}
+              sendStatus={sendStatus}
               onPublishDiscussion={handlePublishDiscussion}
               onPublishPhoto={handlePublishPhoto}
               onPublishVideoQuick={handlePublishVideoQuick}
               onOpenVideoStudio={(init) => {
                 setComposeContext(null);
+                forget();
                 setStudioSession({ ...init });
               }}
             />
@@ -1790,7 +2039,11 @@ export function App() {
               posterUrl={studioSession.posterUrl}
               durationSec={studioSession.durationSec}
               initialCaption={studioSession.caption}
-              onBack={() => setStudioSession(null)}
+              onBack={() => {
+                setStudioSession(null);
+                forget();
+              }}
+              sendStatus={sendStatus}
               onPublish={handleStudioPublish}
               onShowToast={showToast}
             />

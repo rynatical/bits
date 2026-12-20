@@ -6,8 +6,7 @@ export interface NotificationPrefs {
   videoReplies: boolean;
   nfcConnects: boolean;
   dailyPrompt: boolean;
-  /** Always sent by the server */
-  newPosts?: boolean;
+  newPosts: boolean;
 }
 
 export interface Friend {
@@ -136,7 +135,7 @@ export interface FeedPost {
   videoEdit?: VideoEditMeta;
   replyingTo?: {
     /** Only sent when the original is by somebody in your circle */
-    postId: string;
+    postId?: string;
     authorId?: string;
     authorName?: string;
     snippet?: string;

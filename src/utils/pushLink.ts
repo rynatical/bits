@@ -17,7 +17,9 @@ export async function linkPushToSignIn(userId: string): Promise<void> {
     const keys = subscription?.toJSON().keys;
     if (!subscription || !keys?.p256dh || !keys.auth) return;
     const { here } = await bitsApi.getPushDevices(await getCurrentEndpointKey());
-    if (!here?.mine && !(cameBack && !here?.on)) return;
+    // Signing out one device can end the notifications of the others: those get theirs back here
+    const endedByMistake = cameBack || here?.droppedAtSignOut;
+    if (!here?.mine && !(endedByMistake && !here?.on)) return;
     await bitsApi.subscribePush({
       endpoint: subscription.endpoint,
       keys: { p256dh: keys.p256dh, auth: keys.auth },

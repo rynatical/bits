@@ -38,5 +38,17 @@ export function useAuthorPosts(authorId: string) {
     };
   }, [load]);
 
-  return { posts, counts, status, hasMore: cursor !== null, loadMore: () => load(cursor) };
+  /** Loads the newest posts again. Rejects when that fails, and leaves what is there alone until then. */
+  const reload = async () => {
+    const page = await bitsApi.getPostsBy(authorId, null);
+    if (latest.current !== authorId) return;
+    const oldest = Math.min(...page.posts.map((p) => p.createdAt ?? 0));
+    const older = page.hasMore ? posts.filter((p) => (p.createdAt ?? 0) < oldest) : [];
+    setPosts([...page.posts, ...older]);
+    setCounts(page.counts);
+    if (older.length === 0) setCursor(page.hasMore ? page.nextCursor : null);
+    setStatus('ready');
+  };
+
+  return { posts, counts, status, hasMore: cursor !== null, loadMore: () => load(cursor), reload };
 }

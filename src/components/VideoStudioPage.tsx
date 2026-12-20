@@ -21,8 +21,10 @@ import {
 } from '../utils/mediaAuth';
 import { useBackLayer } from '../utils/backStack';
 import { playSoftTap } from '../utils/sound';
+import { SendState } from '../utils/useSend';
 import { formatAudioTime } from './AudioBubble';
 import { useAskBeforeLeaving } from './DiscardDialog';
+import { SendCard } from './SendStatus';
 
 export interface StudioEdits {
   caption: string;
@@ -38,6 +40,8 @@ interface VideoStudioPageProps {
   posterUrl?: string;
   durationSec?: number;
   initialCaption?: string;
+  /** How far sending is, or why it failed. */
+  sendStatus?: SendState;
   onBack: () => void;
   /** Resolves to whether the post went out; the studio stays open if it did not. */
   onPublish: (edits: StudioEdits) => Promise<boolean>;
@@ -59,6 +63,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
   posterUrl,
   durationSec,
   initialCaption = '',
+  sendStatus,
   onBack,
   onPublish,
   onShowToast,
@@ -197,6 +202,10 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
           </motion.button>
         </div>
       </header>
+
+      <div className="mx-3 mt-2.5 empty:hidden">
+        <SendCard status={sendStatus} onRetry={() => void handlePublishClick()} />
+      </div>
 
       {/* Full-Page Live Video Preview */}
       <div className="relative flex-1 min-h-[210px] mx-3 mt-2.5 rounded-[22px] overflow-hidden bg-black border border-white/10">
