@@ -48,7 +48,7 @@ vi.mock('../../src/studio/engine.ts', () => {
     setProject = (p: unknown) => {
       engine.project = p;
     };
-    open = async (file: unknown) => (engine.project = await engine.open(file));
+    open = async (...file: unknown[]) => (engine.project = await engine.open(...file));
     make = engine.make;
     play = engine.play;
     pause = engine.pause;
@@ -264,6 +264,47 @@ describe('VideoStudioPage', () => {
     expect(screen.getByRole('button', { name: 'Publish' })).toBeDisabled();
     click('Back');
     expect(onBack).toHaveBeenCalled();
+  });
+
+  describe('the preview', () => {
+    const ratioOf = (el: HTMLElement) => parseFloat(el.style.aspectRatio);
+    const openOn = async (width: number, height: number, clip: [number, number]) => {
+      vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(width);
+      vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(height);
+      engine.open.mockImplementation(async () => {
+        Object.assign(screen.getByRole('img', { name: 'Preview of your video' }), { width: clip[0], height: clip[1] });
+        return createProject({ sourceId: 'a', durationSec: 12, soundSec: 12 });
+      });
+      await openStudio();
+      return screen.getByRole('img', { name: 'Preview of your video' });
+    };
+
+    it('cuts off the sides of a tall clip as the feed does on this phone', async () => {
+      const preview = await openOn(393, 852, [720, 1280]);
+      expect(ratioOf(preview)).toBeCloseTo(393 / 852);
+      expect(preview).toHaveClass('object-cover');
+      // The videos it is drawn from lie behind it and must not show at its sides
+      expect(preview.parentElement).toHaveClass('absolute', 'inset-0', 'bg-black');
+    });
+
+    it.each([
+      ['wide', [1280, 720]],
+      ['square', [720, 720]],
+    ] as [string, [number, number]][])('shows all of a %s clip', async (_shape, clip) => {
+      const preview = await openOn(393, 852, clip);
+      expect(preview.style.aspectRatio).toBe('');
+      expect(preview).toHaveClass('object-contain');
+    });
+
+    it('shows all of a clip that is even narrower than the phone', async () => {
+      expect(ratioOf(await openOn(320, 568, [590, 1280]))).toBeCloseTo(590 / 1280);
+    });
+  });
+
+  it('tells the engine that the video is a reply, which takes room in the feed', async () => {
+    render(<VideoStudioPage videoUrl={CLIP} isReply onBack={vi.fn()} onPublish={vi.fn()} onShowToast={vi.fn()} />);
+    await screen.findByRole('button', { name: 'Record Voiceover' });
+    expect(engine.open).toHaveBeenCalledWith(expect.any(Blob), true);
   });
 
   describe('with a damaged file', () => {

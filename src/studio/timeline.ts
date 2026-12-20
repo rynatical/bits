@@ -8,6 +8,8 @@ export const MAX_FINISHED_SEC = 30;
 export const MIN_TRACK_SEC = 0.5;
 export const PHOTO_SEC = 5;
 export const MAX_OVERLAYS = 3;
+/** New text begins in the middle of the screen, below a layer that begins at the top. */
+export const TEXT_STARTS_AT = 70;
 /** The lanes never show more than this: beyond it, dragging gets too coarse for a finger. */
 const VIEW_SEC = 36;
 
@@ -30,7 +32,7 @@ export interface StudioTrack {
   offset: number;
   /** Text tracks. */
   text?: string;
-  /** Middle of the text, in percent of the picture's height. */
+  /** From 0, the top of the part that is in view on every phone, to 100, its lower edge. */
   textY?: number;
   /** Sound tracks, 0 to 1. */
   volume?: number;
@@ -41,6 +43,8 @@ export interface StudioProject {
   /** -40 to 40, 0 is unchanged. */
   brightness: number;
   contrast: number;
+  /** The video answers a bit; the feed says so above the caption, which takes room. */
+  isReply?: boolean;
 }
 
 export interface SoundCue {

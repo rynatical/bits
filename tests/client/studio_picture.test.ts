@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { frameSize, LightStep, lightSteps, overlayBox, wrapText } from '../../src/studio/picture.ts';
+import { freePart } from '../../src/studio/freePart.ts';
+import { Box, frameSize, LightStep, lightSteps, overlayBox, Size, textBox, wrapText } from '../../src/studio/picture.ts';
+import { pictureFit } from '../../src/utils/pictureShape.ts';
 import { bareType, pickType, videoBitsPerSec } from '../../src/studio/recording.ts';
 
 describe('shape of the finished video', () => {
@@ -11,15 +13,72 @@ describe('shape of the finished video', () => {
     expect(frameSize({ width: 481, height: 641 })).toEqual({ width: 482, height: 642 });
   });
 
-  it('puts a layer inside the picture, top right, in its own shape', () => {
-    for (const frame of [{ width: 720, height: 960 }, { width: 1280, height: 720 }, { width: 720, height: 1280 }]) {
-      for (const layer of [{ width: 720, height: 960 }, { width: 1280, height: 720 }, { width: 400, height: 1600 }, { width: 2400, height: 400 }]) {
-        const box = overlayBox(frame, layer);
+  it('puts a layer top right in its own shape', () => {
+    for (const frame of SHAPES) {
+      for (const layer of LAYERS) {
+        const free = freePart(frame, false);
+        const box = overlayBox(frame, layer, free);
         expect(box.width / box.height).toBeCloseTo(layer.width / layer.height);
-        expect(box.x).toBeGreaterThan(frame.width * 0.45);
-        expect(box.x + box.width).toBeLessThan(frame.width);
-        expect(box.y).toBeGreaterThan(0);
-        expect(box.y + box.height).toBeLessThan(frame.height * 0.75);
+        expect(box.width * box.height).toBeGreaterThan(0.008 * frame.width * frame.height);
+        expect(box.x + box.width / 2).toBeGreaterThan(free.x + free.width / 2);
+        expect(box.y + box.height / 2).toBeLessThan(free.y + free.height * 0.7);
+      }
+    }
+  });
+});
+
+const SHAPES: Size[] = [
+  { width: 720, height: 1280 },
+  { width: 720, height: 960 },
+  { width: 720, height: 900 },
+  { width: 590, height: 1280 },
+  { width: 720, height: 720 },
+  { width: 960, height: 720 },
+  { width: 1280, height: 720 },
+];
+const LAYERS: Size[] = [{ width: 720, height: 960 }, { width: 1280, height: 720 }, { width: 400, height: 1600 }, { width: 2400, height: 400 }];
+
+// Measured in the feed, in pixels from the edges of the screen. A caption has two lines here.
+const PHONES = [
+  { width: 320, height: 568, top: 20, bottom: 0 },
+  { width: 360, height: 640, top: 0, bottom: 0 },
+  { width: 375, height: 667, top: 20, bottom: 0 },
+  { width: 360, height: 800, top: 24, bottom: 24 },
+  { width: 375, height: 812, top: 50, bottom: 34 },
+  { width: 393, height: 852, top: 59, bottom: 34 },
+  { width: 412, height: 915, top: 24, bottom: 24 },
+  { width: 430, height: 932, top: 59, bottom: 34 },
+  { width: 440, height: 956, top: 62, bottom: 34 },
+];
+const NAME_ENDS = 112;
+const FOOT_BEGINS = 170 + 10 + 2 * 21.4;
+const REPLY_LINE = 42;
+
+describe.each(PHONES)('in the feed of a phone with $width by $height', (phone) => {
+  /** Where something in the picture ends up on that phone. */
+  const onPhone = (frame: Size, box: Box) => {
+    const scale = pictureFit(frame) === 'full-width' ? phone.width / frame.width : phone.height / frame.height;
+    const left = (phone.width - frame.width * scale) / 2 + box.x * scale;
+    const top = (phone.height - frame.height * scale) / 2 + box.y * scale;
+    return { left, top, right: left + box.width * scale, bottom: top + box.height * scale };
+  };
+  const expectClear = (frame: Size, box: Box, isReply: boolean) => {
+    const seen = onPhone(frame, box);
+    expect(seen.left).toBeGreaterThanOrEqual(0);
+    expect(seen.right).toBeLessThanOrEqual(phone.width);
+    expect(seen.top).toBeGreaterThanOrEqual(phone.top + NAME_ENDS);
+    expect(seen.bottom).toBeLessThanOrEqual(phone.height - phone.bottom - FOOT_BEGINS - (isReply ? REPLY_LINE : 0));
+  };
+
+  it.each([false, true])('a layer is whole, and clear of the name, caption and buttons (reply: %s)', (isReply) => {
+    for (const frame of SHAPES) for (const layer of LAYERS) expectClear(frame, overlayBox(frame, layer, freePart(frame, isReply)), isReply);
+  });
+
+  it.each([false, true])('text is too, wherever it was put (reply: %s)', (isReply) => {
+    for (const frame of SHAPES) {
+      const measure = (text: string, size: number) => text.length * size * 0.55;
+      for (const text of ['Hi', 'A walk by the river on Sunday with everyone and the dog too', 'W'.repeat(60)]) {
+        for (const textY of [0, 50, 100]) expectClear(frame, textBox(frame, freePart(frame, isReply), text, textY, measure).box, isReply);
       }
     }
   });

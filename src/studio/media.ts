@@ -197,6 +197,11 @@ export class ClipLayer {
     return { image: this.video, width: this.source.width, height: this.source.height };
   }
 
+  /** Whether it already shows something from this second on; playing, it can be a moment ahead. */
+  isPast(sec: number): boolean {
+    return this.shownSec !== null && this.shownSec >= sec - 0.001;
+  }
+
   // --- what it really shows ----------------------------------------------------------------------
 
   private awaitReport() {

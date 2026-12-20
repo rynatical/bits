@@ -25,6 +25,7 @@ import {
   slipTrack,
   StudioProject,
   StudioTrack,
+  TEXT_STARTS_AT,
   trackCode,
   trimTrack,
   updateTrack,
@@ -33,9 +34,11 @@ import { DragMode, TrackRow, TrimBar } from '../studio/TrackRow';
 import { startVoiceover, VoiceError, VoiceTake } from '../studio/voiceover';
 import { MAX_VIDEO_BYTES } from '../utils/mediaAuth';
 import { useBackLayer } from '../utils/backStack';
+import { pictureFit } from '../utils/pictureShape';
 import { playSoftTap } from '../utils/sound';
 import { isTooLong, TEXT_LIMITS } from '../utils/textLimits';
 import { SendState } from '../utils/useSend';
+import { useScreenSize } from '../studio/useScreenSize';
 import { useAskBeforeLeaving } from './DiscardDialog';
 import { CharactersLeft } from './FormParts';
 
@@ -56,6 +59,8 @@ export interface VideoStudioPageProps {
   /** Shown while the clip opens. */
   posterUrl?: string;
   initialCaption?: string;
+  /** The video answers a bit. */
+  isReply?: boolean;
   /** How far sending is, or why it failed. */
   sendStatus?: SendState;
   onBack: () => void;
@@ -114,6 +119,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
   file,
   posterUrl,
   initialCaption = '',
+  isReply = false,
   sendStatus,
   onBack,
   onPublish,
@@ -133,6 +139,8 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
   const [voice, setVoice] = useState<VoiceState | null>(null);
   const [panel, setPanel] = useState<Panel | null>(null);
 
+  const pageRef = useRef<HTMLDivElement>(null);
+  const screen = useScreenSize(pageRef);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -175,7 +183,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
     let open = true;
     (async () => {
       try {
-        const opened = await engine.open(file ?? (await (await fetch(videoUrl)).blob()));
+        const opened = await engine.open(file ?? (await (await fetch(videoUrl)).blob()), isReply);
         if (!open) return;
         projectRef.current = opened;
         untouchedRef.current = opened;
@@ -198,7 +206,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
       engine.dispose();
       engineRef.current = null;
     };
-  }, [videoUrl, file]);
+  }, [videoUrl, file, isReply]);
 
   // --- voiceover ---------------------------------------------------------------------------------
 
@@ -305,7 +313,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
     edit((p) => {
       const { start, end } = mainTrack(p);
       const always = { hidden: false, sourceSec: Infinity, offset: 0 };
-      return addTrack(p, { ...always, id, kind: 'text', label: 'Text', start, end, text: '', textY: 50 });
+      return addTrack(p, { ...always, id, kind: 'text', label: 'Text', start, end, text: '', textY: TEXT_STARTS_AT });
     });
     setTextId(id);
   };
@@ -493,6 +501,10 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
     };
   };
 
+  // As in the feed: a tall video is as high as this phone's screen, and its sides are cut off.
+  const { width = 0, height = 0 } = (project && canvasRef.current) || {};
+  const cropRatio = screen && pictureFit({ width, height }) === 'full-height' ? Math.min(width / height, screen.width / screen.height) : null;
+
   const main = project && mainTrack(project);
   const isLong = main !== null && Number.isFinite(main.sourceSec) && main.sourceSec > MAX_FINISHED_SEC + 0.1;
   const recording = voice?.phase === 'recording';
@@ -504,6 +516,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
 
   return (
     <motion.div
+      ref={pageRef}
       initial={{ x: '100%' }}
       animate={{ x: 0 }}
       exit={{ x: '100%' }}
@@ -564,14 +577,18 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
           aria-hidden="true"
           className="absolute inset-0 [&>video]:absolute [&>video]:inset-0 [&>video]:w-full [&>video]:h-full"
         />
-        <canvas
-          ref={canvasRef}
-          width={2}
-          height={2}
-          role="img"
-          aria-label="Preview of your video"
-          className="absolute inset-0 w-full h-full object-contain bg-black"
-        />
+        {/* Over the stage, also where a picture with its sides cut off leaves room */}
+        <div className="absolute inset-0 bg-black">
+          <canvas
+            ref={canvasRef}
+            width={2}
+            height={2}
+            role="img"
+            aria-label="Preview of your video"
+            style={cropRatio ? { aspectRatio: String(cropRatio) } : undefined}
+            className={`h-full ${cropRatio ? 'mx-auto object-cover' : 'w-full object-contain'}`}
+          />
+        </div>
 
         {!project && (
           <div className="absolute inset-0 bg-black flex items-center justify-center">

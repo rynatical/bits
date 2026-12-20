@@ -129,7 +129,7 @@ export class StudioEngine {
   }
 
   /** Opens the person's clip or photo and returns the untouched edit. Rejects with a RefusedFile if it may not be shared. */
-  async open(file: Blob): Promise<StudioProject> {
+  async open(file: Blob, isReply = false): Promise<StudioProject> {
     void import('./tidyFile').catch(() => {}); // needed at the end, when the connection may be gone
     const sourceId = newId('source');
     const source = await this.keep(sourceId, file);
@@ -140,7 +140,7 @@ export class StudioEngine {
     this.canvas.width = this.frame.width;
     this.canvas.height = this.frame.height;
     const soundSec = sound.is === 'kept' ? (sound.endsSec ?? source.durationSec) : 0;
-    const project = createProject({ sourceId, durationSec: source.durationSec, soundSec });
+    const project = { ...createProject({ sourceId, durationSec: source.durationSec, soundSec }), isReply };
     this.setProject(project);
     if (sound.is === 'kept' && sound.endsSec !== undefined) await this.findFirstBreak(project, sound.endsSec);
     if (this.disposed) throw new Error('closed');
@@ -260,7 +260,10 @@ export class StudioEngine {
   private draw(t: number): boolean {
     if (!this.project) return false;
     const overlay = overlayAt(this.project, t);
-    if (!this.pictureOf(mainTrack(this.project))) return false;
+    const main = mainTrack(this.project);
+    if (!this.pictureOf(main)) return false;
+    // What was cut off is never shown, not even for a moment.
+    if (this.origin !== null && this.layers.get(main.id)?.isPast(mediaTimeAt(main, main.end))) return false;
     if (overlay && !this.pictureOf(overlay)) return false;
     drawFrame(this.ctx, this.frame, this.project, t, this.pictureOf);
     this.lastDrawn = performance.now();

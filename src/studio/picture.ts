@@ -1,6 +1,7 @@
 // Draws one moment of the edit onto a canvas. The preview and the finished file both come from
 // drawFrame, which is what makes them identical.
-import { overlayAt, StudioProject, StudioTrack, textsAt } from './timeline';
+import { freePart } from './freePart';
+import { overlayAt, StudioProject, StudioTrack, TEXT_STARTS_AT, textsAt } from './timeline';
 
 const SHORT_SIDE = 720;
 const LONG_SIDE = 1280;
@@ -31,19 +32,14 @@ export function frameSize(clip: Size): Size {
   return { width: even(clip.width * scale), height: even(clip.height * scale) };
 }
 
-/**
- * Where a second clip or photo sits: top right, in its own shape, about a thirteenth of the picture.
- * Tall videos fill the phone in the feed, so there it sits lower, clear of the name at the top.
- */
-export function overlayBox(frame: Size, layer: Size): Box {
+/** Where a second clip or photo sits: top right in the free part, in its own shape, about a thirteenth of the picture. */
+export function overlayBox(frame: Size, layer: Size, free: Box): Box {
   const base = Math.min(frame.width, frame.height);
   const area = 0.0765 * base * base;
   const ratio = layer.width / layer.height;
-  const width = Math.min(Math.sqrt(area * ratio), frame.width * 0.46);
-  const height = Math.min(width / ratio, frame.height * 0.46);
-  const margin = 0.035 * base;
-  const top = frame.height / frame.width > 1.5 ? 0.12 * frame.height : margin;
-  return { x: frame.width - margin - height * ratio, y: top, width: height * ratio, height };
+  const width = Math.min(Math.sqrt(area * ratio), free.width * 0.5);
+  const height = Math.min(width / ratio, free.height * 0.7);
+  return { x: free.x + free.width - height * ratio, y: free.y, width: height * ratio, height };
 }
 
 export interface LightStep {
@@ -109,25 +105,45 @@ function roundedRect(ctx: CanvasRenderingContext2D, { x, y, width, height }: Box
   ctx.closePath();
 }
 
-function drawText(ctx: CanvasRenderingContext2D, frame: Size, track: StudioTrack) {
-  const size = Math.round(frame.width * 0.044);
-  ctx.font = `600 ${size}px ${FONT}`;
+/** Where text goes: `textY` runs from 0, the top of the free part, to 100, its lower edge. */
+export function textBox(frame: Size, free: Box, text: string, textY: number, measure: (s: string, size: number) => number) {
+  // Phones show a tall picture as high as the screen, so there its width says little about how large text gets.
+  let size = Math.round(0.044 * Math.min(frame.width, free.width * 1.3));
+  const layOut = () => {
+    const padX = size * 0.75;
+    const padY = size * 0.32;
+    const lineHeight = size * 1.28;
+    const lines = wrapText(text, free.width - 2 * padX, (s) => measure(s, size));
+    const width = Math.min(free.width, Math.max(...lines.map((line) => measure(line, size))) + 2 * padX);
+    return { lines, size, padY, lineHeight, width, height: lines.length * lineHeight + 2 * padY };
+  };
+  let layout = layOut();
+  while (layout.height > free.height && size > 8) {
+    size -= 2;
+    layout = layOut();
+  }
+  const { width, height, ...type } = layout;
+  const x = free.x + (free.width - width) / 2;
+  const y = free.y + (Math.max(0, free.height - height) * textY) / 100;
+  return { ...type, box: { x, y, width, height } };
+}
+
+const fontOf = (size: number) => `600 ${size}px ${FONT}`;
+
+function drawText(ctx: CanvasRenderingContext2D, frame: Size, free: Box, track: StudioTrack) {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  const measure = (s: string) => ctx.measureText(s).width;
-  const padX = size * 0.75;
-  const padY = size * 0.32;
-  const lineHeight = size * 1.28;
-  const lines = wrapText(track.text ?? '', frame.width * 0.9 - 2 * padX, measure);
-  const width = Math.max(...lines.map(measure)) + 2 * padX;
-  const height = lines.length * lineHeight + 2 * padY;
-  const middle = ((track.textY ?? 50) / 100) * frame.height;
-  const y = Math.min(Math.max(middle - height / 2, 0), frame.height - height);
-  roundedRect(ctx, { x: (frame.width - width) / 2, y, width, height }, size * 0.75);
+  const measure = (s: string, size: number) => {
+    ctx.font = fontOf(size);
+    return ctx.measureText(s).width;
+  };
+  const { box, lines, size, padY, lineHeight } = textBox(frame, free, track.text ?? '', track.textY ?? TEXT_STARTS_AT, measure);
+  ctx.font = fontOf(size);
+  roundedRect(ctx, box, size * 0.75);
   ctx.fillStyle = 'rgba(0, 0, 0, 0.58)';
   ctx.fill();
   ctx.fillStyle = '#fff';
-  lines.forEach((line, i) => ctx.fillText(line, frame.width / 2, y + padY + lineHeight * (i + 0.5)));
+  lines.forEach((line, i) => ctx.fillText(line, box.x + box.width / 2, box.y + padY + lineHeight * (i + 0.5)));
 }
 
 /** pictureOf returns what a track looks like right now, or undefined while it has nothing to show. */
@@ -147,9 +163,10 @@ export function drawFrame(
     ctx.fillRect(0, 0, frame.width, frame.height);
   }
 
+  const free = freePart(frame, Boolean(project.isReply));
   const overlay = overlayAt(project, t);
   const layer = overlay && pictureOf(overlay);
-  const box = layer && overlayBox(frame, layer);
+  const box = layer && overlayBox(frame, layer, free);
   const base = Math.min(frame.width, frame.height);
   if (layer && box) {
     ctx.save();
@@ -176,5 +193,5 @@ export function drawFrame(
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
     ctx.stroke();
   }
-  for (const text of textsAt(project, t)) drawText(ctx, frame, text);
+  for (const text of textsAt(project, t)) drawText(ctx, frame, free, text);
 }

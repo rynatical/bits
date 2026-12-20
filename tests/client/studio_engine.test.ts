@@ -620,6 +620,17 @@ describe('a file that did not turn out whole', () => {
     expect(sound!.to).toBeLessThanOrEqual(3.001);
     expect(Math.min(picture!.to, sound!.to)).toBeGreaterThan(2.95);
   });
+
+  it('shows nothing of what was cut off, though a video can be a moment ahead', async () => {
+    const project = await openKind({ speed: 1.03 });
+    for (const end of [2, 2.5, 3]) {
+      engine.setProject(trimTrack(project, mainTrack(project).id, 'end', end));
+      await finish(make());
+      const seconds = recorded().frames.map((f) => Number(f.shows[0].split('@')[1]));
+      expect(Math.max(...seconds)).toBeLessThan(end);
+      expect(Math.max(...seconds)).toBeGreaterThan(end - 0.1);
+    }
+  });
 });
 
 describe('making a large video smaller', () => {
