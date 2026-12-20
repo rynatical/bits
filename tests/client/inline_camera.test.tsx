@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
+import { createRoot } from 'react-dom/client';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InlineCameraViewfinder } from '../../src/components/InlineCameraViewfinder.tsx';
@@ -129,6 +130,26 @@ describe('recording in the app', () => {
     vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(hidden ? 'hidden' : 'visible');
     act(() => void document.dispatchEvent(new Event('visibilitychange')));
   };
+
+  it('lets go of the camera in the same moment it leaves the screen, not a little later', async () => {
+    const camera = stream(true);
+    getUserMedia.mockResolvedValue(camera);
+    const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+    env.IS_REACT_ACT_ENVIRONMENT = false; // act() would hide the difference
+    try {
+      const box = document.createElement('div');
+      const root = createRoot(box);
+      root.render(viewfinder());
+      await vi.waitFor(() => expect(box.querySelector('video')?.srcObject).toBe(camera));
+      const released = new Promise((resolve) =>
+        new MutationObserver(() => box.firstChild || resolve(camera.getTracks().map((t) => t.stop.mock.calls.length))).observe(box, { childList: true })
+      );
+      root.render(null);
+      expect(await released).toEqual([1, 1]);
+    } finally {
+      env.IS_REACT_ACT_ENVIRONMENT = true;
+    }
+  });
 
   it('opens by itself and asks for the camera in the shape it is built in, which is upright 9:16 when held upright', async () => {
     getUserMedia.mockResolvedValue(stream(true));

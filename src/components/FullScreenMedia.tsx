@@ -172,7 +172,7 @@ export const StoppedVideoButton: React.FC<{ video: BitVideo }> = ({ video }) => 
 /** Pause, real position and sound: the same row wherever a video is shown full screen. */
 export const VideoControls: React.FC<{ video: BitVideo }> = ({ video }) => {
   const round =
-    'relative after:absolute after:-inset-2 w-7 h-7 rounded-full bg-white/18 backdrop-blur-md text-white flex items-center justify-center shrink-0 cursor-pointer';
+    'tap-area w-7 h-7 rounded-full bg-white/18 backdrop-blur-md text-white flex items-center justify-center shrink-0 cursor-pointer';
   return (
     <div className="flex items-center gap-2 pt-0.5" onClick={(e) => e.stopPropagation()}>
       <button

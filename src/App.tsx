@@ -1487,7 +1487,7 @@ export function App() {
                         playSoftTap();
                         closeScreen(screen.key);
                       }}
-                      className="pointer-events-auto relative after:absolute after:-inset-1 h-9 px-3 rounded-full bg-black/55 backdrop-blur-xl border border-white/18 text-white text-[13.5px] font-semibold flex items-center gap-1 cursor-pointer shadow-md"
+                      className="pointer-events-auto tap-area h-9 px-3 rounded-full bg-black/55 backdrop-blur-xl border border-white/18 text-white text-[13.5px] font-semibold flex items-center gap-1 cursor-pointer shadow-md"
                     >
                       <ChevronLeft className="w-4 h-4 -ml-1" />
                       <span>Back</span>
