@@ -187,7 +187,8 @@ export const TrackRow: React.FC<TrackRowProps> = ({
     if (expanded) rowRef.current?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
   }, [expanded]);
   const isSound = track.kind === 'sound';
-  const badge = `relative after:absolute after:-inset-y-0.5 after:left-0 after:-right-1 h-10 min-w-[40px] px-2 rounded-[10px] text-[11px] font-bold flex items-center justify-center border ${
+  // The touch area is measured from inside the border, so it reaches out 3 px for 44 in all.
+  const badge = `relative after:absolute after:-inset-y-[3px] after:-left-px after:-right-[5px] h-10 min-w-[40px] px-2 rounded-[10px] text-[11px] font-bold flex items-center justify-center border ${
     expanded ? 'border-white/45' : 'border-transparent'
   } ${BADGE_COLORS[track.kind]}`;
   const action =
