@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import { FeedPost, Friend } from '../types';
 import { AudioBubble } from './AudioBubble';
-import { Avatar } from './Avatar';
+import { Avatar, EditableAvatar } from './Avatar';
 import { playSoftTap } from '../utils/sound';
 
 interface ProfileViewProps {
@@ -28,6 +28,7 @@ interface ProfileViewProps {
   onBack?: () => void;
   onSelectFriend: (friendId: string) => void;
   onOpenSettings?: () => void;
+  onEditAvatar?: () => void;
   onUpdateBio?: (bio: string) => void;
   onExportAllData?: () => void;
   onShowToast: (msg: string) => void;
@@ -44,6 +45,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onBack,
   onSelectFriend,
   onOpenSettings,
+  onEditAvatar,
   onUpdateBio,
   onExportAllData,
   onShowToast,
@@ -147,7 +149,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         {/* Personal Profile Hero Card */}
         <div className="ios-card rounded-[28px] p-5 space-y-4">
           <div className="flex items-start gap-3.5">
-            <Avatar friend={profile} size="lg" />
+            {isOwnProfile && onEditAvatar ? (
+              <EditableAvatar friend={profile} onEdit={onEditAvatar} />
+            ) : (
+              <Avatar friend={profile} size="lg" />
+            )}
             <div className="flex-1 min-w-0 pt-0.5">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="font-display text-[22px] font-bold tracking-[-0.03em] text-[var(--label-primary)] truncate">

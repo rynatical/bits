@@ -81,6 +81,7 @@ export interface ApiUser {
   bio: string;
   currentVibe?: string;
   avatarGradient: string;
+  avatarUrl?: string;
   role: string;
   notifPrefs?: NotificationPrefs;
 }
@@ -95,6 +96,7 @@ export function apiUserToFriend(u: ApiUser, isYou = false): Friend {
     bio: u.bio || '',
     currentVibe: u.currentVibe,
     avatarGradient: u.avatarGradient,
+    avatarUrl: u.avatarUrl,
     metViaNfcDate: isYou ? 'Account Protected' : 'Connected',
     metContext: isYou ? 'PQ-Hybrid + Recovery Code' : 'Connected in person via NFC',
     mutualFriendIds: [],
@@ -134,6 +136,15 @@ export const bitsApi = {
   logout: () => apiFetch<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
   updateProfile: (body: { bio?: string; currentVibe?: string }) =>
     apiFetch<{ user: ApiUser }>('/api/profile', { method: 'PATCH', body: JSON.stringify(body) }),
+  setAvatar: (jpeg: Blob, signal?: AbortSignal) =>
+    apiFetch<{ user: ApiUser }>('/api/profile/avatar', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'image/jpeg' },
+      body: jpeg,
+      signal,
+    }),
+  removeAvatar: (signal?: AbortSignal) =>
+    apiFetch<{ user: ApiUser }>('/api/profile/avatar', { method: 'DELETE', signal }),
 
   // Circle & NFC
   getCircle: () =>
@@ -151,7 +162,14 @@ export const bitsApi = {
     apiFetch<{
       code: string;
       label: string;
-      inviter: { id: string; handle: string; displayName: string; initials: string; avatarGradient: string };
+      inviter: {
+        id: string;
+        handle: string;
+        displayName: string;
+        initials: string;
+        avatarGradient: string;
+        avatarUrl?: string;
+      };
     }>(`/api/nfc/invites/${encodeURIComponent(code)}`),
   acceptNfcInvite: (code: string) =>
     apiFetch<{ ok: boolean; connectedWith: { id: string; handle: string; displayName: string } }>(

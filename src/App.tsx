@@ -23,6 +23,7 @@ import { CircleTab } from './components/CircleTab';
 import { CommentsSheet } from './components/CommentsSheet';
 import { CapturedVideo, ComposeSheet } from './components/ComposeSheet';
 import { DailyPromptViewer } from './components/DailyPromptViewer';
+import { EditAvatarSheet } from './components/EditAvatarSheet';
 import { FeedCard } from './components/FeedCard';
 import { LandingPage } from './components/LandingPage';
 import { MobileShell } from './components/MobileShell';
@@ -121,6 +122,21 @@ const PromptCountdownPill: React.FC<{
     </motion.button>
   );
 });
+
+type CircleFriends = Awaited<ReturnType<typeof bitsApi.getCircle>>['friends'];
+
+/** You first, then your circle. */
+function toFriends(user: ApiUser, circle: CircleFriends): Friend[] {
+  return [
+    apiUserToFriend(user, true),
+    ...circle.map((f) => ({
+      ...apiUserToFriend(f, false),
+      metContext: f.metContext,
+      metViaNfcDate: f.metViaNfcDate,
+      mutualFriendIds: f.mutualFriendIds,
+    })),
+  ];
+}
 
 function parseNfcInviteCodeFromPath(): string | null {
   const m = window.location.pathname.match(/^\/connect\/([a-zA-Z0-9_-]+)/);
@@ -242,6 +258,7 @@ export function App() {
   const [commentsLoading, setCommentsLoading] = useState(false);
   const [showNfcSheet, setShowNfcSheet] = useState(false);
   const [showSettingsSheet, setShowSettingsSheet] = useState(false);
+  const [showAvatarSheet, setShowAvatarSheet] = useState(false);
   const [composeContext, setComposeContext] = useState<ComposeContext | null>(null);
   const [studioSession, setStudioSession] = useState<StudioSession | null>(null);
   const [privacyShieldDemo, setPrivacyShieldDemo] = useState(false);
@@ -269,15 +286,7 @@ export function App() {
       bitsApi.getNotifPrefs(),
     ]);
 
-    const youFriend = apiUserToFriend(user, true);
-    const circleFriends: Friend[] = circleRes.friends.map((f) => ({
-      ...apiUserToFriend(f, false),
-      metContext: f.metContext,
-      metViaNfcDate: f.metViaNfcDate,
-      mutualFriendIds: f.mutualFriendIds,
-    }));
-
-    setFriends([youFriend, ...circleFriends]);
+    setFriends(toFriends(user, circleRes.friends));
     setPosts(
       feedRes.posts.map((p) => ({
         ...p,
@@ -363,6 +372,14 @@ export function App() {
         }
         if (res.events.some((e) => e.type === 'hub.update_ready')) {
           setUpdateBannerVersion(res.version);
+        }
+        // Someone changed their picture, or the server restarted and can't say. A failure here is retried
+        // with the next poll, because the cursor has not moved yet.
+        if (res.reset || res.events.some((e) => e.type === 'profile.updated')) {
+          const [{ user }, circle] = await Promise.all([bitsApi.me(), bitsApi.getCircle()]);
+          if (!active) return;
+          setCurrentUser(user);
+          setFriends(toFriends(user, circle.friends));
         }
         liveCursorRef.current = { bootId: res.bootId, seq: res.seq, version: res.version };
       } catch {
@@ -806,6 +823,13 @@ export function App() {
     }
   };
 
+  const handleAvatarSaved = (user: ApiUser) => {
+    setCurrentUser(user);
+    setFriends((prev) => prev.map((f) => (f.id === user.id ? { ...f, avatarUrl: user.avatarUrl } : f)));
+    setShowAvatarSheet(false);
+    showToast(user.avatarUrl ? 'Profile picture saved' : 'Profile picture removed');
+  };
+
   const handleUpdateNotifPrefs = async (patch: Partial<NotificationPrefs>) => {
     setNotifPrefs((prev) => ({ ...prev, ...patch }));
     try {
@@ -883,6 +907,7 @@ export function App() {
     showNfcSheet ||
     composeContext !== null ||
     showSettingsSheet ||
+    showAvatarSheet ||
     promptCaptureCtx !== null ||
     commentsPostId !== null;
 
@@ -1242,6 +1267,7 @@ export function App() {
                 isOwnProfile
                 onSelectFriend={(fid) => setViewingFriendId(fid)}
                 onOpenSettings={() => setShowSettingsSheet(true)}
+                onEditAvatar={() => setShowAvatarSheet(true)}
                 onUpdateBio={handleUpdateOwnBio}
                 onExportAllData={handleExportAllData}
                 onShowToast={showToast}
@@ -1405,6 +1431,7 @@ export function App() {
                 posts={posts}
                 isOwnProfile={viewingFriendId === currentUser.id}
                 onBack={() => setViewingFriendId(null)}
+                onEditAvatar={() => setShowAvatarSheet(true)}
                 onSelectFriend={(fid) => setViewingFriendId(fid)}
                 onShowToast={showToast}
               />
@@ -1542,6 +1569,13 @@ export function App() {
               onLogout={() => void handleLogout()}
               onShowToast={showToast}
             />
+          )}
+        </AnimatePresence>
+
+        {/* Your profile picture: camera, photos, crop, remove */}
+        <AnimatePresence>
+          {showAvatarSheet && (
+            <EditAvatarSheet person={you} onClose={() => setShowAvatarSheet(false)} onSaved={handleAvatarSaved} />
           )}
         </AnimatePresence>
 

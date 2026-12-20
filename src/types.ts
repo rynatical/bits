@@ -17,6 +17,8 @@ export interface Friend {
   bio: string;
   currentVibe?: string;
   avatarGradient: string;
+  /** Profile picture. Missing when the person shows initials. */
+  avatarUrl?: string;
   metViaNfcDate: string;
   metContext: string;
   /** IDs of friends in your circle that this person ALSO knows (followers are never exposed) */

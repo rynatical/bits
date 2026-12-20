@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
 import { CheckCircle2, Loader2, Mail, Nfc, Smartphone, Sparkles } from 'lucide-react';
 import { bitsApi } from '../api/client';
+import { AvatarPicture } from './Avatar';
 import { BitsWordmark } from './BitsLogos';
 import { playNfcSuccessChime, playSoftTap } from '../utils/sound';
 
@@ -39,6 +40,7 @@ export const NfcInviteView: React.FC<NfcInviteViewProps> = ({
     displayName: string;
     initials: string;
     avatarGradient: string;
+    avatarUrl?: string;
   } | null>(null);
   const [accepting, setAccepting] = useState(false);
   const [done, setDone] = useState(false);
@@ -214,10 +216,11 @@ export const NfcInviteView: React.FC<NfcInviteViewProps> = ({
           <>
             <div className="relative mx-auto w-20 h-20 flex items-center justify-center">
               <span
-                className="w-20 h-20 rounded-full flex items-center justify-center text-[24px] font-bold text-white shadow-lg"
+                className="relative w-20 h-20 rounded-full flex items-center justify-center text-[24px] font-bold text-white shadow-lg"
                 style={{ background: inviter.avatarGradient }}
               >
                 {inviter.initials}
+                <AvatarPicture url={inviter.avatarUrl} />
               </span>
               <span className="absolute -bottom-1 -right-1 w-8 h-8 rounded-full bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] flex items-center justify-center border-2 border-[var(--bg-card)]">
                 <Nfc className="w-4 h-4" />
@@ -251,10 +254,11 @@ export const NfcInviteView: React.FC<NfcInviteViewProps> = ({
           <>
             <div className="relative mx-auto w-18 h-18 flex items-center justify-center">
               <span
-                className="w-18 h-18 rounded-full flex items-center justify-center text-[22px] font-bold text-white shadow-lg"
+                className="relative w-18 h-18 rounded-full flex items-center justify-center text-[22px] font-bold text-white shadow-lg"
                 style={{ background: inviter.avatarGradient }}
               >
                 {inviter.initials}
+                <AvatarPicture url={inviter.avatarUrl} />
               </span>
               <span className="absolute -bottom-1 -right-1 w-7 h-7 rounded-full bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] flex items-center justify-center border-2 border-[var(--bg-card)]">
                 <Nfc className="w-3.5 h-3.5" />
