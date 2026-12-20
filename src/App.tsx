@@ -65,6 +65,7 @@ import { AppLink, parseAppLink } from './utils/appLink';
 import { BackLayer, closeSheets, settleAddress } from './utils/backStack';
 import { FeedMediaCacheManager, getMountWindow } from './utils/mediaCache';
 import { scrollMotion } from './utils/motion';
+import { LostPosts, mayBePosted } from './utils/lostPosts';
 import { listenForOpenRequests, OpenRequest, requestFromAddress } from './utils/openRequests';
 import { getCurrentEndpoint, registerBitsServiceWorker } from './utils/pushClient';
 import { linkPushToSignIn, rememberPushBeforeSignOut } from './utils/pushLink';
@@ -73,6 +74,7 @@ import { CodeTrouble, codeTroubleOf } from './utils/unsavedCode';
 import { useAppearance } from './utils/useAppearance';
 import { readWaitlistClaim } from './utils/waitlistClaim';
 import { CapturedVideo } from './utils/captureFile';
+import { pause } from './utils/attempt';
 import { CommentOutbox, useNotice } from './utils/commentOutbox';
 import { clearDrafts, getDraft, openDrafts } from './utils/drafts';
 import { withoutComments } from './utils/sentPost';
@@ -279,6 +281,9 @@ export function App() {
   /** Asked over everything, before something is lost */
   const [question, setQuestion] = useState<Question | null>(null);
   const [outbox] = useState(() => new CommentOutbox());
+  const [lostPosts] = useState(() => new LostPosts());
+  /** Thrown away or changed, and then it turned out that it had been posted */
+  const [outAfterAll, setOutAfterAll] = useState<SentPost | null>(null);
   const notice = useNotice(outbox, commentsPostId);
   // One for all: only one of the sheets that send something is open
   const { status: sendStatus, send, forget } = useSend();
@@ -463,6 +468,16 @@ export function App() {
     }
   }, [reloadPost, showToast]);
 
+  const lookForLostPosts = useCallback(async (me: ApiUser) => {
+    const found = await lostPosts.look(me.id, () => bitsApi.getFeed(null, FEED_PAGE));
+    if (found.length === 0) return;
+    setPosts((prev) => {
+      const isNew = (p: SentPost) => !prev.some((q) => q.id === p.id);
+      return [...prev, ...found.filter(isNew).map(withoutComments)].sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+    });
+    setOutAfterAll(found[0]);
+  }, [lostPosts]);
+
   const refreshAll = useCallback(
     async (user: ApiUser) => {
       lastRefreshRef.current = Date.now();
@@ -502,6 +517,8 @@ export function App() {
   const endSession = useCallback((keepWords = false) => {
     getMediaCache().clearAll();
     outbox.clear();
+    lostPosts.clear();
+    setOutAfterAll(null);
     if (!keepWords) clearDrafts();
     setQuestion(null);
     liveCursorRef.current = null;
@@ -536,7 +553,7 @@ export function App() {
     setStudioSession(null);
     setUnauthedScreen('auth');
     setAuthInitialMode('login');
-  }, [forget, outbox]);
+  }, [forget, lostPosts, outbox]);
 
   /** It was changed here, the answer got lost and nobody sends it again: only the new password helps. */
   const askForNewPassword = useCallback(() => {
@@ -656,6 +673,7 @@ export function App() {
           } else if (happened.has('prompt.answers')) await loadPrompt();
         }
         if (outbox.hasQuestions()) void outbox.check();
+        lookForLostPosts(currentUser).catch(() => {}); // next time then
         // Only now: after a failed request the same events are handled again
         liveCursorRef.current = { bootId: res.bootId, seq: res.seq, version: res.version };
         // Last, because it starts this effect over: any earlier, and while a request above keeps failing
@@ -689,7 +707,7 @@ export function App() {
       if (timer) window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [currentUser, loadCircle, loadPrompt, checkForNewBits, refreshAll, reloadPost, removePost, endSession, askForNewPassword, showToast, outbox]);
+  }, [currentUser, loadCircle, loadPrompt, checkForNewBits, refreshAll, reloadPost, removePost, endSession, askForNewPassword, showToast, outbox, lookForLostPosts]);
 
   // Once the 10 minutes are up the answers open for everybody, also while the app stays open
   const lockedUntil = dailyPrompt?.locked ? promptExpiresAt : null;
@@ -969,11 +987,19 @@ export function App() {
   } = {}) =>
     job.once(`${kind} ${url}`, () => uploadLocalMediaIfNeeded(url, kind, more.proxyDataUrl, more.onProgress));
 
+  /** What was made is thrown away, also what could not be sent. */
+  const discardSending = () => {
+    forget();
+    lostPosts.giveUp();
+    if (!currentUser || !lostPosts.hasQuestions()) return;
+    pause(1000).then(() => lookForLostPosts(currentUser)).catch(() => {}); // it may still be on its way
+  };
+
   // Each of these resolves to whether it went out. If not, the open sheet says why and offers to try again.
   const handlePublishDiscussion = (text: string, voiceMemo?: VoiceRecording) =>
     send({ text, voice: voiceMemo?.audioUrl }, async (job) => {
       const audio = await uploadOnce(job, voiceMemo?.audioUrl, 'audio', job);
-      const res = await bitsApi.createPost({
+      const res = await lostPosts.create({
         type: 'discussion',
         text: text || undefined,
         voiceMemo: voiceMemo && {
@@ -982,20 +1008,20 @@ export function App() {
           bars: voiceMemo.bars,
         },
         clientId: job.clientId,
-      });
+      }, postsRef.current);
       showOwnNewPost(res.post, 'Posted Talk to your circle');
     });
 
   const handlePublishPhoto = (mediaUrl: string, caption: string, proxyDataUrl?: string) =>
     send({ mediaUrl, caption }, async (job) => {
       const uploaded = await uploadOnce(job, mediaUrl, 'photo', { proxyDataUrl, onProgress: job.onProgress });
-      const res = await bitsApi.createPost({
+      const res = await lostPosts.create({
         type: 'photo',
         mediaKey: uploaded.mediaKey,
         proxyDataUrl,
         caption: caption || undefined,
         clientId: job.clientId,
-      });
+      }, postsRef.current);
       showOwnNewPost(res.post, 'Posted photo');
     });
 
@@ -1009,7 +1035,7 @@ export function App() {
         uploadOnce(job, video.posterUrl, 'photo'),
         uploadOnce(job, video.videoUrl, 'video', job),
       ]);
-      const res = await bitsApi.createPost({
+      const res = await lostPosts.create({
         type: replyingTo ? 'video-reply' : 'video',
         mediaKey: posterUp.mediaKey,
         videoKey: videoUp.mediaKey,
@@ -1017,7 +1043,7 @@ export function App() {
         caption: caption || undefined,
         replyingToPostId: replyingTo?.postId,
         clientId: job.clientId,
-      });
+      }, postsRef.current);
       showOwnNewPost(res.post, replyingTo ? 'Posted video reply' : 'Posted video');
     });
 
@@ -1036,7 +1062,7 @@ export function App() {
         uploadOnce(job, videoUrl, 'video', { onProgress: report('video') }),
         uploadOnce(job, layer?.url, layer?.kind ?? 'photo', { onProgress: report('layer') }),
       ]);
-      const res = await bitsApi.createPost({
+      const res = await lostPosts.create({
         type: replyingTo ? 'video-reply' : 'video',
         mediaKey: posterUp.mediaKey,
         videoKey: videoUp.mediaKey,
@@ -1051,7 +1077,7 @@ export function App() {
         },
         replyingToPostId: replyingTo?.postId,
         clientId: job.clientId,
-      });
+      }, postsRef.current);
       showOwnNewPost(res.post, 'Posted video');
     });
     if (posted) setStudioSession(null);
@@ -1236,6 +1262,12 @@ export function App() {
     void handleOpenComments(known);
   };
 
+  const openAfterAll = async (post: SentPost) => {
+    if (!(await closeSheets())) return;
+    setOutAfterAll(null);
+    openPost(withoutComments(post));
+  };
+
   const openPromptViewer = () => {
     playSoftTap();
     setPromptViewer({ key: ++screenKeyRef.current, index: 0 });
@@ -1277,7 +1309,7 @@ export function App() {
         const { response } = await bitsApi.postPromptResponse(promptId, {
           ...media,
           durationSec: payload.durationSec && Math.max(1, Math.round(payload.durationSec)),
-        });
+        }).catch(mayBePosted);
         setDailyPrompt(
           (prev) =>
             prev && prev.id === promptId
@@ -1288,7 +1320,7 @@ export function App() {
         setPromptViewer({ key: ++screenKeyRef.current, index: 0 });
         showToast('Moment posted · Not added to your profile');
       } else {
-        const { reply } = await bitsApi.postPromptVisualReply(target, media);
+        const { reply } = await bitsApi.postPromptVisualReply(target, media).catch(mayBePosted);
         setDailyPrompt(
           (prev) =>
             prev && {
@@ -1468,7 +1500,15 @@ export function App() {
             onDismiss={() => outbox.dismiss(notice)}
           />
         )}
-        {codeTrouble && !notice && currentUser && (
+        {outAfterAll && !notice && (
+          <NoticeBar
+            key="after-all"
+            text="Your post went out after all, although no answer came back. Friends can see it."
+            action={{ label: 'Open', onTap: () => void openAfterAll(outAfterAll) }}
+            onDismiss={() => setOutAfterAll(null)}
+          />
+        )}
+        {codeTrouble && !notice && !outAfterAll && currentUser && (
           <NoticeBar
             key="code"
             text={
@@ -2209,7 +2249,7 @@ export function App() {
               context={composeContext}
               onClose={() => {
                 setComposeContext(null);
-                forget();
+                discardSending();
               }}
               sendStatus={sendStatus}
               writesCaptions={writesCaptions}
@@ -2218,7 +2258,7 @@ export function App() {
               onPublishVideoQuick={handlePublishVideoQuick}
               onOpenVideoStudio={(init) => {
                 setComposeContext(null);
-                forget();
+                discardSending();
                 setStudioSession({ ...init });
               }}
             />
@@ -2249,7 +2289,7 @@ export function App() {
               initialCaption={studioSession.caption}
               onBack={() => {
                 setStudioSession(null);
-                forget();
+                discardSending();
               }}
               sendStatus={sendStatus}
               onPublish={handleStudioPublish}
