@@ -12,11 +12,14 @@ export class BitsApiError extends Error {
   status: number;
   code?: string;
   reason?: string;
-  constructor(message: string, status: number, code?: string, reason?: string) {
+  /** The message is the server's own, not something in front of it or this app. */
+  fromBits: boolean;
+  constructor(message: string, status: number, code?: string, reason?: string, fromBits = false) {
     super(message);
     this.status = status;
     this.code = code;
     this.reason = reason;
+    this.fromBits = fromBits;
   }
 }
 
@@ -41,12 +44,14 @@ async function readJson<T>(res: Response): Promise<T> {
     }
   }
   if (!res.ok) {
+    // A plain 500 is a fault nobody planned for: its text is for the log, not for a person
+    const fromBits = isBitsApp && typeof parsed.error === 'string' && res.status !== 500;
     throw new BitsApiError(
-      // A plain 500 is a fault nobody planned for: its text is for the log, not for a person
-      typeof parsed.error === 'string' && res.status !== 500 ? parsed.error : WENT_WRONG,
+      fromBits ? (parsed.error as string) : WENT_WRONG,
       res.status,
       typeof parsed.code === 'string' ? parsed.code : undefined,
-      typeof parsed.reason === 'string' ? parsed.reason : undefined
+      typeof parsed.reason === 'string' ? parsed.reason : undefined,
+      fromBits
     );
   }
   return parsed as T;

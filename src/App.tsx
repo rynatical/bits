@@ -407,6 +407,7 @@ export function App() {
     setPromptCaptureCtx(null);
     setShowNfcSheet(false);
     setShowSettingsSheet(false);
+    setShowAvatarSheet(false);
     setComposeContext(null);
     setStudioSession(null);
     setNotifPrefs(DEFAULT_PREFS);

@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { motion } from 'framer-motion';
+import { AnimatePresence, motion, useDragControls } from 'framer-motion';
 import { Camera, Image as ImageIcon, Loader2, Trash2, X } from 'lucide-react';
 import { ApiUser, bitsApi, BitsApiError } from '../api/client';
 import { Friend } from '../types';
 import { CENTERED, coverSize, Crop, drawAvatar, MAX_ZOOM, moveCrop, PhotoSize, zoomCrop } from '../utils/avatarCrop';
 import { playSoftTap } from '../utils/sound';
+import { DiscardDialog, useAskBeforeLeaving } from './DiscardDialog';
 
 const SAVE_TIMEOUT_MS = 30_000;
 
@@ -17,23 +18,31 @@ interface EditAvatarSheetProps {
 
 /** The server's own words when it refused the picture, otherwise plain advice. */
 function explain(err: unknown, what: 'saved' | 'removed'): string {
-  if (err instanceof BitsApiError && !err.code && [400, 413, 429, 503, 507].includes(err.status)) {
-    return err.message;
-  }
-  const advice = err instanceof BitsApiError ? 'Try again.' : 'Check your connection and try again.';
-  return `Your picture couldn't be ${what}. ${advice}`;
+  const failed = `Your picture couldn't be ${what}.`;
+  if (!(err instanceof BitsApiError)) return `${failed} Try again.`; // this phone could not draw it
+  if (err.status === 0) return `${failed} Check your connection and try again.`;
+  if (err.status === 401) return "You're signed out. Sign in again to change your picture.";
+  if (err.fromBits && [400, 413, 429, 503, 507].includes(err.status)) return err.message;
+  return `${failed} Try again in a minute.`;
 }
 
 export const EditAvatarSheet: React.FC<EditAvatarSheetProps> = ({ person, onClose, onSaved }) => {
   const [photoUrl, setPhotoUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const running = useRef(false); // `busy` shows a moment later, too late for a quick second tap
+  const running = useRef<AbortController | null>(null); // `busy` shows a moment later, too late for a quick second tap
   const [error, setError] = useState<string | null>(null);
+  const [askRemove, setAskRemove] = useState(false);
   const cameraRef = useRef<HTMLInputElement>(null);
   const libraryRef = useRef<HTMLInputElement>(null);
+  const dragControls = useDragControls();
+  const here = useRef({ open: true, photoUrl }); // what is on screen when an answer comes late
 
   useEffect(() => {
-    if (photoUrl) return () => URL.revokeObjectURL(photoUrl);
+    here.current = { open: true, photoUrl };
+    return () => {
+      here.current.open = false;
+      if (photoUrl) URL.revokeObjectURL(photoUrl);
+    };
   }, [photoUrl]);
 
   const handleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -46,21 +55,48 @@ export const EditAvatarSheet: React.FC<EditAvatarSheetProps> = ({ person, onClos
 
   const run = async (what: 'saved' | 'removed', request: (signal: AbortSignal) => Promise<{ user: ApiUser }>) => {
     if (running.current) return;
-    running.current = true;
+    const abort = new AbortController();
+    running.current = abort;
     playSoftTap();
     setError(null);
     setBusy(true);
-    const abort = new AbortController();
+    const before = person.avatarUrl;
+    const done = (user: ApiUser) => {
+      const { open, photoUrl: placing } = here.current;
+      if (open && (!placing || placing === photoUrl)) onSaved(user); // closes the sheet, so not over a newer photo
+    };
     const timer = window.setTimeout(() => abort.abort(), SAVE_TIMEOUT_MS);
     try {
-      onSaved((await request(abort.signal)).user);
+      done((await request(abort.signal)).user);
     } catch (err: unknown) {
-      setError(explain(err, what));
-      setBusy(false);
-      running.current = false;
+      if (running.current === abort) {
+        running.current = null;
+        setBusy(false);
+        setError(explain(err, what));
+      }
+      if (!(err instanceof BitsApiError) || err.status !== 0) return;
+      // Stopped, or no answer: the server may have done it all the same
+      const now = await bitsApi.me().catch(() => null);
+      if (now && now.user.avatarUrl !== before) done(now.user);
     } finally {
       window.clearTimeout(timer);
     }
+  };
+
+  const stop = () => {
+    running.current?.abort();
+    running.current = null;
+    setBusy(false);
+  };
+
+  const { leave, question } = useAskBeforeLeaving(photoUrl !== null, "It isn't saved yet, and it won't be kept.");
+  const stopAndLeave = (go: () => void) => {
+    stop();
+    leave(go);
+  };
+  const backToChoices = () => {
+    setPhotoUrl(null);
+    setError(null);
   };
 
   const choices = [
@@ -75,7 +111,7 @@ export const EditAvatarSheet: React.FC<EditAvatarSheetProps> = ({ person, onClos
       exit={{ opacity: 0 }}
       onClick={() => {
         // While a photo is being placed, a drag that ends out here must not throw it away.
-        if (!photoUrl && !busy) onClose();
+        if (!photoUrl) stopAndLeave(onClose);
       }}
       className="absolute inset-0 z-[62] flex items-end justify-center bg-black/55 backdrop-blur-xs"
     >
@@ -87,17 +123,47 @@ export const EditAvatarSheet: React.FC<EditAvatarSheetProps> = ({ person, onClos
         animate={{ y: 0 }}
         exit={{ y: '100%' }}
         transition={{ type: 'spring', stiffness: 360, damping: 34 }}
+        drag="y"
+        dragControls={dragControls}
+        dragListener={false}
+        dragConstraints={{ top: 0, bottom: 0 }}
+        dragElastic={{ top: 0, bottom: 0.45 }}
+        onDragEnd={(_, info) => {
+          if (info.offset.y > 110 || info.velocity.y > 500) stopAndLeave(onClose);
+        }}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-h-full overflow-y-auto no-scrollbar rounded-t-[32px] bg-[var(--bg-grouped)] border-t border-[var(--glass-border)] shadow-2xl px-4 pt-2.5 safe-bottom"
+        className="w-full max-h-full overflow-y-auto no-scrollbar rounded-t-[32px] bg-[var(--bg-grouped)] border-t border-[var(--glass-border)] shadow-2xl px-4 safe-bottom"
       >
-        <div className="w-10 h-1 mx-auto rounded-full bg-[var(--label-tertiary)]/45" />
+        {/* Only this part pulls the sheet down; below it a finger moves the photo */}
+        <div
+          onPointerDown={(e) => dragControls.start(e)}
+          className="-mx-4 px-4 pt-2.5 pb-3.5 touch-none select-none"
+        >
+          <div className="w-10 h-1 mx-auto rounded-full bg-[var(--label-tertiary)]/45" />
+          <div className="pt-3 min-h-11 flex items-center justify-between">
+            <h3 className={`font-display text-[17px] font-bold text-[var(--label-primary)] ${photoUrl ? 'mx-auto' : 'pl-1'}`}>
+              {photoUrl ? 'Move and zoom' : 'Profile picture'}
+            </h3>
+            {!photoUrl && (
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.9 }}
+                onClick={() => stopAndLeave(onClose)}
+                aria-label="Close"
+                className="relative before:absolute before:-inset-1.5 w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </motion.button>
+            )}
+          </div>
+        </div>
 
         {photoUrl ? (
           <PlacePhoto
             photoUrl={photoUrl}
             saving={busy}
             error={error}
-            onCancel={onClose}
+            onCancel={() => stopAndLeave(backToChoices)}
             onUnreadable={() => {
               setPhotoUrl(null);
               setError("That photo couldn't be opened. Try another one.");
@@ -107,21 +173,7 @@ export const EditAvatarSheet: React.FC<EditAvatarSheetProps> = ({ person, onClos
             }
           />
         ) : (
-          <div className="pt-3 pb-3 space-y-3.5">
-            <div className="flex items-center justify-between pl-1">
-              <h3 className="font-display text-[17px] font-bold text-[var(--label-primary)]">Profile picture</h3>
-              <motion.button
-                type="button"
-                whileTap={{ scale: 0.9 }}
-                disabled={busy}
-                onClick={onClose}
-                aria-label="Close"
-                className="relative before:absolute before:-inset-1.5 w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </motion.button>
-            </div>
-
+          <div className="pb-3 space-y-3.5">
             {error && <ErrorNote>{error}</ErrorNote>}
 
             <div className="ios-card rounded-[22px] overflow-hidden divide-y divide-[var(--separator)]">
@@ -144,7 +196,10 @@ export const EditAvatarSheet: React.FC<EditAvatarSheetProps> = ({ person, onClos
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => void run('removed', (signal) => bitsApi.removeAvatar(signal))}
+                  onClick={() => {
+                    playSoftTap();
+                    setAskRemove(true);
+                  }}
                   className="w-full h-14 px-4 flex items-center gap-3 text-left text-[15px] font-semibold text-[var(--danger)] active:bg-[var(--bg-secondary)] cursor-pointer"
                 >
                   {busy ? <Loader2 className="w-5 h-5 animate-spin" /> : <Trash2 className="w-5 h-5" />}
@@ -158,6 +213,23 @@ export const EditAvatarSheet: React.FC<EditAvatarSheetProps> = ({ person, onClos
         <input ref={cameraRef} type="file" accept="image/*" capture="user" onChange={handleFile} className="hidden" />
         <input ref={libraryRef} type="file" accept="image/*" onChange={handleFile} className="hidden" />
       </motion.div>
+
+      {question}
+      <AnimatePresence>
+        {askRemove && (
+          <DiscardDialog
+            title="Remove your picture?"
+            text="Your friends will see your initials instead."
+            confirmLabel="Remove"
+            cancelLabel="Keep it"
+            onCancel={() => setAskRemove(false)}
+            onConfirm={() => {
+              setAskRemove(false);
+              void run('removed', (signal) => bitsApi.removeAvatar(signal));
+            }}
+          />
+        )}
+      </AnimatePresence>
     </motion.div>
   );
 };
@@ -223,16 +295,15 @@ const PlacePhoto: React.FC<PlacePhotoProps> = ({ photoUrl, saving, error, onCanc
   const cover = size ? coverSize(size) : { width: 1, height: 1 };
 
   return (
-    <div className="pt-3 pb-3 space-y-4">
-      <h3 className="font-display text-[17px] font-bold text-center text-[var(--label-primary)]">Move and zoom</h3>
-
+    // With the phone sideways the controls go beside the photo, so that Save stays in view
+    <div className="pb-3 flex flex-col gap-4 [@media(max-height:500px)]:flex-row [@media(max-height:500px)]:items-center">
       <div
         ref={stageRef}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerEnd}
         onPointerCancel={handlePointerEnd}
-        className="relative w-full aspect-square rounded-[24px] overflow-hidden bg-black flex items-center justify-center touch-none select-none cursor-grab active:cursor-grabbing"
+        className="relative shrink-0 w-full max-w-[calc(100dvh-15rem)] mx-auto [@media(max-height:500px)]:max-w-[min(50%,calc(100dvh-6rem))] aspect-square rounded-[24px] overflow-hidden bg-black flex items-center justify-center touch-none select-none cursor-grab active:cursor-grabbing"
       >
         <img
           ref={photoRef}
@@ -258,52 +329,53 @@ const PlacePhoto: React.FC<PlacePhotoProps> = ({ photoUrl, saving, error, onCanc
         {!size && <Loader2 className="absolute w-6 h-6 animate-spin text-white/80" />}
       </div>
 
-      <div className="flex items-center gap-3 px-2 text-[var(--label-secondary)]">
-        <ImageIcon className="w-4 h-4 shrink-0" />
-        <input
-          type="range"
-          min={1}
-          max={MAX_ZOOM}
-          step={0.01}
-          value={crop.zoom}
-          disabled={!size || saving}
-          aria-label="Zoom"
-          onChange={(e) => {
-            const zoom = Number(e.target.value);
-            if (size) setCrop((c) => zoomCrop(size, c, zoom));
-          }}
-          className="flex-1 h-11 accent-[var(--warm-accent)] cursor-pointer"
-        />
-        <ImageIcon className="w-6 h-6 shrink-0" />
-      </div>
+      <div className="flex-1 min-w-0 space-y-4">
+        <div className="flex items-center gap-3 px-2 text-[var(--label-secondary)]">
+          <ImageIcon className="w-4 h-4 shrink-0" />
+          <input
+            type="range"
+            min={1}
+            max={MAX_ZOOM}
+            step={0.01}
+            value={crop.zoom}
+            disabled={!size || saving}
+            aria-label="Zoom"
+            onChange={(e) => {
+              const zoom = Number(e.target.value);
+              if (size) setCrop((c) => zoomCrop(size, c, zoom));
+            }}
+            className="flex-1 min-w-0 h-11 accent-[var(--warm-accent)] cursor-pointer"
+          />
+          <ImageIcon className="w-6 h-6 shrink-0" />
+        </div>
 
-      {error && <ErrorNote>{error}</ErrorNote>}
+        {error && <ErrorNote>{error}</ErrorNote>}
 
-      <div className="grid grid-cols-2 gap-2.5">
-        <motion.button
-          type="button"
-          whileTap={{ scale: 0.96 }}
-          disabled={saving}
-          onClick={() => {
-            playSoftTap();
-            onCancel();
-          }}
-          className="h-12 rounded-full bg-[var(--bg-secondary)] text-[15px] font-semibold text-[var(--label-primary)] disabled:opacity-50 cursor-pointer"
-        >
-          Cancel
-        </motion.button>
-        <motion.button
-          type="button"
-          whileTap={{ scale: 0.96 }}
-          disabled={!size || saving}
-          onClick={() => {
-            if (photoRef.current) onSave(photoRef.current, crop);
-          }}
-          className="h-12 rounded-full bg-[var(--warm-accent)] text-[15px] font-bold text-[var(--warm-accent-fg)] flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
-        >
-          {saving && <Loader2 className="w-4 h-4 animate-spin" />}
-          {saving ? 'Saving…' : 'Save'}
-        </motion.button>
+        <div className="grid grid-cols-2 gap-2.5">
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.96 }}
+            onClick={() => {
+              playSoftTap();
+              onCancel();
+            }}
+            className="h-12 rounded-full bg-[var(--bg-secondary)] text-[15px] font-semibold text-[var(--label-primary)] cursor-pointer"
+          >
+            Cancel
+          </motion.button>
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.96 }}
+            disabled={!size || saving}
+            onClick={() => {
+              if (photoRef.current) onSave(photoRef.current, crop);
+            }}
+            className="h-12 rounded-full bg-[var(--warm-accent)] text-[15px] font-bold text-[var(--warm-accent-fg)] flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
+          >
+            {saving && <Loader2 className="w-4 h-4 animate-spin [@media(max-height:500px)]:hidden" />}
+            {saving ? 'Saving…' : 'Save'}
+          </motion.button>
+        </div>
       </div>
     </div>
   );
