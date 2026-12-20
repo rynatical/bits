@@ -1,11 +1,13 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useDragControls } from 'framer-motion';
 import { Loader2, Mic, Send, Smile, Square, Video, X } from 'lucide-react';
 import { CommentGif, Friend, Reply } from '../types';
-import { AudioBubble } from './AudioBubble';
+import { AudioBubble, formatAudioTime } from './AudioBubble';
 import { Avatar } from './Avatar';
 import { AutoplayGif, GifKeyboardDrawer } from './GifKeyboardDrawer';
-import { playSoftTap, playVoiceNoteCue } from '../utils/sound';
+import { isGifSearchConfigured } from '../utils/gifClient';
+import { playSoftTap } from '../utils/sound';
+import { useVoiceRecorder, VoiceRecording } from '../utils/useVoiceRecorder';
 
 interface CommentsSheetProps {
   title?: string;
@@ -60,7 +62,7 @@ function renderCommentTextWithMentions(
  * - Lazily loaded only when tapped (instant commentCount shown on feed!)
  * - Replies nest directly underneath their parent comment (1-level clean Instagram threading + View/Hide replies)
  * - Supports @mentioning friends in your circle (with inline autocomplete)
- * - In-app GIPHY/KLIPY GIF Keyboard drawer -> inline autoplaying, non-pausable GIFs
+ * - In-app GIPHY/KLIPY GIF Keyboard drawer -> inline autoplaying, non-pausable GIFs (only with a provider key)
  * - Voice replies (NEVER auto-captioned!)
  */
 export const CommentsSheet: React.FC<CommentsSheetProps> = ({
@@ -82,10 +84,11 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
   const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
   const [expandedThreads, setExpandedThreads] = useState<Record<string, boolean>>({});
   const [showGifDrawer, setShowGifDrawer] = useState(false);
-  const [recording, setRecording] = useState(false);
-  const [recordSeconds, setRecordSeconds] = useState(0);
+  /** A voice comment being sent, or one that could not be sent yet. */
+  const [unsentVoice, setUnsentVoice] = useState<VoiceRecording | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const gifsAvailable = isGifSearchConfigured();
 
   const resolvedAuthorId = useMemo(
     () => currentUserId ?? Object.values(friendsMap).find((f) => f.isYou)?.id ?? 'you',
@@ -134,61 +137,52 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
       .slice(0, 5);
   }, [activeMentionQuery, friendsMap]);
 
-  const finishVoiceComment = useCallback(
-    async (secs: number) => {
-      setRecording(false);
-      setRecordSeconds(0);
-      playVoiceNoteCue(false);
-      const dur = Math.max(2, Math.min(60, secs));
-      setSubmitting(true);
-      try {
-        const res = await onAddReply({
-          authorId: resolvedAuthorId,
-          type: 'audio',
-          replyToCommentId: replyTarget?.rootCommentId,
-          replyToName: replyTarget?.displayName,
-          audioDurationSec: dur,
-          audioBars: Array.from({ length: 14 }, () => Math.floor(24 + Math.random() * 72)),
-        });
-        if (res !== false) {
-          if (replyTarget) {
-            setExpandedThreads((prev) => ({ ...prev, [replyTarget.rootCommentId]: true }));
-          }
-          setReplyTarget(null);
-          onShowToast(`Posted 0:${String(dur).padStart(2, '0')} voice comment`);
+  const sendVoice = async (voice: VoiceRecording) => {
+    setUnsentVoice(voice);
+    setSubmitting(true);
+    try {
+      const res = await onAddReply({
+        authorId: resolvedAuthorId,
+        type: 'audio',
+        replyToCommentId: replyTarget?.rootCommentId,
+        replyToName: replyTarget?.displayName,
+        audioUrl: voice.audioUrl,
+        audioDurationSec: voice.durationSec,
+        audioBars: voice.bars,
+      });
+      if (res !== false) {
+        if (replyTarget) {
+          setExpandedThreads((prev) => ({ ...prev, [replyTarget.rootCommentId]: true }));
         }
-      } catch {
-        // Parent displays error toast
-      } finally {
-        setSubmitting(false);
+        setReplyTarget(null);
+        discardVoice(voice);
+        onShowToast('Posted voice comment');
       }
-    },
-    [onAddReply, onShowToast, replyTarget, resolvedAuthorId]
-  );
-
-  useEffect(() => {
-    if (!recording) return;
-    const id = window.setInterval(() => {
-      setRecordSeconds((s) => Math.min(60, s + 1));
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [recording]);
-
-  useEffect(() => {
-    if (recording && recordSeconds >= 60) {
-      void finishVoiceComment(60);
+    } catch {
+      // Parent displays error toast; the recording stays so it can be sent again
+    } finally {
+      setSubmitting(false);
     }
-  }, [recording, recordSeconds, finishVoiceComment]);
+  };
+
+  const discardVoice = (voice: VoiceRecording) => {
+    URL.revokeObjectURL(voice.audioUrl);
+    setUnsentVoice(null);
+  };
+
+  const recorder = useVoiceRecorder((voice) => void sendVoice(voice), 14);
+
+  useEffect(() => {
+    if (recorder.error) onShowToast(recorder.error);
+  }, [recorder.error, onShowToast]);
 
   const toggleRecord = () => {
-    if (submitting) return;
-    if (recording) {
-      void finishVoiceComment(recordSeconds || 3);
+    if (submitting || unsentVoice) return;
+    if (recorder.recording) {
+      recorder.stop();
     } else {
       setShowGifDrawer(false);
-      setRecordSeconds(1);
-      setRecording(true);
-      playVoiceNoteCue(true);
+      void recorder.start();
     }
   };
 
@@ -318,11 +312,16 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
           {/* Audio reply — strictly NEVER auto-captioned */}
           {reply.type === 'audio' && (
             <div className="mt-1.5">
-              <AudioBubble
-                durationSec={reply.audioDurationSec ?? 6}
-                bars={reply.audioBars}
-                compact
-              />
+              {reply.audioUrl ? (
+                <AudioBubble
+                  audioUrl={reply.audioUrl}
+                  durationSec={reply.audioDurationSec ?? 1}
+                  bars={reply.audioBars}
+                  compact
+                />
+              ) : (
+                <p className="text-[13px] text-[var(--label-tertiary)]">This recording is not available.</p>
+              )}
             </div>
           )}
 
@@ -434,8 +433,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
                 No comments yet
               </p>
               <p className="text-[13px] text-[var(--label-secondary)] mt-1">
-                Start the conversation on {authorFirstName}&apos;s bit with text, @mentions, voice,
-                or a GIF.
+                Start the conversation on {authorFirstName === 'your' ? 'your' : `${authorFirstName}'s`} bit.
               </p>
             </div>
           ) : (
@@ -544,23 +542,57 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
             </div>
           )}
 
+          {unsentVoice && (
+            <div className="flex items-center justify-between gap-2">
+              <AudioBubble
+                audioUrl={unsentVoice.audioUrl}
+                durationSec={unsentVoice.durationSec}
+                bars={unsentVoice.bars}
+                compact
+              />
+              {submitting ? (
+                <Loader2 className="w-4 h-4 animate-spin text-[var(--warm-accent)]" />
+              ) : (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void sendVoice(unsentVoice)}
+                    className="h-8 px-3 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] text-[12px] font-semibold cursor-pointer"
+                  >
+                    Try again
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => discardVoice(unsentVoice)}
+                    aria-label="Discard voice comment"
+                    className="w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           <form onSubmit={handleSubmit} className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => {
-                playSoftTap();
-                setShowGifDrawer((s) => !s);
-              }}
-              aria-label="Open GIF keyboard"
-              className={`h-9 px-2.5 rounded-full text-[11.5px] font-bold flex items-center justify-center gap-1 cursor-pointer shrink-0 transition-colors ${
-                showGifDrawer
-                  ? 'bg-[var(--warm-accent)] text-[var(--warm-accent-fg)]'
-                  : 'bg-[var(--bg-secondary)] text-[var(--label-secondary)]'
-              }`}
-            >
-              <Smile className="w-3.5 h-3.5" />
-              <span>GIF</span>
-            </button>
+            {gifsAvailable && (
+              <button
+                type="button"
+                onClick={() => {
+                  playSoftTap();
+                  setShowGifDrawer((s) => !s);
+                }}
+                aria-label="Open GIF keyboard"
+                className={`h-9 px-2.5 rounded-full text-[11.5px] font-bold flex items-center justify-center gap-1 cursor-pointer shrink-0 transition-colors ${
+                  showGifDrawer
+                    ? 'bg-[var(--warm-accent)] text-[var(--warm-accent-fg)]'
+                    : 'bg-[var(--bg-secondary)] text-[var(--label-secondary)]'
+                }`}
+              >
+                <Smile className="w-3.5 h-3.5" />
+                <span>GIF</span>
+              </button>
+            )}
 
             <input
               ref={inputRef}
@@ -579,17 +611,17 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
               type="button"
               whileTap={{ scale: 0.9 }}
               onClick={toggleRecord}
-              aria-label={recording ? 'Stop voice comment' : 'Record voice comment'}
+              aria-label={recorder.recording ? 'Stop voice comment' : 'Record voice comment'}
               className={`h-9 rounded-full flex items-center justify-center gap-1 text-[12px] font-semibold cursor-pointer shrink-0 transition-colors ${
-                recording
+                recorder.recording
                   ? 'px-3 bg-[var(--warm-accent)] text-[var(--warm-accent-fg)]'
                   : 'w-9 bg-[var(--bg-secondary)] text-[var(--label-secondary)]'
               }`}
             >
-              {recording ? (
+              {recorder.recording ? (
                 <>
                   <Square className="w-3 h-3 fill-current" />
-                  <span className="tabular-nums">0:{String(recordSeconds).padStart(2, '0')}</span>
+                  <span className="tabular-nums">{formatAudioTime(recorder.seconds)}</span>
                 </>
               ) : (
                 <Mic className="w-4 h-4" />

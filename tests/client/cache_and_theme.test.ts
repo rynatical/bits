@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { applyBitsThemeToRoot, DEFAULT_PALETTE_ID, getPaletteById } from '../../src/theme.ts';
-import { searchOfficialGifs } from '../../src/utils/gifClient.ts';
+import { isGifSearchConfigured, searchOfficialGifs } from '../../src/utils/gifClient.ts';
 import { FeedMediaCacheManager, getMountWindow } from '../../src/utils/mediaCache.ts';
 
 describe('120Hz Virtualization Window & Strategic Media Cache Manager', () => {
@@ -22,7 +22,7 @@ describe('120Hz Virtualization Window & Strategic Media Cache Manager', () => {
 
     const slides = Array.from({ length: 12 }, (_, i) => ({
       id: `slide-${i}`,
-      mediaUrl: i === 0 ? 'blob:http://localhost/slide-0' : `/photos-720p/p-${i}.jpg`,
+      mediaUrl: i === 0 ? 'blob:http://localhost/slide-0' : `/media/p-${i}.jpg`,
     }));
 
     // At slide 0 -> preloads slide 0 and next reel slide 1
@@ -79,10 +79,32 @@ describe('Theme System (Acid Lime WCAG AA + True OLED / Carbon / Light + iOS Gla
 });
 
 describe('Official Mobile GIF Client', () => {
-  it('falls back cleanly to verified demo MP4 loops when no API key is configured', async () => {
-    const res = await searchOfficialGifs('way');
-    expect(res.items.length).toBeGreaterThan(0);
-    expect(res.items[0].mp4Url).toMatch(/\.mp4$/);
-    expect(res.attribution).toContain('GIPHY');
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('is switched off, and shows no GIFs of its own, until a provider key is set', async () => {
+    const fetchFn = vi.fn();
+
+    expect(isGifSearchConfigured()).toBe(false);
+    expect((await searchOfficialGifs('way', fetchFn)).items).toEqual([]);
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it('returns what GIPHY returns, and an empty list when nothing matches or the request fails', async () => {
+    vi.stubEnv('VITE_GIPHY_API_KEY', 'test-key');
+    const giphy = (data: unknown[]) => vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data }) });
+    const hit = {
+      id: 'abc',
+      title: 'On my way',
+      images: { fixed_width: { mp4: 'https://media.giphy.com/media/abc/200w.mp4', width: '200', height: '150' } },
+    };
+
+    expect(isGifSearchConfigured()).toBe(true);
+    const found = await searchOfficialGifs('way', giphy([hit]));
+    expect(found.items).toEqual([expect.objectContaining({ provider: 'giphy', id: 'abc', title: 'On my way' })]);
+    expect(found.attribution).toContain('GIPHY');
+    expect((await searchOfficialGifs('zzz', giphy([]))).items).toEqual([]);
+    await expect(searchOfficialGifs('way', vi.fn().mockRejectedValue(new Error('offline')))).rejects.toThrow();
   });
 });

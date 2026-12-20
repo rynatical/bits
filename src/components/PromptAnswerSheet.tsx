@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import { Camera, Clock, Flame, Loader2, Video, X } from 'lucide-react';
-import { downscaleImageTo720p, extractSignedVideoPosterDataUrl } from '../utils/mediaAuth';
+import { downscaleImageTo720p, readCapturedVideo } from '../utils/mediaAuth';
 import {
   canUseInlineCamera,
   InlineCameraCaptureResult,
@@ -71,13 +71,12 @@ export const PromptAnswerSheet: React.FC<PromptAnswerSheetProps> = ({
     if (!file) return;
     if (file.type.startsWith('video/')) {
       const videoObjUrl = URL.createObjectURL(file);
-      const posterDataUrl = await extractSignedVideoPosterDataUrl(file);
+      const { posterUrl } = await readCapturedVideo(file);
       setCapturedVideoUrl(videoObjUrl);
-      setCapturedUrl(posterDataUrl);
+      setCapturedUrl(posterUrl);
       setMediaType('video');
     } else {
-      const comp = await downscaleImageTo720p(file);
-      setCapturedUrl(comp.dataUrl);
+      setCapturedUrl(await downscaleImageTo720p(file));
       setCapturedVideoUrl(undefined);
       setMediaType('photo');
     }
@@ -88,7 +87,7 @@ export const PromptAnswerSheet: React.FC<PromptAnswerSheetProps> = ({
     setInlineCamOpen(false);
     setMediaType(res.kind);
     setCapturedUrl(res.mediaUrl || undefined);
-    setCapturedVideoUrl(res.videoUrl);
+    setCapturedVideoUrl(res.kind === 'video' ? res.videoUrl : undefined);
   };
 
   const handleSimulateInMomentCapture = () => {

@@ -402,19 +402,24 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   {p.text && (
                     <p className="text-[15px] leading-snug text-[var(--label-primary)]">{p.text}</p>
                   )}
-                  {p.voiceMemo && (
-                    <div className="space-y-1.5 pt-0.5">
+                  {p.voiceMemo?.audioUrl ? (
+                    <div className="pt-0.5">
                       <AudioBubble
+                        audioUrl={p.voiceMemo.audioUrl}
                         durationSec={p.voiceMemo.durationSec}
-                        bars={p.voiceMemo.bars.slice(0, 14)}
+                        bars={p.voiceMemo.bars.filter((_, i) => i % 2 === 0)}
                         compact
                       />
                       {!p.text && p.voiceMemo.autoCaption && (
-                        <p className="text-[12.5px] leading-snug text-[var(--label-secondary)] line-clamp-2">
+                        <p className="text-[12.5px] leading-snug text-[var(--label-secondary)] line-clamp-2 mt-1.5">
                           &ldquo;{p.voiceMemo.autoCaption}&rdquo;
                         </p>
                       )}
                     </div>
+                  ) : (
+                    p.voiceMemo && (
+                      <p className="text-[13px] text-[var(--label-tertiary)]">This recording is not available.</p>
+                    )
                   )}
                   {(() => {
                     const count = p.commentCount ?? p.replies.length;

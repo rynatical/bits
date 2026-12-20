@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Pause, Play, Sparkles } from 'lucide-react';
-import { playDetentClick, playVoiceNoteCue } from '../utils/sound';
+import { playDetentClick } from '../utils/sound';
+import { pauseVoicePlayback, playVoice } from '../utils/voicePlayback';
 
 export function formatAudioTime(totalSec: number): string {
   const clamped = Math.max(0, Math.round(totalSec));
@@ -10,7 +11,75 @@ export function formatAudioTime(totalSec: number): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
+/** Plays one recording. Progress is the recording's own position, 0 to 1. */
+function useAudioPlayback(audioUrl: string, durationSec: number) {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(
+    () => () => {
+      const audio = audioRef.current;
+      audioRef.current = null;
+      if (!audio) return;
+      pauseVoicePlayback(audio);
+      audio.removeAttribute('src');
+      audio.load();
+    },
+    [audioUrl]
+  );
+
+  const getAudio = () => {
+    if (!audioRef.current) {
+      const audio = new Audio(audioUrl);
+      audio.onended = () => {
+        setPlaying(false);
+        setProgress(0);
+      };
+      audio.ontimeupdate = () => setProgress(Math.min(1, audio.currentTime / Math.max(1, durationSec)));
+      audio.onpause = () => setPlaying(false);
+      audio.onerror = () => {
+        setPlaying(false);
+        setFailed(true);
+        audioRef.current = null; // the next tap starts over
+      };
+      audioRef.current = audio;
+    }
+    return audioRef.current;
+  };
+
+  const play = () => {
+    setPlaying(true);
+    setFailed(false);
+    playVoice(getAudio()).catch(() => setPlaying(false));
+  };
+  const pause = () => {
+    setPlaying(false);
+    if (audioRef.current) pauseVoicePlayback(audioRef.current);
+  };
+  const seek = (ratio: number) => {
+    setProgress(ratio);
+    getAudio().currentTime = ratio * durationSec;
+  };
+
+  // timeupdate fires about four times a second; read the position more often so the playhead glides.
+  useEffect(() => {
+    if (!playing) return;
+    const timer = window.setInterval(() => {
+      const audio = audioRef.current;
+      if (audio && !audio.paused && !audio.ended) {
+        setProgress(Math.min(1, audio.currentTime / Math.max(1, durationSec)));
+      }
+    }, 70);
+    return () => window.clearInterval(timer);
+  }, [playing, durationSec]);
+
+  return { playing, progress, failed, play, pause, seek };
+}
+
 interface AudioBubbleProps {
+  audioUrl: string;
   durationSec: number;
   bars?: number[];
   compact?: boolean;
@@ -19,42 +88,20 @@ interface AudioBubbleProps {
 const DEFAULT_BARS = [28, 56, 84, 62, 92, 74, 42, 86, 58, 46, 76, 38, 60, 26];
 
 export const AudioBubble: React.FC<AudioBubbleProps> = ({
+  audioUrl,
   durationSec,
   bars = DEFAULT_BARS,
   compact = false,
 }) => {
-  const [playing, setPlaying] = useState(false);
-  const [progress, setProgress] = useState(0);
-
-  useEffect(() => {
-    if (!playing) return;
-    const stepMs = 80;
-    const totalMs = Math.max(1000, durationSec * 1000);
-    const timer = window.setInterval(() => {
-      setProgress((prev) => {
-        const next = prev + stepMs / totalMs;
-        if (next >= 1) {
-          setPlaying(false);
-          return 0;
-        }
-        return next;
-      });
-    }, stepMs);
-    return () => window.clearInterval(timer);
-  }, [playing, durationSec]);
-
-  const togglePlay = () => {
-    playVoiceNoteCue(!playing);
-    setPlaying((p) => !p);
-  };
-
+  const { playing, progress, failed, play, pause } = useAudioPlayback(audioUrl, durationSec);
   const remaining = Math.max(0, Math.ceil(durationSec * (1 - progress)));
-  const formatted = formatAudioTime(playing ? remaining : durationSec);
+  const formatted = failed ? "Can't play" : formatAudioTime(playing ? remaining : durationSec);
 
   return (
     <motion.button
       type="button"
-      onClick={togglePlay}
+      onClick={playing ? pause : play}
+      aria-label={playing ? 'Pause voice recording' : 'Play voice recording'}
       whileTap={{ scale: 0.97 }}
       transition={{ type: 'spring', stiffness: 520, damping: 32 }}
       className={`inline-flex items-center gap-2.5 rounded-full bg-[var(--accent-soft)] text-[var(--label-primary)] cursor-pointer select-none ${
@@ -111,6 +158,7 @@ export const AudioBubble: React.FC<AudioBubbleProps> = ({
 };
 
 interface HeroAudioPlayerProps {
+  audioUrl: string;
   durationSec: number;
   bars: number[];
   autoCaption?: string;
@@ -127,6 +175,7 @@ interface HeroAudioPlayerProps {
  * - Press & Hold (on waveform): locks into tactile scrubbing with live playhead & time pill
  */
 export const HeroAudioPlayer: React.FC<HeroAudioPlayerProps> = ({
+  audioUrl,
   durationSec,
   bars,
   autoCaption,
@@ -137,9 +186,11 @@ export const HeroAudioPlayer: React.FC<HeroAudioPlayerProps> = ({
   const idleSize = isHero ? 96 : 56;
   const flatHeight = isHero ? 68 : 48;
 
-  const [playing, setPlaying] = useState(false);
+  const { playing, progress: position, failed, play, pause, seek } = useAudioPlayback(audioUrl, durationSec);
   const [scrubbing, setScrubbing] = useState(false);
-  const [progress, setProgress] = useState(0);
+  // Where the finger is while scrubbing; the recording moves there when it lifts.
+  const [scrubRatio, setScrubRatio] = useState(0);
+  const progress = scrubbing ? scrubRatio : position;
   const [containerWidth, setContainerWidth] = useState<number>(310);
 
   const stageRef = useRef<HTMLDivElement>(null);
@@ -155,6 +206,7 @@ export const HeroAudioPlayer: React.FC<HeroAudioPlayerProps> = ({
     isScrubbing: boolean;
     cancelledByScroll: boolean;
     lastTickSec: number;
+    ratio: number;
   } | null>(null);
 
   // Measure full width cleanly so Framer Motion animates pure pixel width (96px <-> fullWidth) with zero snap jank
@@ -173,28 +225,10 @@ export const HeroAudioPlayer: React.FC<HeroAudioPlayerProps> = ({
   // Auto-pause if user scrolls away to another card
   useEffect(() => {
     if (!isActive && playing) {
-      setPlaying(false);
+      pause();
       setScrubbing(false);
     }
   }, [isActive, playing]);
-
-  // Playback progress ticker (pauses auto-advance while finger is scrubbing)
-  useEffect(() => {
-    if (!playing || scrubbing) return;
-    const stepMs = 70;
-    const totalMs = Math.max(1000, durationSec * 1000);
-    const timer = window.setInterval(() => {
-      setProgress((prev) => {
-        const next = prev + stepMs / totalMs;
-        if (next >= 1) {
-          setPlaying(false);
-          return 0;
-        }
-        return next;
-      });
-    }, stepMs);
-    return () => window.clearInterval(timer);
-  }, [playing, scrubbing, durationSec]);
 
   // Cleanup hold timer on unmount
   useEffect(() => {
@@ -210,7 +244,8 @@ export const HeroAudioPlayer: React.FC<HeroAudioPlayerProps> = ({
     const pad = 14;
     const usable = Math.max(1, rect.width - pad * 2);
     const ratio = Math.max(0, Math.min(1, (clientX - (rect.left + pad)) / usable));
-    setProgress(ratio);
+    setScrubRatio(ratio);
+    if (pointerStateRef.current) pointerStateRef.current.ratio = ratio;
 
     const sec = Math.round(ratio * durationSec);
     if (pointerStateRef.current && sec !== pointerStateRef.current.lastTickSec) {
@@ -235,6 +270,7 @@ export const HeroAudioPlayer: React.FC<HeroAudioPlayerProps> = ({
         isScrubbing: false,
         cancelledByScroll: false,
         lastTickSec: 0,
+        ratio: 0,
       };
       return;
     }
@@ -250,6 +286,7 @@ export const HeroAudioPlayer: React.FC<HeroAudioPlayerProps> = ({
       isScrubbing: false,
       cancelledByScroll: false,
       lastTickSec: Math.round(progress * durationSec),
+      ratio: progress,
     };
 
     const el = e.currentTarget;
@@ -333,22 +370,17 @@ export const HeroAudioPlayer: React.FC<HeroAudioPlayerProps> = ({
       } catch {
         // ignore
       }
+      seek(st.ratio);
       setScrubbing(false);
       return;
     }
 
     if (st.mode === 'idle') {
-      if (!st.moved) {
-        playVoiceNoteCue(true);
-        setPlaying(true);
-      }
+      if (!st.moved) play();
       return;
     }
 
-    if (!st.cancelledByScroll) {
-      playVoiceNoteCue(false);
-      setPlaying(false);
-    }
+    if (!st.cancelledByScroll) pause();
   };
 
   const handlePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -404,8 +436,8 @@ export const HeroAudioPlayer: React.FC<HeroAudioPlayerProps> = ({
           onKeyDown={(e) => {
             if (e.key === ' ' || e.key === 'Enter') {
               e.preventDefault();
-              playVoiceNoteCue(!playing);
-              setPlaying((p) => !p);
+              if (playing) pause();
+              else play();
             }
           }}
           onPointerDown={handlePointerDown}
@@ -462,7 +494,7 @@ export const HeroAudioPlayer: React.FC<HeroAudioPlayerProps> = ({
                       Voice memo
                     </p>
                     <p className="text-[11.5px] text-[var(--label-tertiary)] leading-tight mt-0.5">
-                      Tap to play
+                      {failed ? "This recording can't play on this phone" : 'Tap to play'}
                     </p>
                   </div>
                 </div>
@@ -577,8 +609,8 @@ export const HeroAudioPlayer: React.FC<HeroAudioPlayerProps> = ({
             onKeyDown={(e) => {
               if (e.key === ' ' || e.key === 'Enter') {
                 e.preventDefault();
-                playVoiceNoteCue(!playing);
-                setPlaying((p) => !p);
+                if (playing) pause();
+                else play();
               }
             }}
             onPointerDown={handlePointerDown}
@@ -726,7 +758,9 @@ export const HeroAudioPlayer: React.FC<HeroAudioPlayerProps> = ({
                   ? `${formatAudioTime(elapsedSec)} / ${formatAudioTime(durationSec)}`
                   : formatAudioTime(durationSec)}
               </span>
-              <span className="text-[11.5px] text-[var(--label-tertiary)]">· Tap to play</span>
+              <span className="text-[11.5px] text-[var(--label-tertiary)]">
+                · {failed ? "Can't play on this phone" : 'Tap to play'}
+              </span>
             </div>
           )}
         </div>

@@ -29,7 +29,7 @@ export interface Friend {
 export type ReplyType = 'text' | 'audio' | 'gif';
 
 export interface CommentGif {
-  provider: 'giphy' | 'klipy' | 'bits-demo';
+  provider: 'giphy' | 'klipy';
   id: string;
   mp4Url?: string;
   webpUrl?: string;
@@ -47,13 +47,12 @@ export interface Reply {
   /** Root parent comment ID for Instagram-style nested replies */
   replyToCommentId?: string;
   replyToName?: string;
+  /** The voice comment's recording. Missing on voice comments made before recording was real. */
+  audioUrl?: string;
   audioDurationSec?: number;
   audioBars?: number[];
   /** Official verified GIPHY / KLIPY inline autoplaying GIF */
   gif?: CommentGif;
-  gifTitle?: string;
-  gifEmoji?: string;
-  gifBg?: string;
   timestamp: string;
 }
 
@@ -65,9 +64,6 @@ export interface VideoEditMeta {
   overlayText?: string;
   overlayTextY?: number; // percentage 15..85
   secondLayerUrl?: string;
-  audioTrackCount?: number;
-  downscaledFrom?: string;
-  resolutionLabel?: string; // "720p"
 }
 
 export interface PromptVisualReply {
@@ -87,8 +83,6 @@ export interface PromptResponse {
   mediaUrl: string;
   /** Official 720p Medium-Light video stream */
   videoUrl?: string;
-  sizeKb?: number;
-  authSource?: AuthSource;
   durationSec?: number;
   timestamp: string;
   /** Strictly photo or video replies — ephemeral (deleted at next prompt) & never shown on your account */
@@ -121,12 +115,12 @@ export interface FeedPost {
   proxyDataUrl?: string;
   /** Official 720p Medium-Light video stream */
   videoUrl?: string;
-  sizeKb?: number;
-  authSource?: AuthSource;
   durationSec?: number;
   text?: string;
   /** Optional voice memo attached to a Talk (discussion) post (capped at 60s) */
   voiceMemo?: {
+    /** The recording. Missing on voice memos made before recording was real. */
+    audioUrl?: string;
     durationSec: number;
     bars: number[];
     /** Auto-transcribed caption strictly for audio-only Talk posts (never on audio replies!) */
