@@ -56,6 +56,7 @@ const connectionIsBack = () => (server.onTheWay = null);
 describe('signing in', () => {
   beforeEach(async () => {
     server.signedIn = false;
+    window.history.replaceState(null, '', '/signin');
     await start();
     fill('Handle', 'sam');
     fill('Password', 'Password123!');
@@ -220,6 +221,7 @@ describe('a forgotten password', () => {
   const RECOVER = '/api/auth/recover';
   beforeEach(async () => {
     server.signedIn = false;
+    window.history.replaceState(null, '', '/signin');
     await start();
     await tap('Forgot password');
     fill('Handle', 'sam');

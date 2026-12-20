@@ -37,6 +37,7 @@ interface AuthViewProps {
   /** Why somebody who was signed in has to do that again */
   note?: string | null;
   onBackToLanding?: () => void;
+  onModeChange?: (mode: AuthScreenMode) => void;
   /** Loads what they have and goes into the app. Rejects when that did not work. */
   onAuthComplete: (user: ApiUser, connectedWith?: ConnectedWith) => void | Promise<void>;
 }
@@ -60,13 +61,21 @@ export const AuthView: React.FC<AuthViewProps> = ({
   inviteContext,
   note,
   onBackToLanding,
+  onModeChange,
   onAuthComplete,
 }) => {
   const [savedWaitlist] = useState(readWaitlistClaim);
   const canCreateAccount = Boolean(inviteContext || savedWaitlist || firstAccount);
-  const [mode, setMode] = useState<AuthScreenMode>(() => {
+  const [mode, setModeState] = useState<AuthScreenMode>(() => {
     return initialMode === 'register' && !canCreateAccount ? 'login' : initialMode;
   });
+  const setMode = (next: AuthScreenMode) => {
+    setModeState(next);
+    onModeChange?.(next);
+  };
+  useEffect(() => {
+    setModeState(initialMode === 'register' && !canCreateAccount ? 'login' : initialMode);
+  }, [initialMode, canCreateAccount]);
   const [handle, setHandle] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');

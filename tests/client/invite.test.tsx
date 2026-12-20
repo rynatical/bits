@@ -168,7 +168,7 @@ describe('an invite, opened by somebody without an account', () => {
     expect(server.sent['/api/waitlist']).toMatchObject({ waitlistClaimToken: 'tok' });
 
     await tap('Not now');
-    await tap('Create');
+    await tap('Create Account');
     expect(screen.getByText('Ada Example invited you')).toBeInTheDocument();
     server.instead['/api/auth/register'] = {
       status: 201,

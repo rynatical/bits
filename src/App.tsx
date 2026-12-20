@@ -170,6 +170,26 @@ function parseNfcInviteCodeFromPath(): string | null {
   return m ? m[1] : null;
 }
 
+const isWelcomePath = (pathname: string) => /^\/(welcome|about)\/?$/i.test(pathname);
+
+const isAuthOrWelcomePath = (pathname: string) =>
+  /^\/(welcome|about|signin|sign-in|login|signup|sign-up|register)\/?$/i.test(pathname);
+
+function parseUnauthedRoute(pathname: string): { screen: 'landing' | 'auth'; mode: 'login' | 'register' } {
+  const clean = pathname.replace(/\/+$/, '').toLowerCase() || '/';
+  if (clean === '/signup' || clean === '/sign-up' || clean === '/register') {
+    return { screen: 'auth', mode: 'register' };
+  }
+  if (clean === '/signin' || clean === '/sign-in' || clean === '/login') {
+    return { screen: 'auth', mode: 'login' };
+  }
+  if (clean === '/' || clean === '/welcome' || clean === '/about') {
+    return { screen: 'landing', mode: 'login' };
+  }
+  // In-app deep links (/post/:id, /prompt, /friend/:id) go straight to Sign In so they open right after login
+  return { screen: 'auth', mode: 'login' };
+}
+
 const DEFAULT_PREFS: NotificationPrefs = {
   replies: true,
   mentions: true,
@@ -212,7 +232,7 @@ export function App() {
     applyBitsThemeToRoot(DEFAULT_PALETTE_ID, surfaceMode, detectPlatformStyle());
   }, [surfaceMode]);
 
-  // Auth & Routing (/welcome, /connect/:code)
+  // Auth & Routing (/, /welcome, /signup, /signin, /connect/:code)
   const [booting, setBooting] = useState(true);
   /** Why the app could not start yet: nothing got through, or bits itself has a problem. */
   const [startProblem, setStartProblem] = useState<'connection' | 'bits' | null>(null);
@@ -220,16 +240,44 @@ export function App() {
   const [firstAccount, setFirstAccount] = useState(false);
   const [writesCaptions, setWritesCaptions] = useState(false);
   const [currentUser, setCurrentUser] = useState<ApiUser | null>(null);
-  const [unauthedScreen, setUnauthedScreen] = useState<'landing' | 'auth'>(() =>
-    window.location.pathname === '/welcome' ? 'landing' : 'auth'
+  const [viewingWelcome, setViewingWelcome] = useState<boolean>(() => isWelcomePath(window.location.pathname));
+  const [unauthedScreen, setUnauthedScreen] = useState<'landing' | 'auth'>(
+    () => parseUnauthedRoute(window.location.pathname).screen
   );
-  const [authInitialMode, setAuthInitialMode] = useState<'login' | 'register'>('login');
+  const [authInitialMode, setAuthInitialMode] = useState<'login' | 'register'>(
+    () => parseUnauthedRoute(window.location.pathname).mode
+  );
   const [nfcInviteCode, setNfcInviteCode] = useState<string | null>(() => parseNfcInviteCodeFromPath());
   const [pendingSignupInvite, setPendingSignupInvite] = useState<{
     code: string;
     inviterName: string;
     inviterHandle: string;
   } | null>(null);
+  const pendingSignupInviteRef = useRef(pendingSignupInvite);
+  pendingSignupInviteRef.current = pendingSignupInvite;
+  const lastPathRef = useRef(window.location.pathname);
+
+  const navigatePath = useCallback((path: string, replace = false) => {
+    lastPathRef.current = path;
+    if (replace) window.history.replaceState({}, '', path);
+    else window.history.pushState({}, '', path);
+  }, []);
+
+  useEffect(() => {
+    const syncFromAddress = () => {
+      const { pathname } = window.location;
+      // BackLayer pushes state on the same URL to guard dialogs/recovery codes: ignore same-path pops
+      if (pathname === lastPathRef.current || pendingSignupInviteRef.current) return;
+      lastPathRef.current = pathname;
+      setViewingWelcome(isWelcomePath(pathname));
+      setNfcInviteCode(parseNfcInviteCodeFromPath());
+      const route = parseUnauthedRoute(pathname);
+      setUnauthedScreen(route.screen);
+      setAuthInitialMode(route.mode);
+    };
+    window.addEventListener('popstate', syncFromAddress);
+    return () => window.removeEventListener('popstate', syncFromAddress);
+  }, []);
 
   // Core App Data (loaded from live backend!)
   const [activeTab, setActiveTab] = useState<TabId>('today');
@@ -580,9 +628,13 @@ export function App() {
     setUpdateReady(false);
     setNewBitsReady(false);
     setStudioSession(null);
+    setViewingWelcome(false);
     setUnauthedScreen('auth');
     setAuthInitialMode('login');
-  }, [callOff, forget, lostPosts, outbox]);
+    if (window.location.pathname === '/' || isAuthOrWelcomePath(window.location.pathname)) {
+      navigatePath('/signin', true);
+    }
+  }, [callOff, forget, lostPosts, navigatePath, outbox]);
 
   /** It was changed here, the answer got lost and nobody sends it again: only the new password helps. */
   const askForNewPassword = useCallback(() => {
@@ -1682,15 +1734,43 @@ export function App() {
             showToast(`${friendName} is in your circle now`);
           }}
           onCancel={() => {
-            window.history.replaceState({}, '', '/');
+            navigatePath('/', true);
             setNfcInviteCode(null);
+            setUnauthedScreen('landing');
           }}
         />
       </MobileShell>
     );
   }
 
-  // Unauthenticated -> Full Responsive Landing Website OR Mobile-Only Sign Up / Sign In / Forgot Password
+  // Signed-in user visiting /welcome or /about explicitly -> show full Welcome website with "Open bits" CTA
+  if (currentUser && you && viewingWelcome) {
+    return (
+      <MotionConfig reducedMotion="user">
+        <div className="fixed inset-0 w-full h-full overflow-y-auto overflow-x-hidden bg-[var(--bg-grouped)] text-[var(--label-primary)]">
+          {toastLayer}
+          <LandingPage
+            accentColor={darkMode ? activePalette.accentDark : activePalette.accentLight}
+            signedIn
+            onOpenApp={() => {
+              navigatePath('/');
+              setViewingWelcome(false);
+            }}
+            onGetStarted={() => {
+              navigatePath('/');
+              setViewingWelcome(false);
+            }}
+            onSignIn={() => {
+              navigatePath('/');
+              setViewingWelcome(false);
+            }}
+          />
+        </div>
+      </MotionConfig>
+    );
+  }
+
+  // Unauthenticated -> Full Responsive Welcome Website (/ , /welcome) OR Sign Up (/signup) / Sign In (/signin)
   if (!currentUser || !you) {
     if (unauthedScreen === 'landing' && !pendingSignupInvite) {
       return (
@@ -1701,10 +1781,12 @@ export function App() {
               accentColor={darkMode ? activePalette.accentDark : activePalette.accentLight}
               canCreateAccount={firstAccount || readWaitlistClaim() !== null}
               onGetStarted={() => {
+                navigatePath('/signup');
                 setAuthInitialMode('register');
                 setUnauthedScreen('auth');
               }}
               onSignIn={() => {
+                navigatePath('/signin');
                 setAuthInitialMode('login');
                 setUnauthedScreen('auth');
               }}
@@ -1722,8 +1804,17 @@ export function App() {
           firstAccount={firstAccount}
           inviteContext={pendingSignupInvite}
           note={signInNote}
+          onModeChange={(nextMode) => {
+            if (pendingSignupInvite || !isAuthOrWelcomePath(window.location.pathname)) return;
+            const nextPath = nextMode === 'register' ? '/signup' : '/signin';
+            if (window.location.pathname !== nextPath) navigatePath(nextPath, true);
+          }}
           onBackToLanding={() => {
-            setPendingSignupInvite(null);
+            if (pendingSignupInvite) {
+              setPendingSignupInvite(null);
+              return;
+            }
+            navigatePath('/');
             setUnauthedScreen('landing');
           }}
           onAuthComplete={async (user, connectedWith) => {
@@ -1732,11 +1823,14 @@ export function App() {
             setCurrentUser(user);
             setSignInNote(null);
             setPendingSignupInvite(null);
+            setViewingWelcome(false);
             if (connectedWith) {
-              window.history.replaceState({}, '', '/');
+              navigatePath('/', true);
               setNfcInviteCode(null);
               showToast(`You and ${connectedWith.displayName} are friends now`);
-            } // otherwise an invite is still open, and says what is the matter with it
+            } else if (isAuthOrWelcomePath(window.location.pathname)) {
+              navigatePath('/', true);
+            }
           }}
         />
       </MobileShell>

@@ -141,9 +141,50 @@ describe('a video reply to a bit that was deleted', () => {
 describe('a forgotten password', () => {
   it('says what else the code does, before it is used', async () => {
     server.signedIn = false;
+    window.history.replaceState(null, '', '/signin');
     await start();
     await tap('Forgot password');
     expect(screen.getByText(/invite links you have shared stop working/i)).toBeInTheDocument();
+  });
+});
+
+describe('public website and sign-up routing', () => {
+  it('shows the welcome website at / when signed out and navigates cleanly to /signin and back', async () => {
+    server.signedIn = false;
+    window.history.replaceState(null, '', '/');
+    await start();
+    expect(screen.getByRole('heading', { name: /A calm supplement to daily life/i })).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText('yourname')).toBeNull();
+
+    // Tapping Sign In pushes /signin and shows AuthView
+    fireEvent.click(screen.getAllByRole('button', { name: /^Sign In$/i })[0]);
+    await wait(300);
+    expect(window.location.pathname).toBe('/signin');
+    expect(screen.getByPlaceholderText('yourname')).toBeInTheDocument();
+
+    // Tapping About bits returns to / welcome website
+    await tap('About bits');
+    expect(window.location.pathname).toBe('/');
+    expect(screen.getByRole('heading', { name: /A calm supplement to daily life/i })).toBeInTheDocument();
+  });
+
+  it('opens Sign Up directly at /signup when account creation is available', async () => {
+    server.signedIn = false;
+    server.instead['/healthz'] = { status: 200, body: { ok: true, firstAccount: true } };
+    window.history.replaceState(null, '', '/signup');
+    await start();
+    expect(screen.getByLabelText('Display Name')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Create Account/i })).toBeInTheDocument();
+  });
+
+  it('lets a signed-in user preview the welcome site at /welcome and jump back into the app', async () => {
+    window.history.replaceState(null, '', '/welcome');
+    await start();
+    expect(screen.getByRole('heading', { name: /A calm supplement to daily life/i })).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: /Open bits/i })[0]);
+    await wait(300);
+    expect(window.location.pathname).toBe('/');
+    expect(screen.getByRole('button', { name: 'Share a new Bit' })).toBeInTheDocument();
   });
 });
 

@@ -7,8 +7,8 @@ Last updated: `2026-12-20` by **Antigravity (Mac)**
 ---
 
 ## Current Build & Test Health
-- **App Version:** `1.0.4` (pushed to `main` for `https://bits.gripe`)
-- **Test Suite:** `2,286/2,286` passing (`npm test` — 112 test files: server + client)
+- **App Version:** `1.0.5` (pushed to `main` for `https://bits.gripe`)
+- **Test Suite:** `2,289/2,289` passing (`npm test` — 112 test files: server + client)
 - **Database Schema:** `v6` (`node:sqlite` WAL — verified `main` v4 → v6 → `main` rollback → v6 re-upgrade with zero data loss; one-time `VACUUM` sets `old_deletions_cleared=1`)
 - **Typecheck:** `tsc --noEmit` & `tsc -p tsconfig.server.json` clean (0 errors)
 - **Production Bundle:** `npm run build` clean (`dist/`)

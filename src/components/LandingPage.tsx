@@ -39,6 +39,9 @@ interface LandingPageProps {
   accentColor: string;
   /** Signup is invite-only: true on a phone that was invited earlier, or on a new server. */
   canCreateAccount?: boolean;
+  /** True when a signed-in user visits /welcome or /about directly. */
+  signedIn?: boolean;
+  onOpenApp?: () => void;
   onGetStarted: () => void;
   onSignIn: () => void;
 }
@@ -79,6 +82,8 @@ const WAVE_BARS = [24, 48, 72, 36, 86, 62, 42, 92, 54, 78, 34, 68, 84, 46, 60, 3
 export const LandingPage: React.FC<LandingPageProps> = ({
   accentColor,
   canCreateAccount = false,
+  signedIn = false,
+  onOpenApp,
   onGetStarted,
   onSignIn,
 }) => {
@@ -136,30 +141,44 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           </nav>
 
           <div className="flex items-center gap-2">
-            {canCreateAccount && (
+            {signedIn ? (
               <motion.button
                 type="button"
                 whileTap={{ scale: 0.96 }}
-                onClick={onGetStarted}
+                onClick={onOpenApp ?? onSignIn}
                 className="h-9 px-4 rounded-full bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] text-[13px] font-bold flex items-center gap-1.5 cursor-pointer shadow-sm"
               >
-                <span>Get Started</span>
+                <span>Open bits</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </motion.button>
+            ) : (
+              <>
+                {canCreateAccount && (
+                  <motion.button
+                    type="button"
+                    whileTap={{ scale: 0.96 }}
+                    onClick={onGetStarted}
+                    className="h-9 px-4 rounded-full bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] text-[13px] font-bold flex items-center gap-1.5 cursor-pointer shadow-sm"
+                  >
+                    <span>Get Started</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </motion.button>
+                )}
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.96 }}
+                  onClick={onSignIn}
+                  className={`h-9 px-4 rounded-full text-[13px] font-semibold flex items-center gap-1.5 cursor-pointer ${
+                    canCreateAccount
+                      ? 'bg-[var(--bg-secondary)] text-[var(--label-primary)]'
+                      : 'bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] font-bold shadow-sm'
+                  }`}
+                >
+                  <span>Sign In</span>
+                  {!canCreateAccount && <ArrowRight className="w-3.5 h-3.5" />}
+                </motion.button>
+              </>
             )}
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.96 }}
-              onClick={onSignIn}
-              className={`h-9 px-4 rounded-full text-[13px] font-semibold flex items-center gap-1.5 cursor-pointer ${
-                canCreateAccount
-                  ? 'bg-[var(--bg-secondary)] text-[var(--label-primary)]'
-                  : 'bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] font-bold shadow-sm'
-              }`}
-            >
-              <span>Sign In</span>
-              {!canCreateAccount && <ArrowRight className="w-3.5 h-3.5" />}
-            </motion.button>
           </div>
         </div>
       </header>
@@ -178,18 +197,37 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               </div>
 
               <h1 className="font-display text-[36px] sm:text-[48px] lg:text-[56px] font-bold leading-[1.06] tracking-[-0.035em]">
-                A calm supplement to daily life, not an app trying to steal hours of it.
+                A calm supplement to daily life.
               </h1>
 
               <p className="text-[16px] sm:text-[18px] leading-relaxed text-[var(--label-secondary)] max-w-xl">
-                bits is a small social space for the people you actually see in real life. No likes,
-                no public follower counts, no algorithm chasing your attention. Catch up with your
-                circle in two minutes, then put your phone back down.
+                A small space for the friends you actually see in person. Share live photos, short
+                videos, voice notes, and one daily prompt, then put your phone back down.
               </p>
 
               {/* Hero CTAs */}
               <div className="flex flex-wrap items-center gap-3 pt-1">
-                {canCreateAccount ? (
+                {signedIn ? (
+                  <>
+                    <motion.button
+                      type="button"
+                      whileTap={{ scale: 0.97 }}
+                      onClick={onOpenApp ?? onSignIn}
+                      className="h-12 px-7 rounded-full bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] text-[15px] font-bold inline-flex items-center gap-2 cursor-pointer shadow-md"
+                    >
+                      <span>Open bits</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </motion.button>
+                    <button
+                      type="button"
+                      onClick={() => scrollToSection('install')}
+                      className="h-12 px-6 rounded-full bg-[var(--bg-secondary)] text-[var(--label-primary)] text-[14.5px] font-semibold inline-flex items-center gap-2 cursor-pointer"
+                    >
+                      <span>How to install</span>
+                      <ArrowDown className="w-4 h-4 text-[var(--warm-accent)]" />
+                    </button>
+                  </>
+                ) : canCreateAccount ? (
                   <>
                     <motion.button
                       type="button"
@@ -206,7 +244,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       onClick={onSignIn}
                       className="h-12 px-6 rounded-full bg-[var(--bg-secondary)] text-[var(--label-primary)] text-[14.5px] font-semibold cursor-pointer"
                     >
-                      I already have an account · Sign In
+                      Sign In
                     </motion.button>
                   </>
                 ) : (
@@ -232,10 +270,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 )}
               </div>
 
-              {!canCreateAccount && (
+              {!signedIn && !canCreateAccount && (
                 <p className="text-[13px] text-[var(--label-secondary)] flex items-center gap-2">
                   <Lock className="w-3.5 h-3.5 text-[var(--warm-accent)] shrink-0" />
-                  <span>New here? bits is invite-only: ask a friend in person for their invite.</span>
+                  <span>bits is invite-only. Scan a friend&apos;s QR code or invite link to join.</span>
                 </p>
               )}
 
@@ -651,21 +689,19 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </section>
 
         {/* ================================================================= */}
-        {/* 2. THE PREMISE & VISION                                           */}
+        {/* 2. THE IDEA                                                       */}
         {/* ================================================================= */}
         <section id="premise" className="border-t border-[var(--separator)] bg-[var(--bg-card)]/55">
-          <div className="mx-auto max-w-6xl px-5 sm:px-8 py-16 lg:py-24 space-y-12">
-            <div className="max-w-2xl space-y-3">
+          <div className="mx-auto max-w-6xl px-5 sm:px-8 py-16 lg:py-22 space-y-10">
+            <div className="max-w-xl space-y-2.5">
               <p className="text-[12px] font-bold uppercase tracking-[0.09em] text-[var(--warm-accent)]">
-                The Premise &amp; Vision
+                The Idea
               </p>
               <h2 className="font-display text-[30px] sm:text-[40px] font-bold leading-[1.12] tracking-[-0.03em]">
-                Built to be closed, not scrolled for hours.
+                Made for a two-minute check-in.
               </h2>
               <p className="text-[15.5px] sm:text-[17px] leading-relaxed text-[var(--label-secondary)]">
-                Every major social app optimizes for time on screen. bits flips the goal: see a
-                few genuine moments from the people you care about, swap a quick reply, and get
-                right back to real life.
+                See today&apos;s moments from your circle, leave a quick reply, and get back to your day.
               </p>
             </div>
 
@@ -673,21 +709,21 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               {[
                 {
                   icon: Sparkles,
-                  title: 'Friction against doomscrolling',
-                  body: 'Posts advance one intentional flick at a time with subtle resistance and end at a clear "You are all caught up" screen. No bottomless strangers feed.',
+                  title: 'One post at a time',
+                  body: 'Each flick snaps cleanly to the next bit and stops at today\'s caught-up screen.',
                 },
                 {
                   icon: EyeOff,
-                  title: 'Zero vanity metrics',
-                  body: 'No like buttons, no view counts, no streaks, and no public follower totals. Profiles only show mutual friends you both know in person.',
+                  title: 'Mutual friends only',
+                  body: 'Connect in person by QR code or invite link. Profiles show only the friends you share.',
                 },
                 {
                   icon: Camera,
-                  title: 'Real moments over recycled content',
-                  body: 'Photos and videos come straight from your camera or Bits Studio. Comments stay tucked out of sight until you open them, with official autoplaying GIFs as the only outside media.',
+                  title: 'Straight from your camera',
+                  body: 'Photos and videos come live from your camera or Bits Studio, with comments tucked neatly in a drawer.',
                 },
               ].map((card) => (
-                <div key={card.title} className="ios-card rounded-[26px] p-6 space-y-3">
+                <div key={card.title} className="ios-card rounded-[26px] p-6 space-y-2.5">
                   <div className="w-10 h-10 rounded-[14px] bg-[var(--warm-tint)] text-[var(--warm-accent)] flex items-center justify-center">
                     <card.icon className="w-5 h-5" />
                   </div>
@@ -700,16 +736,16 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </section>
 
         {/* ================================================================= */}
-        {/* 3. MAJOR FEATURES WITH VISUAL SCREENSHOT MOCKUPS                  */}
+        {/* 3. FEATURES WITH VISUAL MOCKUPS                                   */}
         {/* ================================================================= */}
         <section id="features" className="border-t border-[var(--separator)]">
-          <div className="mx-auto max-w-6xl px-5 sm:px-8 py-16 lg:py-24 space-y-20">
-            <div className="max-w-2xl space-y-3">
+          <div className="mx-auto max-w-6xl px-5 sm:px-8 py-16 lg:py-22 space-y-18">
+            <div className="max-w-xl space-y-2.5">
               <p className="text-[12px] font-bold uppercase tracking-[0.09em] text-[var(--warm-accent)]">
-                Major Features
+                Features
               </p>
               <h2 className="font-display text-[30px] sm:text-[40px] font-bold leading-[1.12] tracking-[-0.03em]">
-                Everything your circle needs. Nothing it does not.
+                Designed around real moments.
               </h2>
             </div>
 
@@ -718,25 +754,18 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <div className="lg:col-span-5 space-y-4">
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--warm-tint)] text-[var(--warm-accent)] text-[11.5px] font-bold">
                   <Play className="w-3.5 h-3.5 fill-current" />
-                  Full-Screen Feed &amp; Video Replies
+                  Feed &amp; Video Replies
                 </span>
                 <h3 className="font-display text-[26px] sm:text-[32px] font-bold leading-[1.15] tracking-[-0.025em]">
-                  Every photo and video in its true shape, controlled with one thumb.
+                  Full-screen media, controlled with one thumb.
                 </h3>
                 <p className="text-[15px] leading-relaxed text-[var(--label-secondary)]">
-                  Landscape fills edge to edge, portrait fills the full height. Tap the screen to
-                  mute or unmute, press and hold to pause, and drag the scrub bar to jump anywhere
-                  in a clip.
-                </p>
-                <p className="text-[14.5px] leading-relaxed text-[var(--label-secondary)]">
-                  Want to respond with a clip of your own? Tap <strong>Video Reply</strong>. Every
-                  video reply shows up in the feed and inside the original post&apos;s{' '}
-                  <strong>Comments</strong> drawer for friends in your circle. Mutual friends can
-                  jump straight to the original post, while anyone outside their circle stays
-                  private as <strong>&ldquo;video reply to someone.&rdquo;</strong>
+                  Photos and videos fill the screen in their natural shape. Tap to mute, press and
+                  hold to pause, and drag to scrub. Tap <strong>Video Reply</strong> to respond with
+                  a clip that shows up in the feed and inside the post&apos;s comments.
                 </p>
                 <div className="flex flex-wrap gap-2 pt-1">
-                  {['Tap screen to mute', 'Hold to pause', 'Drag to scrub', 'Private Video Replies'].map((chip) => (
+                  {['Tap to mute', 'Hold to pause', 'Drag to scrub', 'Video replies in comments'].map((chip) => (
                     <span
                       key={chip}
                       className="px-3 py-1 rounded-full bg-[var(--bg-secondary)] text-[12px] font-semibold text-[var(--label-primary)]"
@@ -818,49 +847,47 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <div className="lg:col-span-5 order-1 lg:order-2 space-y-4">
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--warm-tint)] text-[var(--warm-accent)] text-[11.5px] font-bold">
                   <Clock className="w-3.5 h-3.5" />
-                  Random 10-Minute Daily Prompt
+                  Daily Prompt
                 </span>
                 <h3 className="font-display text-[26px] sm:text-[32px] font-bold leading-[1.15] tracking-[-0.025em]">
-                  One surprise question a day. Ten minutes to answer. If it is over, it is over.
+                  One surprise question. Ten minutes to answer.
                 </h3>
                 <p className="text-[15px] leading-relaxed text-[var(--label-secondary)]">
-                  Instead of 24-hour stories, bits pings your circle at a random moment outside
-                  weekday work hours: <em>&ldquo;Time to share a bit of yourself.&rdquo;</em> You
-                  only see the question once you open the app.
+                  Once a day outside work hours, bits pings your circle. Open the app to see the
+                  question and snap a live photo or video before time runs out.
                 </p>
                 <ul className="space-y-2 text-[14px] text-[var(--label-secondary)]">
                   <li className="flex items-start gap-2">
                     <Check className="w-4 h-4 text-[var(--warm-accent)] shrink-0 mt-0.5" />
-                    <span>Live camera photo or video only, never added to your permanent profile.</span>
+                    <span>Live camera photo or video, separate from your profile grid.</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <Check className="w-4 h-4 text-[var(--warm-accent)] shrink-0 mt-0.5" />
-                    <span>No posting late: missed the window? You can still see friends&apos; answers and react with a photo or video.</span>
+                    <span>Missed the window? You can still view answers and react with a photo or clip.</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <Check className="w-4 h-4 text-[var(--warm-accent)] shrink-0 mt-0.5" />
-                    <span>Every answer and reaction clears automatically when the next prompt arrives.</span>
+                    <span>Clears automatically when the next prompt arrives.</span>
                   </li>
                 </ul>
               </div>
             </div>
 
-            {/* Feature Row 3: Voice Talk, Hidden Comments & Mobile Video Studio */}
+            {/* Feature Row 3: Voice Talk, Comments & Mobile Video Studio */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               <div className="ios-card rounded-[28px] p-6 sm:p-8 space-y-4 flex flex-col justify-between">
                 <div className="space-y-3">
                   <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--warm-tint)] text-[var(--warm-accent)] text-[11.5px] font-bold">
                     <Mic className="w-3.5 h-3.5" />
-                    Talk &amp; Hidden Comments
+                    Talk &amp; Comments
                   </span>
                   <h3 className="font-display text-[24px] font-bold tracking-[-0.025em]">
-                    Text, 60-second voice memos, and tucked-away conversations.
+                    Words, 60-second voice notes, and nested threads.
                   </h3>
                   <p className="text-[14.5px] leading-relaxed text-[var(--label-secondary)]">
-                    Start a Talk with words, a voice note, or both. Voice-only Talks feature a
-                    tactile play button that flattens into a scrubbable waveform with automatic
-                    captions underneath. Comments stay hidden inside an 80% drawer with nested
-                    replies, @mentions, voice comments, and official autoplaying GIFs.
+                    Post a Talk with text, a voice memo, or both. Voice-only Talks morph into a
+                    scrubbable waveform with captions underneath. Comments live in an 80% drawer
+                    with nested replies, @mentions, voice notes, video replies, and autoplaying GIFs.
                   </p>
                 </div>
 
@@ -890,16 +917,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 <div className="space-y-3">
                   <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--warm-tint)] text-[var(--warm-accent)] text-[11.5px] font-bold">
                     <Film className="w-3.5 h-3.5" />
-                    On-Device Video Studio
+                    Video Studio
                   </span>
                   <h3 className="font-display text-[24px] font-bold tracking-[-0.025em]">
-                    Simple touch editing, processed right on your phone.
+                    Touch editing, right on your phone.
                   </h3>
                   <p className="text-[14.5px] leading-relaxed text-[var(--label-secondary)]">
-                    Trim clips with your thumb, layer a second clip or photo, add a clean text
-                    overlay, and record a voiceover that follows the timeline. Only brightness and
-                    contrast sliders: no over-engineered filters. Export to your device or publish
-                    straight to your circle.
+                    Trim clips with your thumb, layer a second photo or video, add text, record a
+                    voiceover along the timeline, and adjust brightness and contrast directly on
+                    your device.
                   </p>
                 </div>
 
@@ -927,16 +953,16 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </section>
 
         {/* ================================================================= */}
-        {/* 4. PRIVACY & ARCHITECTURE BENTO                                   */}
+        {/* 4. PRIVACY BENTO                                                  */}
         {/* ================================================================= */}
         <section id="privacy" className="border-t border-[var(--separator)] bg-[var(--bg-card)]/55">
-          <div className="mx-auto max-w-6xl px-5 sm:px-8 py-16 lg:py-24 space-y-10">
-            <div className="max-w-2xl space-y-3">
+          <div className="mx-auto max-w-6xl px-5 sm:px-8 py-16 lg:py-22 space-y-10">
+            <div className="max-w-xl space-y-2.5">
               <p className="text-[12px] font-bold uppercase tracking-[0.09em] text-[var(--warm-accent)]">
-                Privacy &amp; Respect
+                Privacy
               </p>
               <h2 className="font-display text-[30px] sm:text-[40px] font-bold leading-[1.12] tracking-[-0.03em]">
-                Private by design, down to the database.
+                Private down to the database.
               </h2>
             </div>
 
@@ -944,23 +970,23 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               {[
                 {
                   icon: KeyRound,
-                  title: 'No email or phone number',
-                  text: 'Sign up with a handle and password. Save a one-time Recovery Code in Notes to reset your password anytime.',
+                  title: 'Handle & password only',
+                  text: 'Save a one-time Recovery Code in Notes to reset your password anytime.',
                 },
                 {
                   icon: Shield,
                   title: 'Circle-locked media',
-                  text: 'Every photo, video, and voice memo is authenticated and restricted strictly to your mutual friends.',
+                  text: 'Every photo, video, and voice note is authenticated strictly for your mutual friends.',
                 },
                 {
                   icon: BellOff,
                   title: 'Quiet notifications',
-                  text: 'Only direct replies, @mentions, video replies, new friends, and the Daily Prompt. Per-friend post switches are optional.',
+                  text: 'Alerts for replies, @mentions, video replies, new friends, and the Daily Prompt.',
                 },
                 {
                   icon: Lock,
                   title: 'Clean deletions',
-                  text: 'Delete a post, comment, or your entire account and its files and words are scrubbed instead of kept around.',
+                  text: 'Delete a post, comment, or your account and its files and text are scrubbed right away.',
                 },
               ].map((item) => (
                 <div key={item.title} className="ios-card rounded-[24px] p-5 space-y-2.5">
@@ -980,17 +1006,16 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         {/* ================================================================= */}
         <section id="install" className="border-t border-[var(--separator)]">
           <div className="mx-auto max-w-4xl px-5 sm:px-8 py-16 lg:py-24 space-y-8">
-            <div className="text-center space-y-3 max-w-xl mx-auto">
+            <div className="text-center space-y-2.5 max-w-xl mx-auto">
               <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--warm-tint)] text-[var(--warm-accent)] text-[12px] font-bold">
                 <Smartphone className="w-3.5 h-3.5" />
-                Mobile-First Web App
+                Mobile Web App
               </span>
               <h2 className="font-display text-[30px] sm:text-[38px] font-bold tracking-[-0.03em]">
-                How to get bits on your phone
+                Add bits to your Home Screen
               </h2>
               <p className="text-[15px] text-[var(--label-secondary)] leading-relaxed">
-                Install bits directly to your Home Screen for full-screen video, instant camera
-                capture, and push notifications.
+                Run bits full-screen with instant camera capture and push notifications.
               </p>
             </div>
 
@@ -1160,7 +1185,17 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               </p>
 
               <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
-                {canCreateAccount ? (
+                {signedIn ? (
+                  <motion.button
+                    type="button"
+                    whileTap={{ scale: 0.97 }}
+                    onClick={onOpenApp ?? onSignIn}
+                    className="w-full sm:w-auto h-12 px-8 rounded-full bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] text-[15px] font-bold inline-flex items-center justify-center gap-2 cursor-pointer shadow-md"
+                  >
+                    <span>Open bits</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </motion.button>
+                ) : canCreateAccount ? (
                   <>
                     <motion.button
                       type="button"
@@ -1193,9 +1228,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 )}
               </div>
 
-              {!canCreateAccount && (
+              {!signedIn && !canCreateAccount && (
                 <p className="text-[12.5px] text-[var(--label-tertiary)]">
-                  Need an invite? Ask a friend in person for their invite link or QR code.
+                  Need an invite? Scan a friend&apos;s QR code or ask for their link.
                 </p>
               )}
             </div>
