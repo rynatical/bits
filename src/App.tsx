@@ -949,6 +949,11 @@ export function App() {
     promptCaptureCtx !== null ||
     commentsPostId !== null;
 
+  // Whatever lies under another screen must not play or make sound
+  const originalPostCovered =
+    hasSheetOpen || viewingFriendId !== null || promptViewerIndex !== null || studioSession !== null;
+  const feedCovered = originalPostCovered || viewingOriginalPost !== null;
+
   // ===========================================================================
   // BOOT / NFC INVITE / LANDING / AUTH GATES
   // ===========================================================================
@@ -1161,6 +1166,7 @@ export function App() {
                         post={post}
                         friendsMap={friendsMap}
                         isActive={activeSlideIndex === idx}
+                        covered={feedCovered}
                         dockVisible={dockVisible}
                         showSwipeHint={idx === 0 && activeSlideIndex === 0}
                         onSelectFriend={handleSelectFriend}
@@ -1220,6 +1226,7 @@ export function App() {
                           post={post}
                           friendsMap={friendsMap}
                           isActive={activeSlideIndex === slideIdx}
+                          covered={feedCovered}
                           dockVisible={dockVisible}
                           onSelectFriend={handleSelectFriend}
                           onOpenComments={handleOpenComments}
@@ -1430,6 +1437,7 @@ export function App() {
                 post={viewingOriginalPost}
                 friendsMap={friendsMap}
                 isActive
+                covered={originalPostCovered}
                 dockVisible={false}
                 onSelectFriend={(fid) => setViewingFriendId(fid)}
                 onOpenComments={handleOpenComments}
@@ -1501,6 +1509,7 @@ export function App() {
               friendsMap={friendsMap}
               hasUserAnswered={hasUserAnsweredPrompt}
               expiresAt={promptExpiresAt}
+              covered={promptCaptureCtx !== null}
               onClose={() => setPromptViewerIndex(null)}
               onSelectFriend={(fid) => setViewingFriendId(fid)}
               onOpenPromptAnswer={() => setPromptCaptureCtx({ mode: 'answer' })}

@@ -18,6 +18,7 @@ import {
 import { FeedPost, Friend } from '../types';
 import { AudioBubble } from './AudioBubble';
 import { Avatar } from './Avatar';
+import { MediaLightbox } from './MediaLightbox';
 import { playSoftTap } from '../utils/sound';
 
 interface ProfileViewProps {
@@ -54,10 +55,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [bioDraft, setBioDraft] = useState(profile.bio);
   const [lightboxMedia, setLightboxMedia] = useState<{
     url?: string;
+    proxyUrl?: string;
     videoUrl?: string;
+    durationSec?: number;
     caption?: string;
     timestamp: string;
-    isVideo?: boolean;
   } | null>(null);
   // Ref instead of state to avoid 120Hz scroll re-renders (Fixes M-P2-2!)
   const lastScrollTopRef = useRef(0);
@@ -336,10 +338,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                       if (resolvedPhotoUrl || resolvedVideoUrl) {
                         setLightboxMedia({
                           url: resolvedPhotoUrl,
+                          proxyUrl: p.proxyDataUrl,
                           videoUrl: isVid ? resolvedVideoUrl : undefined,
+                          durationSec: p.durationSec,
                           caption: p.caption,
                           timestamp: p.timestamp,
-                          isVideo: isVid,
                         });
                       }
                     }}
@@ -431,98 +434,72 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         )}
       </div>
 
-      {/* Crisp Lightbox Modal when inspecting a photo/video from a profile grid */}
+      {/* Full-screen photo or video opened from the grid */}
       <AnimatePresence>
         {lightboxMedia && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={() => setLightboxMedia(null)}
-            className="absolute inset-0 z-50 bg-black/88 backdrop-blur-xl p-4 flex flex-col justify-between"
-          >
-            <div className="flex items-center justify-between safe-top pt-2">
-              <span className="text-[13px] font-medium text-white/80">
-                {profile.name} · {lightboxMedia.timestamp}
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (isOwnProfile) {
-                      const a = document.createElement('a');
-                      const isVidDownload = Boolean(lightboxMedia.isVideo && lightboxMedia.videoUrl);
-                      const targetHref = isVidDownload ? lightboxMedia.videoUrl : lightboxMedia.url;
-                      if (targetHref) {
-                        a.href = targetHref;
-                        a.download = isVidDownload ? 'bits-original.mp4' : 'bits-original.jpg';
-                        a.click();
-                        onShowToast(isVidDownload ? 'Saved your original video' : 'Saved your original photo');
+          <MediaLightbox
+            photoUrl={lightboxMedia.url}
+            proxyUrl={lightboxMedia.proxyUrl}
+            videoUrl={lightboxMedia.videoUrl}
+            durationSec={lightboxMedia.durationSec}
+            alt={lightboxMedia.caption ?? ''}
+            onClose={() => setLightboxMedia(null)}
+            header={
+              <>
+                <span className="text-[13px] font-medium text-white/90 truncate">
+                  {profile.name} · {lightboxMedia.timestamp}
+                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (isOwnProfile) {
+                        const a = document.createElement('a');
+                        const targetHref = lightboxMedia.videoUrl ?? lightboxMedia.url;
+                        if (targetHref) {
+                          a.href = targetHref;
+                          a.download = `bits-original${targetHref.match(/\.[a-z0-9]+$/i)?.[0] ?? ''}`;
+                          a.click();
+                          onShowToast(
+                            lightboxMedia.videoUrl ? 'Saved your original video' : 'Saved your original photo'
+                          );
+                        }
+                      } else {
+                        onShowToast(`Protected · Only ${profile.firstName} can save this`);
                       }
-                    } else {
-                      onShowToast(`Protected · Only ${profile.firstName} can save this`);
-                    }
-                  }}
-                  className="h-8 px-3 rounded-full bg-white/15 text-white text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer"
-                >
-                  {isOwnProfile ? (
-                    <>
-                      <Download className="w-3.5 h-3.5" />
-                      Save
-                    </>
-                  ) : (
-                    <>
-                      <Shield className="w-3.5 h-3.5" />
-                      Protected
-                    </>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setLightboxMedia(null)}
-                  className="w-8 h-8 rounded-full bg-white/15 text-white flex items-center justify-center cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className="relative my-auto rounded-[24px] overflow-hidden max-h-[68%] protected-media"
-            >
-              {lightboxMedia.isVideo && lightboxMedia.videoUrl ? (
-                <video
-                  key={lightboxMedia.videoUrl}
-                  src={lightboxMedia.videoUrl}
-                  poster={lightboxMedia.url}
-                  autoPlay
-                  loop
-                  muted
-                  playsInline
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                lightboxMedia.url && (
-                  <img
-                    src={lightboxMedia.url}
-                    alt={lightboxMedia.caption ?? ''}
-                    draggable={false}
-                    className={`w-full h-full object-cover ${
-                      lightboxMedia.isVideo ? 'animate-video-motion' : ''
-                    }`}
-                  />
-                )
-              )}
-            </div>
-
-            <div className="pb-4 safe-bottom text-center">
-              {lightboxMedia.caption && (
-                <p className="text-[14.5px] text-white/90">{lightboxMedia.caption}</p>
-              )}
-            </div>
-          </motion.div>
+                    }}
+                    className="h-8 px-3 rounded-full media-glass-btn text-white text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {isOwnProfile ? (
+                      <>
+                        <Download className="w-3.5 h-3.5" />
+                        Save
+                      </>
+                    ) : (
+                      <>
+                        <Shield className="w-3.5 h-3.5" />
+                        Protected
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLightboxMedia(null)}
+                    aria-label="Close"
+                    className="w-8 h-8 rounded-full media-glass-btn text-white flex items-center justify-center cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </>
+            }
+            footer={
+              lightboxMedia.caption && (
+                <p className="text-[14.5px] text-white/90 text-center">{lightboxMedia.caption}</p>
+              )
+            }
+          />
         )}
       </AnimatePresence>
     </div>
