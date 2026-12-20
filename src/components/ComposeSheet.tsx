@@ -21,6 +21,8 @@ interface ComposeSheetProps {
   onClose: () => void;
   /** How far sending is, or why it failed. */
   sendStatus?: SendState;
+  /** The server can write down what is said in a voice memo. */
+  writesCaptions?: boolean;
   /** The publish callbacks resolve to whether the post went out; the sheet stays open if it did not. */
   onPublishDiscussion: (text: string, voiceMemo?: VoiceRecording) => Promise<boolean>;
   onPublishPhoto: (mediaUrl: string, caption: string, proxyDataUrl?: string) => Promise<boolean>;
@@ -44,6 +46,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
   context,
   onClose,
   sendStatus,
+  writesCaptions = false,
   onPublishDiscussion,
   onPublishPhoto,
   onPublishVideoQuick,
@@ -283,7 +286,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
                       <Trash2 className="w-4 h-4" />
                     </button>
                   </div>
-                  {!text.trim() && (
+                  {writesCaptions && !text.trim() && (
                     <p className="text-[12px] leading-snug text-[var(--label-tertiary)] px-1">
                       A caption is added after you post.
                     </p>

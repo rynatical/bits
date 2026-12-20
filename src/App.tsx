@@ -193,6 +193,7 @@ export function App() {
   const [unreachable, setUnreachable] = useState(false);
   const [startAttempt, setStartAttempt] = useState(0);
   const [firstAccount, setFirstAccount] = useState(false);
+  const [writesCaptions, setWritesCaptions] = useState(false);
   const [currentUser, setCurrentUser] = useState<ApiUser | null>(null);
   const [unauthedScreen, setUnauthedScreen] = useState<'landing' | 'auth'>(() =>
     window.location.pathname === '/welcome' ? 'landing' : 'auth'
@@ -471,6 +472,7 @@ export function App() {
         if (user) await hydrateUserData(user);
         if (!active) return;
         setFirstAccount(health?.firstAccount === true);
+        setWritesCaptions(health?.writesCaptions === true);
         setCurrentUser(user);
         setBooting(false);
       } catch {
@@ -2057,6 +2059,7 @@ export function App() {
                 forget();
               }}
               sendStatus={sendStatus}
+              writesCaptions={writesCaptions}
               onPublishDiscussion={handlePublishDiscussion}
               onPublishPhoto={handlePublishPhoto}
               onPublishVideoQuick={handlePublishVideoQuick}

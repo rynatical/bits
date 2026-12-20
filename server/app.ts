@@ -530,6 +530,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     res.json({
       ...healthSnapshot,
       firstAccount: !hasAccounts,
+      writesCaptions: captions.isSetUp,
       uptimeSec: Math.floor((Date.now() - bus.startedAt) / 1000),
     });
   });

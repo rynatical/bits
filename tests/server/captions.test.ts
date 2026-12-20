@@ -191,9 +191,12 @@ describe('real captions on voice-only Talk posts', () => {
     expect((await live(bo, since)).events.map((e: { type: string }) => e.type)).not.toContain('post.updated');
   });
 
-  it('does nothing when no speech service is set up', async () => {
+  it('does nothing when no speech service is set up, and lets the app know', async () => {
+    const writesCaptions = async () => (await request(srv.app).get('/healthz').expect(200)).body.writesCaptions;
+    expect(await writesCaptions()).toBe(true);
     await srv.close();
     srv = createBitsServer({ dataDir: dir, pushOffline: true });
+    expect(await writesCaptions()).toBe(false);
     const id = await talk();
     await srv.captions.idle();
 
