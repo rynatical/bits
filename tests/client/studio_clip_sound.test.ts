@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ALL_FORMATS,
   AudioCodec,
@@ -40,10 +40,30 @@ async function clip({ sound = 'aac' as AudioCodec | null, startSec = 0 } = {}): 
 }
 const tracksOf = async (file: Blob) => (await new Input({ source: new BlobSource(file), formats: ALL_FORMATS }).getTracks()).map((t) => t.type);
 
+/** Counts every byte read from any file from now on, and how often. */
+function countReading() {
+  const seen = { bytes: 0, reads: 0 };
+  const { arrayBuffer, stream } = Blob.prototype;
+  const note = (blob: Blob) => {
+    seen.bytes += blob.size;
+    seen.reads++;
+  };
+  vi.spyOn(Blob.prototype, 'arrayBuffer').mockImplementation(function (this: Blob) {
+    note(this);
+    return arrayBuffer.call(this);
+  });
+  vi.spyOn(Blob.prototype, 'stream').mockImplementation(function (this: Blob) {
+    note(this);
+    return stream.call(this);
+  });
+  return seen;
+}
+afterEach(() => vi.restoreAllMocks());
+
 describe("copying a clip's sound out of its file", () => {
-  it('takes only the sound, and never reads the whole file at once', async () => {
+  it('takes only the sound, and leaves the picture unread', async () => {
     const file = await clip();
-    const whole = vi.spyOn(file, 'arrayBuffer');
+    const seen = countReading();
     const copied = await copySoundOut(file);
     expect(copied).toMatchObject({ kind: 'copy', startSec: 0 });
     if (copied.kind !== 'copy') return;
@@ -51,7 +71,9 @@ describe("copying a clip's sound out of its file", () => {
     expect(await tracksOf(copied.file)).toEqual(['audio']);
     expect(copied.file.size).toBeLessThan(20_000);
     expect(file.size).toBeGreaterThan(600_000);
-    expect(whole).not.toHaveBeenCalled();
+    // The index and the sound are about 10 KB. Sound that lies together is read together.
+    expect(seen.bytes).toBeLessThan(60_000);
+    expect(seen.reads).toBeLessThan(30);
   });
 
   it('tells when the sound begins, so it stays in step with the picture', async () => {

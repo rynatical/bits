@@ -2,8 +2,8 @@
 // of which the sound is a few; reading it slice by slice keeps the rest on the phone's storage.
 // Loaded only with the studio, to keep the app small.
 import {
-  BlobSource,
   BufferTarget,
+  CustomSource,
   EncodedAudioPacketSource,
   EncodedPacketSink,
   Input,
@@ -31,6 +31,32 @@ export type ClipSound =
   /** There is sound, in a format that cannot be copied. */
   | { kind: 'other'; codec: string };
 
+const LEAST_AHEAD = 4 * 1024;
+const MOST_AHEAD = 128 * 1024;
+
+/**
+ * Reads only the pieces that are asked for. The library's own reader would run through the whole file,
+ * as if over a network; on a phone that is hundreds of megabytes for a few of sound. Phones store about
+ * half a second of sound together, so once two pieces follow each other, more is read at a time.
+ */
+function piecesOf(file: Blob): CustomSource {
+  let block = { start: 0, bytes: new Uint8Array(0) };
+  let ahead = 0;
+  return new CustomSource({
+    getSize: () => file.size,
+    read: async (start, end) => {
+      const blockEnd = block.start + block.bytes.length;
+      if (start < block.start || end > blockEnd) {
+        const follows = start >= block.start && start <= blockEnd;
+        ahead = follows ? Math.min(MOST_AHEAD, Math.max(LEAST_AHEAD, ahead * 2)) : 0;
+        const piece = file.slice(start, Math.min(file.size, Math.max(end, start + ahead)));
+        block = { start, bytes: new Uint8Array(await piece.arrayBuffer()) };
+      }
+      return block.bytes.subarray(start - block.start, end - block.start);
+    },
+  });
+}
+
 /** Phones can save the same sound twice, once in a format of their own; this takes the common one. */
 async function bestTrack(tracks: InputAudioTrack[]): Promise<InputAudioTrack> {
   for (const track of tracks) if (await track.getCodec()) return track;
@@ -39,7 +65,7 @@ async function bestTrack(tracks: InputAudioTrack[]): Promise<InputAudioTrack> {
 
 /** Rejects when the file cannot be read at all. */
 export async function copySoundOut(clip: Blob): Promise<ClipSound> {
-  const input = new Input({ source: new BlobSource(clip), formats: [MP4, QTFF, WEBM, MATROSKA] });
+  const input = new Input({ source: piecesOf(clip), formats: [MP4, QTFF, WEBM, MATROSKA] });
   const tracks = await input.getAudioTracks();
   if (tracks.length === 0) return { kind: 'none' };
   const track = await bestTrack(tracks);
