@@ -119,6 +119,17 @@ describe('When the answer gets lost on its way and the app sends the same again'
       expect(await recover('ben', recoveryCode)).toBe(200);
     });
 
+    it('does nothing more when this phone signs out while it is being looked at', async () => {
+      const { recoveryCode } = (await unheard(w.ben, change)).body;
+      const slow = holdNext(JSON.stringify([PASSWORD, NEXT]));
+      const again = unheard(w.ben, change);
+      await slow.reached;
+      await w.call({ ...w.ben }, 'post', '/api/auth/logout').expect(200);
+      slow.goOn();
+      expect([(await again).status, w.count('sessions', 'user_id = ?', w.ben.id)]).toEqual([401, 0]);
+      expect(await recover('ben', recoveryCode)).toBe(200);
+    });
+
     it('is refused once the password has changed again, or this device was signed out', async () => {
       await unheard(w.ben, change);
       const login = await w.call(null, 'post', '/api/auth/login').send({ handle: 'ben', password: NEXT }).expect(200);
@@ -155,7 +166,9 @@ describe('When the answer gets lost on its way and the app sends the same again'
           );
         const before = everything();
         const opened: string[] = [];
-        for (const route of new Set(w.routes())) {
+        const signOut = 'POST /api/auth/logout'; // the one thing it can do as well, further down
+        expect(w.routes()).toContain(signOut);
+        for (const route of new Set(w.routes().filter((r) => r !== signOut))) {
           const [method, path] = route.split(' ');
           const url = path.replace(/:\w+/g, 'x1');
           const ask = async (who: Person | null) => {
@@ -195,11 +208,173 @@ describe('When the answer gets lost on its way and the app sends the same again'
       });
     });
 
+    describe('and the person signs out instead', () => {
+      const ENDPOINT = 'https://web.push.apple.com/mine';
+      const signOut = (who: Person) => w.call(who, 'post', '/api/auth/logout').expect(200, { ok: true });
+      const left = () => [
+        w.count('sessions', 'user_id = ?', w.ben.id),
+        w.count('push_subscriptions', 'user_id = ?', w.ben.id),
+      ];
+      beforeEach(() => w.call(w.ben, 'post', '/api/push/subscribe').send({ endpoint: ENDPOINT, keys: PUSH_KEYS }).expect(200));
+
+      it.each([
+        ['at once', {}, 0],
+        ['after a repeat whose answer got lost too', { again: true }, 0],
+        ['when the time for a repeat is over', {}, 20 * MINUTE],
+        ['with an app that sends no id', { attemptId: undefined }, 0],
+        ['with an app that sends no id, later', { attemptId: undefined }, 5 * MINUTE],
+      ])('ends both cookies and the notifications of this phone: %s', async (_when, { again, ...more }: any, wait) => {
+        let lost = await unheard(w.ben, (who) => change(who, more));
+        if (again) lost = await unheard(w.ben, change);
+        expect(left()).toEqual([1, 1]);
+        later(wait);
+        await change(w.ana).expect(200); // others go on changing theirs meanwhile
+
+        await signOut({ ...w.ben });
+        expect(left()).toEqual([0, 0]);
+        const heard = { ...w.ben, cookies: cookiesOf(lost) };
+        expect([await statusOf(w.ben), await statusOf(w.ben, '/api/auth/me'), await statusOf(heard)]).toEqual([401, 401, 401]);
+        expect((await change(w.ben)).status).toBe(401);
+        expect(await logIn('ben', NEXT)).toBe(200);
+      });
+
+      it('lets the app turn off the notifications of this phone before that, and nothing else', async () => {
+        await unheard(w.ben, change);
+        const turnOff = (body: object) => w.call({ ...w.ben }, 'post', '/api/push/unsubscribe').send(body);
+        const { id } = w.srv.db.prepare('SELECT id FROM push_subscriptions WHERE user_id = ?').get(w.ben.id) as { id: string };
+        // Only the phone itself knows where its notifications go, a copied cookie does not tell
+        expect((await turnOff({ id })).body).toEqual(oneMoment);
+        expect((await turnOff({})).body).toEqual(oneMoment);
+        await turnOff({ endpoint: 'https://web.push.apple.com/guessed', id }).expect(200, { removed: false });
+        expect(left()).toEqual([1, 1]);
+        await turnOff({ endpoint: ENDPOINT }).expect(200, { removed: true });
+        await turnOff({ endpoint: ENDPOINT }).expect(200, { removed: false }); // sent again: signing out must go on
+        await signOut({ ...w.ben });
+        expect(left()).toEqual([0, 0]);
+      });
+
+      it('cannot be done with a copy of the old cookie once the new one is used', async () => {
+        const copy = { ...w.ben };
+        await change(w.ben).expect(200);
+        expect(await statusOf(w.ben)).toBe(200);
+        await signOut({ ...copy });
+        later(20 * MINUTE);
+        await signOut({ ...copy });
+        expect([await statusOf(copy), await statusOf(w.ben), ...left()]).toEqual([401, 200, 1, 1]);
+      });
+    });
+
+    it('and nothing is sent again for 15 minutes: the phone is signed out on both sides, and gets no notifications', async () => {
+      await w.call(w.ben, 'post', '/api/push/subscribe').send({ endpoint: 'https://web.push.apple.com/mine', keys: PUSH_KEYS }).expect(200);
+      const lost = await unheard(w.ben, change);
+      later(16 * MINUTE);
+      expect(await statusOf(w.ben)).toBe(401);
+      expect([w.count('sessions', 'user_id = ?', w.ben.id), w.count('push_subscriptions', 'user_id = ?', w.ben.id)]).toEqual([0, 0]);
+      expect(w.count('push_dropped', 'user_id = ?', w.ben.id)).toBe(1); // they come back with the next sign-in here
+      expect(await statusOf({ ...w.ben, cookies: cookiesOf(lost) })).toBe(401);
+    });
+
+    it('a repeat in the last moment still arrives: asking for news meanwhile does not end it', async () => {
+      await unheard(w.ben, change);
+      later(15 * MINUTE - 5000);
+      const last = await unheard(w.ben, change);
+      later(10_000);
+      expect(await statusOf(w.ben)).toBe(409);
+      expect(await statusOf({ ...w.ben, cookies: cookiesOf(last) })).toBe(200);
+    });
+
     it('without an id is as it was: the old cookie reads nothing, and a minute later the app is signed out', async () => {
       await unheard(w.ben, (who) => change(who, { attemptId: undefined }));
       expect([await statusOf(w.ben, '/api/auth/me'), (await change(w.ben)).status]).toEqual([409, 409]);
       later(MINUTE + 1);
       expect([await statusOf(w.ben, '/api/auth/me'), (await change(w.ben)).status]).toEqual([401, 401]);
+    });
+  });
+
+  describe('a recovery', () => {
+    const NEW = 'With the code 1';
+    const invalid = { error: 'Invalid handle or recovery code' };
+    let code: string;
+    beforeEach(async () => {
+      code = (await w.call(w.ben, 'post', '/api/auth/recovery-code').send({ password: PASSWORD }).expect(200)).body.recoveryCode;
+    });
+    const recovery = (more: object = {}) =>
+      w.call(null, 'post', '/api/auth/recover').send({ handle: 'ben', recoveryCode: code, newPassword: NEW, attemptId, ...more });
+    const as = (res: request.Response) => ({ ...w.ben, cookies: cookiesOf(res) });
+
+    it('signs in, with a new recovery code in place of the one nobody saw', async () => {
+      w.srv.db.prepare('DELETE FROM nfc_invites').run();
+      await w.invite(w.ben);
+      const lost = await recovery().expect(200);
+      const again = await recovery().expect(200);
+      expect(again.body).toEqual({ ...lost.body, recoveryCode: expect.stringMatching(/^BITS(-[A-Z2-9]{4}){4}$/) });
+      expect(again.body).toMatchObject({ signedOut: 1, invitesCancelled: 1, waitingCancelled: 0, user: { handle: 'ben' } });
+      expect([await statusOf(as(lost)), await statusOf(as(again)), await statusOf(w.ben)]).toEqual([401, 200, 401]);
+      expect(w.count('sessions', 'user_id = ?', w.ben.id)).toBe(1);
+      expect([await recover('ben', lost.body.recoveryCode), await recover('ben', again.body.recoveryCode)]).toEqual([401, 200]);
+    });
+
+    it('may be sent again and again, and a phone that signed in meanwhile stays signed in', async () => {
+      await recovery().expect(200);
+      const tablet = as(await w.call(null, 'post', '/api/auth/login').send({ handle: 'ben', password: NEW }).expect(200));
+      await recovery().expect(200);
+      const last = await recovery().expect(200);
+      expect([await statusOf(tablet), await statusOf(as(last))]).toEqual([200, 200]);
+      expect(w.count('sessions', 'user_id = ?', w.ben.id)).toBe(2);
+    });
+
+    it('is done once when it is sent again before the first one is through', async () => {
+      const slow = holdNext(NEW);
+      const first = recovery().then((res) => res);
+      await slow.reached;
+      const second = recovery().then((res) => res);
+      await new Promise((done) => setTimeout(done, 300));
+      slow.goOn();
+      expect([(await first).status, (await second).status]).toEqual([200, 200]);
+      const codes = [(await first).body.recoveryCode, (await second).body.recoveryCode];
+      expect([await statusOf(as(await second)), await recover('ben', codes[0]), await recover('ben', codes[1])]).toEqual([200, 401, 200]);
+    });
+
+    it('is refused as before with another id, code, password or handle, and later than 15 minutes', async () => {
+      const lost = await recovery().expect(200);
+      const refused = async (more: object = {}) => {
+        const res = await recovery(more);
+        expect([more, res.status, res.body, res.headers['set-cookie']]).toEqual([more, 401, invalid, undefined]);
+      };
+      await refused({ attemptId: crypto.randomUUID() });
+      await refused({ attemptId: undefined });
+      await refused({ attemptId: 'short' });
+      await refused({ recoveryCode: 'BITS-AAAA-AAAA-AAAA-AAAA' });
+      await refused({ newPassword: 'Another one 1' });
+      await refused({ handle: 'ana' });
+      expect(await statusOf(as(lost))).toBe(200);
+      later(16 * MINUTE);
+      await refused();
+      expect(await recover('ben', lost.body.recoveryCode)).toBe(200);
+    });
+
+    it('does not undo a later password, and does not bring back a deleted account', async () => {
+      const ben = as(await recovery().expect(200));
+      const { recoveryCode } = (
+        await w.call(ben, 'post', '/api/auth/password').send({ currentPassword: NEW, newPassword: NEXT }).expect(200)
+      ).body;
+      expect((await recovery()).body).toEqual(invalid);
+      expect([await statusOf(ben), await logIn('ben', NEXT)]).toEqual([200, 200]);
+      const last = as(await w.call(null, 'post', '/api/auth/recover').send({ handle: 'ben', recoveryCode, newPassword: NEW }).expect(200));
+      await w.call(last, 'post', '/api/account/delete').send({ password: NEW }).expect(200);
+      expect((await recovery()).body).toEqual(invalid);
+    });
+
+    it('is refused when the password changes while it is being looked at', async () => {
+      const ben = as(await recovery().expect(200));
+      expect(await statusOf(ben)).toBe(200);
+      const slow = holdNext(NEW);
+      const again = recovery().then((res) => res);
+      await slow.reached;
+      await w.call(ben, 'post', '/api/auth/password').send({ currentPassword: NEW, newPassword: NEXT }).expect(200);
+      slow.goOn();
+      expect((await again).body).toEqual(invalid);
+      expect(await statusOf(ben)).toBe(200);
     });
   });
 
@@ -233,9 +408,9 @@ describe('When the answer gets lost on its way and the app sends the same again'
 
   it('an old cookie never opens more than the strictest change since, whatever came after that', () => {
     const [first, second, third, last] = [1, 2, 3, 4].map(() => crypto.randomUUID());
-    rememberReplaced(second, third, 'retry');
-    rememberReplaced(third, last, 'everything');
-    rememberReplaced(first, second, 'everything');
+    rememberReplaced(second, third, 'retry', MINUTE);
+    rememberReplaced(third, last, 'everything', MINUTE);
+    rememberReplaced(first, second, 'everything', MINUTE);
     expect([first, second, third, last].map(stillOpens)).toEqual(['retry', 'retry', 'everything', 'everything']);
   });
 
