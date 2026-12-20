@@ -26,13 +26,15 @@ const ftyp = box('ftyp', 'isom', 4);
 const video = (...index: Uint8Array[]) => bytesOf(ftyp, box('mdat', 4000), box('moov', box('mvhd', 100), ...index));
 /** The track, and the name of the program that wrote it. */
 const track = (writer: string) => box('trak', box('mdia', box('hdlr', 8, 'vide', 12, `${writer}\0`)));
+const ENGLISH = [0x15, 0xc7];
+const FRENCH = [0x1a, 0x41]; // reads as a letter when taken for text
 /** Text as 3GPP files have it: version, language, text. */
-const text3gp = (name: string, text: string) => box(name, 4, new Uint8Array([0x15, 0xc7]), `${text}\0`);
+const text3gp = (name: string, text: string, language = ENGLISH) => box(name, 4, new Uint8Array(language), `${text}\0`);
 /** Text as QuickTime files have it: length, language, text. */
-const textQt = (name: string, text: string) => {
+const textQt = (name: string, text: string, language = ENGLISH) => {
   const entry = box(name, 4, text);
   entry.set([0xa9], 4);
-  entry.set([0, text.length, 0x15, 0xc7], 8);
+  entry.set([0, text.length, ...language], 8);
   return entry;
 };
 
@@ -58,6 +60,8 @@ export const VIDEOS: [what: string, file: Uint8Array, isAllowed: boolean][] = [
   ['a Galaxy', video(track('VideoHandle'), labels(GALAXY), box('udta', text3gp('auth', 'Galaxy S23'), box('smta', 4, box('mdln', 'SM-S911B\0')))), true],
   ['a Galaxy that names only its model', video(track('VideoHandle'), labels({ 'com.android.version': '13' }), box('udta', box('smta', 4, box('mdln', 'SM-A136U\0')))), true],
   ['a Galaxy that names only its series', video(track('VideoHandle'), box('udta', text3gp('auth', 'Galaxy A54 5G'))), true],
+  ['a Galaxy set to French', video(track('VideoHandle'), box('udta', text3gp('auth', 'Galaxy A54 5G', FRENCH))), true],
+  ['an iPhone set to French, converted to MP4 by the phone', video(track('Core Media Video'), box('udta', textQt('xmod', 'iPhone 15', FRENCH))), true],
 
   ['YouTube', video(track('ISO Media file produced by Google Inc. Created on: 12/01/2026.')), false],
   ['YouTube, packed again by a download tool', video(track('ISO Media file produced by Google Inc.'), box('udta', box('meta', 4, box('hdlr', 25), box('ilst', textQt('xtoo', 'Lavf61.7.100'))))), false],

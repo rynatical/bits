@@ -27,7 +27,7 @@ export function boxesOf(bytes: Uint8Array): Box[] {
   return boxes;
 }
 
-/** The longest piece of readable text; length and language come before it as single bytes. */
+/** The longest piece of readable text. */
 function textIn(bytes: Uint8Array): string {
   const runs = String.fromCharCode(...bytes.subarray(0, 500)).match(/[ -~]+/g) ?? [];
   return runs.reduce((longest, run) => (run.length > longest.length ? run : longest), '').trim();
@@ -51,14 +51,19 @@ function keyedFields(meta: Uint8Array): Field[] {
   });
 }
 
+/** Version, length or language come before the text in some. A language can look like a letter of it. */
+const textOf = ({ name, content }: Box): Field => [
+  name,
+  textIn(content.subarray(name === 'auth' ? 6 : name.startsWith('\u00a9') ? 4 : 0)),
+];
+
 function fieldsOf(index: Box[]): Field[] {
   return index.flatMap(({ name, content }) => {
     if (name === 'meta') return keyedFields(content);
     if (name !== 'udta') return [];
     return boxesOf(content).flatMap((field): Field[] => {
       if (field.name === 'meta') return keyedFields(field.content); // where ffmpeg puts them
-      if (field.name !== 'smta') return [[field.name, textIn(field.content)]];
-      return boxesOf(field.content.subarray(4)).map((own) => [own.name, textIn(own.content)]);
+      return field.name === 'smta' ? boxesOf(field.content.subarray(4)).map(textOf) : [textOf(field)];
     });
   });
 }
