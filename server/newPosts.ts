@@ -52,17 +52,18 @@ export async function announcePost(
   const friends = getCircleIds(db, author.id).filter((id) => id !== repliedTo);
   for (let i = 0; i < friends.length; i += 4) {
     await Promise.all(
-      friends
-        .slice(i, i + 4)
-        .filter((id) => wantsToHear(db, id, post.id, author.id))
-        .map((id) =>
-          push.sendToPhones(id, {
+      friends.slice(i, i + 4).map((id) =>
+        push.sendToPhones(
+          id,
+          {
             title: 'bits',
             body: `${author.display_name} shared ${what}`,
             tag: `bits-new-${author.id}`, // one per friend: the next one takes its place
             url: `/post/${post.id}`,
-          })
+          },
+          () => wantsToHear(db, id, post.id, author.id)
         )
+      )
     );
   }
 }

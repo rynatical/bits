@@ -46,7 +46,7 @@ export const OpenInvitesSheet: React.FC<{ onClose: () => void }> = ({ onClose })
                 <div key={invite.code} className="min-h-16 pl-4 pr-2.5 py-2 flex items-center gap-3">
                   <Link2 className="w-5 h-5 shrink-0 text-[var(--warm-accent)]" aria-hidden />
                   <div className="flex-1 min-w-0">
-                    <p className="text-[14.5px] font-semibold truncate">{invite.label}</p>
+                    <p className="text-[14.5px] font-semibold truncate">Made {madeOn(invite)}</p>
                     <p className="text-[12.5px] text-[var(--label-secondary)]">
                       {invite.uses === 0
                         ? 'Not used yet'
@@ -56,7 +56,7 @@ export const OpenInvitesSheet: React.FC<{ onClose: () => void }> = ({ onClose })
                   </div>
                   <button
                     type="button"
-                    aria-label={`Cancel invite ${invite.label}`}
+                    aria-label={`Cancel the invite made ${madeOn(invite)}`}
                     onClick={() => setCancelling(invite)}
                     className="shrink-0 h-11 px-3 text-[13.5px] font-semibold text-[var(--danger)] cursor-pointer"
                   >
@@ -102,6 +102,9 @@ export const OpenInvitesSheet: React.FC<{ onClose: () => void }> = ({ onClose })
     </>
   );
 };
+
+const madeOn = (invite: OpenInvite) =>
+  new Date(invite.createdAt).toLocaleDateString('en-US', { month: 'long', day: 'numeric' });
 
 function timeLeft(until: number): string {
   const days = Math.round((until - Date.now()) / 86_400_000);

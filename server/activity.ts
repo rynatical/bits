@@ -1,8 +1,8 @@
 import type { Express, RequestHandler } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import type { AuthedRequest } from './app.ts';
-import { circleWithSelf, wordsFor } from './comments.ts';
 import { getCircleIds } from './db.ts';
+import { circleWithSelf, readerFor } from './handles.ts';
 
 export interface NotificationTarget {
   kind: string;
@@ -45,6 +45,12 @@ function visibleNotifications(db: DatabaseSync, userId: string): { where: string
   };
 }
 
+/** Asked again right before each send: a push cannot be taken back once it is on a phone. */
+export function isStillVisible(db: DatabaseSync, userId: string, notificationId: string): boolean {
+  const { where, params } = visibleNotifications(db, userId);
+  return Boolean(db.prepare(`SELECT 1 FROM notifications n WHERE ${where} AND n.id = ?`).get(...params, notificationId));
+}
+
 export function countUnread(db: DatabaseSync, userId: string): number {
   const { where, params } = visibleNotifications(db, userId);
   const row = db
@@ -68,7 +74,7 @@ export function mountActivityRoutes(app: Express, { db, requireAuth }: { db: Dat
     const rows = db
       .prepare(`SELECT n.* FROM notifications n WHERE ${where} ORDER BY n.created_at DESC, n.rowid DESC LIMIT 40`)
       .all(...params) as Record<string, any>[];
-    const visible = circleWithSelf(db, myId);
+    const read = readerFor(db, circleWithSelf(db, myId));
     res.json({
       unread: countUnread(db, myId),
       notifications: rows.map((r) => {
@@ -84,7 +90,7 @@ export function mountActivityRoutes(app: Express, { db, requireAuth }: { db: Dat
           id: r.id,
           ...target,
           title: r.title,
-          body: wordsFor(db, visible, r.body).text,
+          body: read(r.body),
           url: notificationPath(target),
           readAt: r.read_at,
           createdAt: r.created_at,

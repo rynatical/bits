@@ -234,6 +234,31 @@ describe('ComposeSheet keeps what is in every tab until it is posted or discarde
   });
 });
 
+describe('ComposeSheet takes no more words while it is sending', () => {
+  // They would not be part of the post, and go away with the sheet
+  const never = () => vi.fn(() => new Promise<boolean>(() => {}));
+
+  it('in a Talk', () => {
+    renderCompose('discussion', { onPublishDiscussion: never() });
+    const box = screen.getByPlaceholderText(/Write a thought/);
+    fireEvent.change(box, { target: { value: 'Off it goes' } });
+    expect(box).not.toHaveAttribute('readonly');
+    fireEvent.click(postButton());
+    expect(box).toHaveAttribute('readonly');
+  });
+
+  it('in a caption', async () => {
+    vi.spyOn(mediaAuth, 'verifyMediaAuthenticity').mockResolvedValue({ ok: true, source: 'phone-camera' });
+    vi.spyOn(mediaAuth, 'downscaleImageTo720p').mockResolvedValue('data:image/jpeg;base64,AAAA');
+    const { container } = renderCompose('photo', { onPublishPhoto: never() });
+    pickFile(container, 'image/*', new File(['x'], 'photo.heic', { type: 'text/plain' }));
+    expect(await screen.findByAltText('Your photo')).toBeInTheDocument();
+    expect(captionBox()).not.toHaveAttribute('readonly');
+    fireEvent.click(postButton());
+    expect(captionBox()).toHaveAttribute('readonly');
+  });
+});
+
 describe('ComposeSheet shows the room that is left instead of cutting', () => {
   it('in a Talk', () => {
     const { onPublishDiscussion } = renderCompose('discussion');

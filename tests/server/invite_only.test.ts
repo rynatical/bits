@@ -64,6 +64,14 @@ describe('Signup is invite-only', () => {
     expect(srv.db.prepare('SELECT COUNT(*) AS c FROM users').get()).toEqual({ c: 2 });
   });
 
+  it('keeps its word to write about the iPhone app, also to whoever made an account meanwhile', async () => {
+    const waitlistClaimToken = await joinWaitlist({ inviteCode: await inviteFrom(ryan) });
+    await signup('alex', { waitlistClaimToken }).expect(201);
+    const list = (await request(srv.app).get('/api/admin/waitlist').set('Cookie', ryan).expect(200)).body;
+    expect(list.entries[0]).toMatchObject({ appleIdEmail: 'alex@example.com', status: 'joined' });
+    expect(list.testFlightCsv).toContain('"alex@example.com"');
+  });
+
   it('says in plain words why an invite does not work, wherever it is used', async () => {
     const expired = await inviteFrom(ryan);
     srv.db.prepare('UPDATE nfc_invites SET expires_at = 1 WHERE code = ?').run(expired);

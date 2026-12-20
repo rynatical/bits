@@ -79,7 +79,7 @@ export const PullToRefresh: React.FC<PullToRefreshProps> = ({
     <div className="pointer-events-none absolute inset-x-0 z-40 flex justify-center px-4" style={{ top }}>
       <motion.div
         style={{ y, opacity }}
-        className={`glass-pill max-w-full rounded-full pl-3 pr-4 min-h-9 py-1.5 flex items-center gap-2 text-[13px] font-semibold ${
+        className={`glass-pill message-pill max-w-full rounded-full pl-3 pr-4 min-h-9 py-1.5 flex items-center gap-2 text-[13px] font-semibold ${
           pulling && farEnough ? 'text-[var(--warm-accent)]' : 'text-[var(--label-primary)]'
         }`}
       >
@@ -103,7 +103,7 @@ export const RefreshTitle: React.FC<{
   className?: string;
 }> = ({ refresh, children, as: Heading = 'h2', className }) => (
   <Heading className={className}>
-    <button type="button" title="Refresh" onClick={refresh.refresh} className="cursor-pointer text-left">
+    <button type="button" title="Refresh" onClick={refresh.refresh} className="tap-area max-w-full cursor-pointer text-left">
       {children}
       <span className="sr-only">, refresh</span>
     </button>

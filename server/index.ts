@@ -1,5 +1,6 @@
 import http from 'node:http';
 import { createBitsServer } from './app.ts';
+import { kindAndPlace } from './errorLog.ts';
 
 const PORT = Number.parseInt(process.env.PORT ?? '3000', 10);
 const HOST = process.env.HOST ?? '0.0.0.0';
@@ -15,6 +16,12 @@ const bits = createBitsServer({
 });
 
 server = http.createServer(bits.app);
+
+// Node would stop as well, but write down the whole error, with what people sent
+process.on('uncaughtException', (err) => {
+  console.error(`[bits] Stopped: ${kindAndPlace(err)}`);
+  process.exit(1);
+});
 
 async function shutdown(exitCode = 0) {
   if (shuttingDown) return;

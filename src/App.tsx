@@ -610,6 +610,7 @@ export function App() {
       } catch (err) {
         if (active && isSignedOut(err)) {
           endSession(); // signed out on another phone, or the password changed
+          showToast('You were signed out');
           return;
         }
         // Otherwise no connection or a restart: try again quietly
@@ -1196,7 +1197,7 @@ export function App() {
     if (!promptCaptureCtx) return false;
     const { promptId } = promptCaptureCtx;
     const target = promptCaptureCtx.mode === 'answer' ? null : promptCaptureCtx.responseId;
-    return send({ ...payload, target, promptId }, async (job) => {
+    const sent = await send({ ...payload, target, promptId }, async (job) => {
       const [photoUp, videoUp] = await Promise.all([
         uploadOnce(job, payload.mediaUrl, 'photo', payload.videoUrl ? {} : job),
         uploadOnce(job, payload.videoUrl, 'video', job),
@@ -1237,6 +1238,8 @@ export function App() {
         showToast('Reply sent · Deleted when the next prompt drops');
       }
     });
+    if (!sent) loadPrompt().catch(() => {}); // it may be closed, or an answer may be gone
+    return sent;
   };
 
   const showOwnProfile = (user: ApiUser) => {
@@ -1280,7 +1283,7 @@ export function App() {
         cursor = page.nextCursor;
       } while (cursor);
     } catch {
-      showToast('Could not export your data. Try again.');
+      showToast('Could not download your data. Try again.');
       return;
     }
     const bundle = {
@@ -1297,7 +1300,9 @@ export function App() {
     a.download = `bits-data-export-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    showToast(`Exported your account and ${yourPosts.length} ${yourPosts.length === 1 ? 'post' : 'posts'}`);
+    showToast(
+      `Downloaded your account and ${yourPosts.length} ${yourPosts.length === 1 ? 'post' : 'posts'}. Photos and videos aren't in the file.`
+    );
   };
 
   const handleLogout = async () => {
@@ -1340,6 +1345,27 @@ export function App() {
     s.postId !== undefined ? openedPosts[s.postId] : friendsMap[s.friendId]
   );
   const feedCovered = screensCovered || visibleScreens.length > 0;
+
+  // Over everything, sheets and the sign-in screen included. Solid, as it may lie on a picture or on text
+  const toastLayer = createPortal(
+    <AnimatePresence>
+      {toast && (
+        <motion.div
+          initial={{ opacity: 0, y: -18, scale: 0.92 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: -14, scale: 0.94 }}
+          transition={{ type: 'spring', stiffness: 460, damping: 32 }}
+          role="status"
+          className="pointer-events-none fixed top-14 inset-x-0 mx-auto w-full max-w-app px-4 z-[90] flex justify-center safe-top"
+        >
+          <div className="rounded-[20px] bg-[var(--bg-card)] border border-[var(--separator)] shadow-[var(--shadow-float)] px-4 py-2 text-[13px] font-semibold text-[var(--label-primary)] text-center max-w-[330px]">
+            {toast}
+          </div>
+        </motion.div>
+      )}
+    </AnimatePresence>,
+    document.body
+  );
 
   // ===========================================================================
   // BOOT / NFC INVITE / LANDING / AUTH GATES
@@ -1407,6 +1433,7 @@ export function App() {
   if (!currentUser || !you) {
     return (
       <MobileShell surfaceMode={surfaceMode}>
+        {toastLayer}
         {unauthedScreen === 'landing' && !pendingSignupInvite ? (
           <LandingPage
             accentColor={darkMode ? activePalette.accentDark : activePalette.accentLight}
@@ -1864,26 +1891,7 @@ export function App() {
           ))}
         </AnimatePresence>
 
-        {/* Toast, over everything, sheets included. Solid, as it may lie on a picture or on text */}
-        {createPortal(
-        <AnimatePresence>
-          {toast && (
-            <motion.div
-              initial={{ opacity: 0, y: -18, scale: 0.92 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: -14, scale: 0.94 }}
-              transition={{ type: 'spring', stiffness: 460, damping: 32 }}
-              role="status"
-              className="pointer-events-none fixed top-14 inset-x-0 mx-auto w-full max-w-app px-4 z-[90] flex justify-center safe-top"
-            >
-              <div className="rounded-[20px] bg-[var(--bg-card)] border border-[var(--separator)] shadow-[var(--shadow-float)] px-4 py-2 text-[13px] font-semibold text-[var(--label-primary)] text-center max-w-[330px]">
-                {toast}
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>,
-        document.body
-        )}
+        {toastLayer}
 
         {/* Daily Prompt Viewer */}
         <AnimatePresence>
@@ -2051,7 +2059,10 @@ export function App() {
               user={{ handle: you.handle, name: you.name }}
               onClose={() => setShowAccount(false)}
               onRenamed={showOwnProfile}
-              onAccountDeleted={endSession}
+              onAccountDeleted={() => {
+                endSession();
+                showToast('Your account was deleted');
+              }}
               onShowToast={showToast}
             />
           )}

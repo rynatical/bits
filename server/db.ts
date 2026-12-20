@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { findWritten } from './handles.ts';
+import { startOf } from './textLimits.ts';
 
 export interface NotificationPrefs {
   replies: boolean;
@@ -105,6 +107,19 @@ export function openBitsDatabase(dataDir: string): DatabaseSync {
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       friend_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       PRIMARY KEY (user_id, friend_id)
+    );
+
+    -- Files of things that were deleted, until they are off the disk. Written together with the
+    -- deletion itself, so that nothing stays behind when bits stops in between.
+    CREATE TABLE IF NOT EXISTS media_removals (
+      media_key TEXT PRIMARY KEY,
+      queued_at INTEGER NOT NULL
+    );
+
+    -- Handles of deleted accounts, hashed. Nobody gets them again: old texts would name a stranger.
+    CREATE TABLE IF NOT EXISTS retired_handles (
+      handle_hash TEXT PRIMARY KEY,
+      retired_at INTEGER NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS nfc_invites (
@@ -216,6 +231,20 @@ export function openBitsDatabase(dataDir: string): DatabaseSync {
     );
     CREATE INDEX IF NOT EXISTS idx_push_user ON push_subscriptions(user_id);
 
+    -- Phones whose notifications ended with a sign-out, while nobody turned them off there. The app
+    -- turns them on again when this account is signed in on that phone. Only a note: nothing is sent.
+    CREATE TABLE IF NOT EXISTS push_dropped (
+      endpoint_key TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      label TEXT NOT NULL,
+      dropped_at INTEGER NOT NULL
+    );
+    -- A trigger, so that it also holds while an older version of bits runs on this database
+    CREATE TRIGGER IF NOT EXISTS push_is_back AFTER INSERT ON push_subscriptions
+    BEGIN
+      DELETE FROM push_dropped WHERE endpoint_key = NEW.endpoint_key;
+    END;
+
     CREATE TABLE IF NOT EXISTS notifications (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -277,6 +306,8 @@ function addEverydayColumns(db: DatabaseSync) {
     ['prompt_visual_replies', 'client_id', 'TEXT'],
     // The comment that was answered; reply_to_comment_id is the top comment of that conversation
     ['comments', 'reply_to_target_id', 'TEXT'],
+    // Who wrote it, kept once that comment is deleted: only their friends may know that it was there
+    ['comments', 'reply_to_author_id', 'TEXT'],
     ['notifications', 'target_comment_id', 'TEXT'],
     ['notifications', 'target_response_id', 'TEXT'],
     ['notifications', 'target_reply_id', 'TEXT'],
@@ -292,6 +323,17 @@ function addEverydayColumns(db: DatabaseSync) {
     db.exec(
       `CREATE UNIQUE INDEX IF NOT EXISTS idx_${table}_client ON ${table}(author_id, client_id) WHERE client_id IS NOT NULL;`
     );
+  }
+
+  // The quotes in older notifications were cut after 60 characters, also through a handle, and half of one
+  // can be neither recognised nor hidden
+  const old = db
+    .prepare("SELECT id, body FROM notifications WHERE target_comment_id IS NULL AND kind = 'comment_reply'")
+    .all() as Array<{ id: string; body: string }>;
+  for (const { id, body } of old) {
+    const [, start, quote] = /^(.* commented: ")(.{60})"$/s.exec(body) ?? [];
+    if (!quote || !findWritten(quote).some((handle) => handle.end === quote.length)) continue;
+    db.prepare('UPDATE notifications SET body = ? WHERE id = ?').run(`${start}${startOf(`${quote}…`, 60)}"`, id);
   }
 
   // Older notifications did not say which comment or prompt reply they were about. The one written

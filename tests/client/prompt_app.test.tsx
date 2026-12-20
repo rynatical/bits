@@ -140,3 +140,69 @@ describe('when the next prompt starts while you are answering', () => {
     expect(server.calls.filter((c) => c.endsWith('/responses'))).toEqual([]);
   });
 });
+
+describe('when the server refuses for good what you made', () => {
+  const refuses = (path: string, status: number, error: string) => {
+    server.instead[path] = { status, body: { error } };
+  };
+  const offersOnlyToSave = () => {
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Post' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Save to your phone' })).toBeInTheDocument();
+  };
+
+  it('lets you keep an answer that came too late by the clock of the server', async () => {
+    await start(locked(400, 'kim'));
+    await tap('Open Daily Prompt');
+    await tap('Capture Now');
+    await tap('take photo');
+    refuses('/api/prompt/q1/responses', 410, 'The 10 minutes are up, so answers are closed');
+    server.prompt = open(0, answer('a1', 'kim'));
+    await tap('Post');
+    await wait(1000);
+    offersOnlyToSave();
+    expect(screen.getByText('The 10 minutes are up')).toBeInTheDocument();
+
+    await tap('See answers');
+    await tap('Discard');
+    expect(screen.getByText('1 / 1')).toBeInTheDocument();
+  });
+
+  it('lets you keep an answer when you have answered on another phone already', async () => {
+    await start(locked(400));
+    await tap('Open Daily Prompt');
+    await tap('Capture Now');
+    await tap('take photo');
+    refuses('/api/prompt/q1/responses', 409, 'You already answered today’s prompt');
+    server.prompt = open(390, answer('a9', 'sam'));
+    await tap('Post');
+    await wait(1000);
+    offersOnlyToSave();
+    expect(screen.getByText('You already answered today’s prompt')).toBeInTheDocument();
+  });
+
+  it('lets you keep a reply when the answer has been deleted', async () => {
+    await start(open(0, answer('a1', 'kim')));
+    await tap('Open Daily Prompt');
+    await tap(/^Reply with/);
+    await tap('take photo');
+    refuses('/api/prompt/responses/a1/replies', 404, "This answer isn't available any more.");
+    await tap('Send');
+    await wait(1000);
+    offersOnlyToSave();
+    expect(screen.getByText("This answer isn't available any more.")).toBeInTheDocument();
+  });
+
+  it('still offers another try when only the connection is gone', async () => {
+    await start(locked(400));
+    await tap('Open Daily Prompt');
+    await tap('Capture Now');
+    await tap('take photo');
+    server.offline = true;
+    await tap('Post');
+    await wait(1000);
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Save to your phone' })).toBeNull();
+  });
+});

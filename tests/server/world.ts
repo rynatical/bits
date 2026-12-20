@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -112,6 +113,14 @@ export class World {
     return arrived;
   }
 
+  /** Every route of the server, such as "GET /api/feed". The one that is no plain path is the app itself. */
+  routes(): string[] {
+    const { stack } = (this.srv.app as unknown as { router: { stack: Array<{ route?: any }> } }).router;
+    return stack
+      .filter((layer) => layer.route && !(layer.route.path instanceof RegExp && layer.route.path.test('/connect/x')))
+      .flatMap((layer) => Object.keys(layer.route.methods).map((m) => `${m.toUpperCase()} ${layer.route.path}`));
+  }
+
   async signInAgain(who: Person, userAgent = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X)'): Promise<Person> {
     const res = await request(this.srv.app)
       .post('/api/auth/login')
@@ -204,6 +213,29 @@ export class World {
       })
     );
   }
+}
+
+/**
+ * Stops the server in the middle of something: the next check or hashing of this password or code
+ * waits until `goOn`. Everything else goes on, also another one with the same secret.
+ */
+export function holdNext(secret: string): { reached: Promise<void>; goOn: () => void } {
+  const scrypt = crypto.scrypt as (...args: any[]) => void;
+  let arrived = () => {};
+  let goOn = () => {};
+  const reached = new Promise<void>((done) => (arrived = done));
+  const released = new Promise<void>((done) => (goOn = done));
+  let taken = false;
+  vi.spyOn(crypto, 'scrypt').mockImplementation(((text: string, salt: unknown, size: number, options: unknown, done: any) => {
+    const isIt = !taken && text === secret;
+    taken ||= isIt;
+    scrypt(text, salt, size, options, (...result: unknown[]) => {
+      if (!isIt) return done(...result);
+      arrived();
+      void released.then(() => done(...result));
+    });
+  }) as never);
+  return { reached, goOn };
 }
 
 export function cookiesOf(res: request.Response): string[] {

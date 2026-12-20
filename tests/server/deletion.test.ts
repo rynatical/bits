@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { World } from './world.ts';
+import { PASSWORD, World } from './world.ts';
 
 describe('Deleting and editing what you shared', () => {
   let w: World;
@@ -133,6 +133,17 @@ describe('Deleting and editing what you shared', () => {
       expect(await seen(w.dan)).toEqual({ originalInCircle: false });
     });
 
+    it('says nothing new about a stranger who deletes the account', async () => {
+      const dans = await w.post(w.dan, { type: 'discussion', text: 'Who wants soup?' });
+      const reply = await w.post(w.ben, { type: 'video-reply', videoKey: await w.upload(w.ben, 'video'), replyingToPostId: dans });
+      const seen = async (who: typeof w.ana) =>
+        (await w.call(who, 'get', `/api/posts/${reply}`).expect(200)).body.post.replyingTo;
+      expect(await seen(w.ana)).toEqual({ originalInCircle: false });
+      await w.call(w.dan, 'post', '/api/account/delete').send({ password: PASSWORD }).expect(200);
+      expect(await seen(w.ana)).toEqual({ originalInCircle: false });
+      expect(await seen(w.ben)).toEqual({ originalInCircle: false });
+    });
+
     it('tells only the circle, live', async () => {
       const postId = await w.post(w.ana, { type: 'discussion', text: 'Soon gone' });
       const [ben, dan] = await w.liveDuring([w.ben, w.dan], () =>
@@ -207,6 +218,28 @@ describe('Deleting and editing what you shared', () => {
       expect(ben).toEqual([{ type: 'post.updated', payload: { postId, authorId: w.ana.id } }]);
       expect(dan).toEqual([]);
     });
+  });
+
+  it('slows down somebody who deletes and edits without end', async () => {
+    const id = await w.post(w.ana, { type: 'discussion', text: 'Hi' });
+    const statuses = new Set<number>();
+    for (let i = 0; i < 30; i++) {
+      statuses.add((await w.call(w.ana, 'patch', `/api/posts/${id}`).send({ text: `Hi ${i}` })).status);
+      statuses.add((await w.call(w.ana, 'delete', '/api/posts/post_none')).status);
+    }
+    expect([...statuses]).toEqual([200, 404]);
+    for (const [method, url] of [
+      ['patch', `/api/posts/${id}`],
+      ['delete', `/api/posts/${id}`],
+      ['delete', `/api/posts/${id}/comments/x`],
+      ['delete', '/api/prompt/responses/x'],
+      ['delete', '/api/prompt/replies/x'],
+      ['put', '/api/notifications/prefs/friends/x'],
+    ] as const) {
+      const res = await w.call(w.ana, method, url).send({ text: 'x' });
+      expect([url, res.status, res.headers['retry-after'] !== undefined]).toEqual([url, 429, true]);
+    }
+    expect((await w.call(w.ben, 'delete', '/api/posts/post_none')).status).toBe(404); // only herself
   });
 
   describe('comments', () => {
@@ -410,6 +443,28 @@ describe('Deleting and editing what you shared', () => {
       const r2 = await w.call(w.ben, 'post', replyUrl).send(reply).expect(200);
       expect(r2.body.reply).toMatchObject({ id: r1.body.reply.id, mediaUrl: r1.body.reply.mediaUrl });
       expect(w.count('prompt_visual_replies')).toBe(1);
+    });
+
+    it('does not take a send to another place for a repeated one', async () => {
+      const clientId = 'send-00000001';
+      const [one, two] = [await w.post(w.ana, { type: 'photo', mediaKey: await w.upload(w.ana, 'photo') }), await w.post(w.cleo, { type: 'discussion', text: 'Hi' })];
+      const comment = (postId: string, text: string) =>
+        w.call(w.ben, 'post', `/api/posts/${postId}/comments`).send({ type: 'text', text, clientId });
+      const first = await comment(one, 'Under the first').expect(201);
+      expect((await comment(two, 'Under the second').expect(201)).body.comment.text).toBe('Under the second');
+      expect((await comment(one, 'Under the first').expect(200)).body.comment.id).toBe(first.body.comment.id);
+
+      const promptId = await w.startPrompt();
+      const answers = [await w.answer(w.ana, promptId), await w.answer(w.cleo, promptId)];
+      w.closePrompt(promptId);
+      const reply = { mediaType: 'photo', mediaKey: await w.upload(w.ben, 'photo'), clientId };
+      const ids = [];
+      for (const answer of answers) {
+        ids.push((await w.call(w.ben, 'post', `/api/prompt/responses/${answer.id}/replies`).send(reply).expect(201)).body.reply.id);
+      }
+      expect(w.count('prompt_visual_replies')).toBe(2);
+      const again = await w.call(w.ben, 'post', `/api/prompt/responses/${answers[1].id}/replies`).send(reply).expect(200);
+      expect(again.body.reply.id).toBe(ids[1]);
     });
 
     it('does not mix up two people, and sends again after the first one was deleted', async () => {

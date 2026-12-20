@@ -70,6 +70,53 @@ describe('before you have answered', () => {
     await media(w.cleo, other).expect(200);
   });
 
+  it('gives nothing away in any other answer, number, live event or notification', async () => {
+    const promptId = await w.startPrompt();
+    const pushes = w.phones([w.cleo]);
+    const { bootId, seq } = w.srv.bus.since();
+    const talk = await w.post(w.ben, { type: 'discussion', text: 'Hi' });
+    const code = await w.invite(w.ben);
+    const bens = await w.answer(w.ben, promptId);
+    const anas = await w.answer(w.ana, promptId);
+    const heldBack = [bens.id, bens.mediaKey, anas.id, anas.mediaKey];
+
+    /** Everything there is to read for Cleo, but for clocks and the running number of live events. */
+    const everything = async () => {
+      const urls = w.routes().flatMap((route) => {
+        const [method, url] = route.split(' ');
+        if (method !== 'GET') return [];
+        if (url === '/api/live') return [`${url}?since=${bootId}:${seq}`];
+        if (url === '/api/feed') return [url, ...[w.ana, w.ben, w.cleo].map((who) => `${url}?author=${who.id}`)];
+        if (url === '/media/:mediaKey') return heldBack.filter((id) => id.includes('.')).map((key) => `/media/${key}`);
+        return [url.replace(':id', talk).replace(':code', code)];
+      });
+      expect(urls.filter((url) => url.includes(':') && !url.includes('since='))).toEqual([]);
+      const read: Record<string, string> = {};
+      for (const url of urls) {
+        const res = await w.call(w.cleo, 'get', url);
+        const clocks = /"(seq|secondsRemaining|uptimeSec|refreshedAt|lastSeenAt)":\d+/g;
+        read[url] = `${res.status} ${(res.text ?? res.body.toString('latin1')).replace(clocks, '')}`;
+      }
+      return read;
+    };
+    const given = (read: Record<string, string>) =>
+      Object.entries(read).filter(([, text]) => heldBack.some((id) => text.includes(id))).map(([url]) => url);
+
+    const before = await everything();
+    expect(given(before)).toEqual([]);
+    for (const key of [bens.mediaKey, anas.mediaKey]) expect(before[`/media/${key}`]).toMatch(/^403 /);
+
+    const reply = await w.replyToAnswer(w.ana, bens.id);
+    heldBack.push(reply.id);
+    expect(await everything()).toEqual(before); // nor that somebody replied
+    expect(pushes.filter((push) => push.url.startsWith('/prompt'))).toEqual([]);
+
+    await w.answer(w.cleo, promptId);
+    const after = await everything();
+    expect(given(after)).toEqual(['/api/prompt/today']);
+    expect(after[`/media/${bens.mediaKey}`]).toMatch(/^200 /);
+  });
+
   it('refuses a reply to an answer you cannot see yet', async () => {
     const bens = await w.answer(w.ben, await w.startPrompt());
 
