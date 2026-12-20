@@ -59,6 +59,7 @@ describe('useSend', () => {
     expect(result.current.status).toEqual({
       kind: 'failed',
       message: 'No connection. Check your internet and try again.',
+      final: false,
     });
     online = true;
     await act(async () => expect(await result.current.send({ caption: 'A' }, work)).toBe(true));
@@ -86,6 +87,21 @@ describe('useSend', () => {
     await act(async () => void (await result.current.send({ caption: 'B' }, work)));
     expect(jobs[1]).not.toBe(jobs[0]);
     expect(upload).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [404, true],
+    [409, true],
+    [410, true],
+    [403, false],
+    [429, false],
+    [500, false],
+    [503, false],
+  ])('knows whether another try can help after %i', async (status, final) => {
+    const { result } = renderHook(() => useSend());
+    const refused = async () => Promise.reject(new BitsApiError('No', status));
+    await act(async () => void (await result.current.send('x', refused)));
+    expect(result.current.status).toMatchObject({ kind: 'failed', final });
   });
 
   it('shows how far it is', async () => {

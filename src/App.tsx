@@ -1189,7 +1189,7 @@ export function App() {
     if (!promptCaptureCtx) return false;
     const { promptId } = promptCaptureCtx;
     const target = promptCaptureCtx.mode === 'answer' ? null : promptCaptureCtx.responseId;
-    return send({ ...payload, target, promptId }, async (job) => {
+    const sent = await send({ ...payload, target, promptId }, async (job) => {
       const [photoUp, videoUp] = await Promise.all([
         uploadOnce(job, payload.mediaUrl, 'photo', payload.videoUrl ? {} : job),
         uploadOnce(job, payload.videoUrl, 'video', job),
@@ -1230,6 +1230,8 @@ export function App() {
         showToast('Reply sent · Deleted when the next prompt drops');
       }
     });
+    if (!sent) loadPrompt().catch(() => {}); // it may be closed, or an answer may be gone
+    return sent;
   };
 
   const showOwnProfile = (user: ApiUser) => {
