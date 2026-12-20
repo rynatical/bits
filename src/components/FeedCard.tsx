@@ -332,7 +332,7 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
               whileTap={{ scale: 0.9 }}
               onClick={saveOwnCopy}
               title="Save a copy"
-              className="h-8 px-2.5 rounded-full media-glass-btn text-white text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+              className="relative after:absolute after:-inset-1.5 h-8 px-2.5 rounded-full media-glass-btn text-white text-[11px] font-medium flex items-center gap-1 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               <span>Save</span>
@@ -363,7 +363,7 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
                     onOpenOriginalPost(post.replyingTo.postId);
                   }
                 }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/18 backdrop-blur-md border border-white/20 text-[12px] text-white max-w-full cursor-pointer shadow-sm"
+                className="relative after:absolute after:-inset-y-1.5 after:inset-x-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/18 backdrop-blur-md border border-white/20 text-[12px] text-white max-w-full cursor-pointer shadow-sm"
               >
                 <CornerDownRight className="w-3.5 h-3.5 text-[var(--warm-accent-dark)] shrink-0" />
                 <span className="truncate">
