@@ -175,6 +175,22 @@ describe('tapping a picture in a profile', () => {
     expect(el.muted).toBe(false);
   });
 
+  it('stops the video under a screen that has none itself', async () => {
+    expect(playingFiles()).toEqual(['/media/reply.mp4']);
+    await tap(button('View Kim')); // a profile over the feed
+    expect(pushed()).toHaveLength(1);
+    expect(playingFiles()).toEqual([]);
+
+    await tap(button(/Same here/, top()));
+    await tap(button(/View original/, top()));
+    expect(playingFiles()).toEqual(['/media/mine.mp4']);
+    await tap(button('View Sam', top())); // a profile over an opened video
+    expect(pushed()).toHaveLength(4);
+    expect(playingFiles()).toEqual([]);
+    await back();
+    expect(playingFiles()).toEqual(['/media/mine.mp4']);
+  });
+
   it('is silent as soon as it starts sliding away', async () => {
     await openKim();
     await tap(button(/Waves/, top()));
@@ -203,6 +219,11 @@ describe('tapping a picture in a profile', () => {
     expect(screen.getByText('That bit is gone, or not shared with you')).toBeInTheDocument();
     expect(pushed()).toHaveLength(1);
     expect(within(top()).queryByText('Lighthouse at dusk')).toBeNull();
+
+    // It is gone from the way back as well
+    await tap(button(/Waves/, top()));
+    await tap(button('View Kim', top()));
+    expect(pushed()).toHaveLength(1);
   });
 
   it('follows what friends do while the post is open', async () => {

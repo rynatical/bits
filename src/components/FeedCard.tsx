@@ -227,7 +227,7 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
             whileTap={{ scale: 0.9 }}
             onClick={saveOwnCopy}
             title="Save a copy"
-            className="relative after:absolute after:-inset-1.5 shrink-0 h-8 px-2.5 rounded-full media-glass-btn text-white text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+            className="tap-area shrink-0 h-8 px-2.5 rounded-full media-glass-btn text-white text-[11px] font-medium flex items-center gap-1 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             <span>Save</span>
@@ -301,7 +301,7 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
                     onOpenOriginalPost(post.replyingTo.postId);
                   }
                 }}
-                className="relative after:absolute after:-inset-y-1.5 after:inset-x-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/18 backdrop-blur-md border border-white/20 text-[12px] text-white max-w-full cursor-pointer shadow-sm"
+                className="tap-area inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/18 backdrop-blur-md border border-white/20 text-[12px] text-white max-w-full cursor-pointer shadow-sm"
               >
                 <CornerDownRight className="w-3.5 h-3.5 text-[var(--warm-accent-dark)] shrink-0" />
                 <span className="truncate">
@@ -352,7 +352,7 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
               playSoftTap();
               onOpenComments(post);
             }}
-            className={`relative after:absolute after:-inset-0.5 h-10 px-4 rounded-full border-[0.5px] text-[13px] font-semibold flex items-center gap-2 cursor-pointer ${look.button}`}
+            className={`tap-area h-10 px-4 rounded-full border-[0.5px] text-[13px] font-semibold flex items-center gap-2 cursor-pointer ${look.button}`}
           >
             <MessageCircle className="w-4 h-4" />
             <span>
@@ -369,7 +369,7 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
               playSoftTap();
               onStartVideoReply(post, author.isYou ? 'Your' : author.firstName);
             }}
-            className={`relative after:absolute after:-inset-0.5 h-10 px-3.5 rounded-full border-[0.5px] text-[13px] font-semibold flex items-center gap-1.5 cursor-pointer ${look.button}`}
+            className={`tap-area h-10 px-3.5 rounded-full border-[0.5px] text-[13px] font-semibold flex items-center gap-1.5 cursor-pointer ${look.button}`}
           >
             <Video className="w-4 h-4" />
             <span>Video Reply</span>
