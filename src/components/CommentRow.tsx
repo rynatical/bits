@@ -24,6 +24,33 @@ interface CommentRowProps {
   onMove: () => void;
 }
 
+interface ListRowProps {
+  'data-row'?: string;
+  'data-lit'?: boolean;
+  /** While this row opens or closes its gap */
+  onMove: () => void;
+  children: React.ReactNode;
+}
+
+/** Whatever lies in the list of comments. All that goes at the same moment closes its gap in the same time. */
+export const ListRow: React.FC<ListRowProps> = ({ onMove, children, ...data }) => {
+  const calm = useReducedMotion();
+  const isPresent = useIsPresent();
+  return (
+    <motion.div
+      {...data}
+      initial={calm ? { opacity: 0 } : { opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={calm ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0, height: 0 }}
+      transition={{ duration: 0.22, ease: 'easeOut' }}
+      onUpdate={onMove}
+      className={isPresent ? '' : 'overflow-hidden'}
+    >
+      {children}
+    </motion.div>
+  );
+};
+
 /*
  * Every touch area is 44 px high or close to it. Nothing moves for that: they reach over what is around them
  * (z-[1]). Where two of them meet the lower one wins, and a recording or a mention wins over both (z-[2]).
@@ -44,22 +71,11 @@ export const CommentRow: React.FC<CommentRowProps> = ({
   onOpenMenu,
   onMove,
 }) => {
-  const calm = useReducedMotion();
-  const isPresent = useIsPresent();
   const author = friendsMap[comment.authorId];
   if (!author) return null;
 
   return (
-    <motion.div
-      data-row={comment.id}
-      data-lit={lit || undefined}
-      initial={calm ? { opacity: 0 } : { opacity: 0, y: 10 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={calm ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0, height: 0 }}
-      transition={{ duration: 0.22, ease: 'easeOut' }}
-      onUpdate={onMove}
-      className={isPresent ? '' : 'overflow-hidden'}
-    >
+    <ListRow data-row={comment.id} data-lit={lit || undefined} onMove={onMove}>
       <div className={nested ? 'ml-9 pl-3 border-l border-[var(--separator)]' : ''}>
         <div
           className={`relative isolate flex items-start gap-2.5 pb-3.5 before:pointer-events-none before:absolute before:-inset-x-2 before:-top-1.5 before:bottom-1.5 before:rounded-[14px] before:transition-colors before:duration-500 ${
@@ -123,7 +139,7 @@ export const CommentRow: React.FC<CommentRowProps> = ({
           </div>
         </div>
       </div>
-    </motion.div>
+    </ListRow>
   );
 };
 

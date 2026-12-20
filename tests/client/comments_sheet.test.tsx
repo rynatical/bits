@@ -158,6 +158,17 @@ describe('conversations', () => {
     expect(screen.getByText('Words of r3')).toBeInTheDocument();
   });
 
+  it('close the gap of "Hide replies" together with that of the answer that goes, not after it', async () => {
+    const thread = ['r1', 'r2', 'r3'].map((id) => comment(id, inThread('c1', 'c1', 'maya')));
+    const { change } = open([comment('c1'), ...thread]);
+    tap('View 3 replies');
+    MotionGlobalConfig.skipAnimations = false;
+    const going = [row('r3'), screen.getByRole('button', { name: 'Hide replies' }).parentElement!.parentElement!];
+    change({ replies: [comment('c1'), ...thread.slice(0, 2)] });
+    await waitFor(() => expect(going.map((el) => el.style.height)).toEqual(['0px', '0px']));
+    MotionGlobalConfig.skipAnimations = true;
+  });
+
   describe('whose first comment is deleted', () => {
     /** The server calls the conversation something else then, because nobody can see its first comment any more. */
     const left = (id: string) => comment(id, { threadId: 'thread_0123456789ab', replyTo: { kind: 'deleted' } });

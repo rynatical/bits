@@ -5,7 +5,7 @@ import { Friend, Reply } from '../types';
 import { AudioBubble, formatAudioTime } from './AudioBubble';
 import { Avatar } from './Avatar';
 import { CommentMenu } from './CommentMenu';
-import { CommentRow } from './CommentRow';
+import { CommentRow, ListRow } from './CommentRow';
 import { DiscardDialog } from './DiscardDialog';
 import { CharactersLeft, LoadFailed } from './FormParts';
 import { AutoplayGif, GifKeyboardDrawer } from './GifKeyboardDrawer';
@@ -263,19 +263,21 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
   );
 
   const foldRow = (threadId: string, label: string, unfold: boolean) => (
-    <div key={`${threadId}-fold`} className="ml-9 pl-3 pb-3.5 border-l border-[var(--separator)] flex">
-      <button
-        type="button"
-        onClick={() => {
-          playSoftTap();
-          setUnfolded((prev) => ({ ...prev, [threadId]: unfold }));
-        }}
-        className={FOLD_BUTTON}
-      >
-        <span className="w-5 h-[1px] bg-[var(--label-tertiary)]/60" />
-        <span>{label}</span>
-      </button>
-    </div>
+    <ListRow key={`${threadId}-fold`} onMove={keep}>
+      <div className="ml-9 pl-3 pb-3.5 border-l border-[var(--separator)] flex">
+        <button
+          type="button"
+          onClick={() => {
+            playSoftTap();
+            setUnfolded((prev) => ({ ...prev, [threadId]: unfold }));
+          }}
+          className={FOLD_BUTTON}
+        >
+          <span className="w-5 h-[1px] bg-[var(--label-tertiary)]/60" />
+          <span>{label}</span>
+        </button>
+      </div>
+    </ListRow>
   );
 
   const hasWords = draftText.trim() !== '';
