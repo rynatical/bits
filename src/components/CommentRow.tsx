@@ -139,7 +139,7 @@ const Content: React.FC<Pick<CommentRowProps, 'comment' | 'friendsMap' | 'onSele
     return <p className="text-[14.5px] leading-5 text-[var(--label-secondary)]">This recording is not available.</p>;
   }
   return (
-    <p className="min-w-0 text-[14.5px] leading-5 text-[var(--label-primary)] break-words">
+    <p className="min-w-0 text-[14.5px] leading-5 text-[var(--label-primary)] whitespace-pre-line break-words">
       {withMentions(comment.text ?? '', friendsMap, onSelectFriend)}
     </p>
   );
