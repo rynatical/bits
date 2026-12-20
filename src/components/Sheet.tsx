@@ -4,7 +4,7 @@ import { motion, useDragControls, useReducedMotion } from 'framer-motion';
 import { ChevronLeft, X } from 'lucide-react';
 
 const ROUND_BUTTON =
-  'relative before:absolute before:-inset-1.5 w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer';
+  'tap-area w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer';
 
 interface SheetProps {
   title: string;
