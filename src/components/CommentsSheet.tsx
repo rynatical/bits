@@ -382,9 +382,11 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
               ) : (
                 <h3 className={TITLE}>{title}</h3>
               )}
-              <span className="text-[12px] font-semibold text-[var(--label-tertiary)] tabular-nums">
-                {replies.length}
-              </span>
+              {(replies.length > 0 || (!loading && !loadError)) && (
+                <span className="text-[12px] font-semibold text-[var(--label-tertiary)] tabular-nums">
+                  {replies.length}
+                </span>
+              )}
             </div>
 
             <div className="flex items-center gap-1.5">
@@ -461,6 +463,21 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
               </AnimatePresence>
             )}
           </div>
+          {replies.length > 0 && loadError && !loading && (
+            <div
+              role="alert"
+              className="absolute bottom-2 inset-x-3 z-10 flex items-center justify-between gap-3 rounded-[18px] bg-[var(--bg-card)] border border-[var(--separator)] shadow-lg pl-3.5 pr-1.5 py-1.5"
+            >
+              <p className="text-[13px] text-[var(--label-secondary)]">These may not be all comments. {loadError}</p>
+              <button
+                type="button"
+                onClick={() => onRetryLoad?.()}
+                className="shrink-0 h-11 px-4 rounded-full bg-[var(--bg-secondary)] text-[13px] font-semibold text-[var(--label-primary)] cursor-pointer"
+              >
+                Try again
+              </button>
+            </div>
+          )}
         </div>
 
         {/* @Mention Autocomplete Strip */}

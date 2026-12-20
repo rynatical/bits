@@ -421,6 +421,24 @@ describe('the list itself', () => {
     expect(screen.getByText('Words of c1')).toBeInTheDocument();
   });
 
+  it('says so without hiding or moving anything, when only the newest are missing', () => {
+    const { props } = open([comment('c1')], { loadError: 'No connection.', onRetryLoad: vi.fn() });
+    expect(row('c1')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('These may not be all comments. No connection.');
+    expect(list()).not.toContainElement(screen.getByRole('alert')); // it lies over the list, not in it
+    tap('Try again');
+    expect(props.onRetryLoad).toHaveBeenCalled();
+  });
+
+  it('does not count what it does not know yet', () => {
+    const { change } = open([], { loading: true });
+    expect(screen.queryByText('0')).toBeNull();
+    change({ loading: false, loadError: 'No connection.' });
+    expect(screen.queryByText('0')).toBeNull();
+    change({ loading: false });
+    expect(screen.getByText('0')).toBeInTheDocument();
+  });
+
   it('says what went wrong when it could not be loaded, and tries again', () => {
     const onRetryLoad = vi.fn();
     open([], { loadError: 'No connection. Check your internet and try again.', onRetryLoad });

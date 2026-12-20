@@ -68,6 +68,11 @@ const fresh = () => ({
   signedIn: true,
   /** No connection at all: fetch itself fails, as it does on a phone without internet. */
   offline: false,
+  /**
+   * A slow or broken line. `there` is the way to the server and `back` the way of its answer:
+   * a promise that waits makes it slow, one that fails loses it.
+   */
+  onTheWay: null as null | ((call: string) => { there?: Promise<unknown>; back?: Promise<unknown> } | undefined),
   /** A page from the proxy in front of the server, not from the server itself. */
   restarting: false,
   /** What a path answers instead of the usual. */

@@ -6,7 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { App } from '../../src/App.tsx';
 import { clearDrafts } from '../../src/utils/drafts.ts';
 import * as pushLink from '../../src/utils/pushLink.ts';
-import { happens, installServer, person, server, talk, wait } from './appServer.ts';
+import { happens, installServer, lost, person, server, talk, wait } from './appServer.ts';
 
 beforeAll(() => {
   vi.useFakeTimers();
@@ -209,6 +209,23 @@ describe('friends', () => {
     await tap('Feed');
     expect(screen.queryByText('Newest thought')).toBeNull();
     expect(screen.getByText('From Lea')).toBeInTheDocument();
+  });
+
+  it('take everything along the moment they are removed, also when nothing can be loaded just then', async () => {
+    server.circle = [...server.circle, person('lea', 'Lea')];
+    server.posts = [talk('p9', 'From Lea', { authorId: 'lea' }), ...server.posts];
+    await start();
+    await tap('Circle');
+    await tap(/Kim/);
+    await tap('Options for Kim');
+    await tap('Remove from circle');
+    server.onTheWay = (call) => (call.startsWith('GET') ? { there: lost() } : undefined);
+    await hold(/Hold to remove Kim/);
+    await wait(500);
+    await tap('Feed');
+    expect(screen.queryByText('Newest thought')).toBeNull();
+    expect(screen.getByText('From Lea')).toBeInTheDocument();
+    expect(screen.getByText('1/2')).toBeInTheDocument(); // no empty pages where Kim's were
   });
 
   it('who remove you are gone quietly, also while you look at their profile', async () => {

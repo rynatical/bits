@@ -214,6 +214,30 @@ describe('a friend who is gone', () => {
     expect(screen.getByText('Thanks')).toBeInTheDocument();
   });
 
+  it('leaves what the others said, also when the comments can not be loaded again just then', async () => {
+    await start();
+    await tap('2 comments');
+    for (const request of ['getComments', 'getPost', 'getFeed'] as const) {
+      vi.spyOn(bitsApi, request).mockRejectedValue(new TypeError('Failed to fetch'));
+    }
+    await kimLeaves();
+    expect(screen.queryByText('Kim was here')).toBeNull();
+    expect(screen.getByText('Thanks')).toBeInTheDocument();
+    expect(screen.queryByText('No comments yet')).toBeNull();
+    await tap('Close comments');
+    expect(screen.getByRole('button', { name: '1 comment' })).toBeInTheDocument();
+  });
+
+  it('does not hide what somebody else wrote in the same moment', async () => {
+    await start();
+    await tap('2 comments');
+    server.comments.p8 = [...server.comments.p8, { id: 'c3', authorId: 'lea', type: 'text', text: 'And goodbye' }];
+    happens('post.comments', { postId: 'p8', authorId: 'lea' });
+    await kimLeaves();
+    expect(screen.getByText('And goodbye')).toBeInTheDocument();
+    expect(screen.queryByText('Kim was here')).toBeNull();
+  });
+
   it('takes their posts and answers along at once, even when nothing else can be loaded just then', async () => {
     server.prompt = {
       id: 'q1', question: 'What is in front of you?', windowMinutes: 10, secondsRemaining: 0, locked: false, answeredBy: ['kim', 'lea'],
