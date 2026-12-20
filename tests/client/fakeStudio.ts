@@ -394,6 +394,11 @@ export interface VideoFile {
    * jumps as if all were well, with the last good picture on it. 'hang' is a browser that just waits.
    */
   breaksHow: 'error' | 'freeze' | 'hang';
+  /**
+   * The file has no more from here on, though its index promises the rest. Chrome says nothing but that the
+   * clip has ended, at its full length; told to play on, it begins again.
+   */
+  stopsAt: number;
   /** The decoder gives up here once, and is fine after it was started again. */
   glitchesAt: number;
   /** How fast it really plays when told to play at normal speed. */
@@ -410,6 +415,7 @@ const GOOD: VideoFile = {
   soundSec: 12,
   breaksAt: Infinity,
   breaksHow: 'error',
+  stopsAt: Infinity,
   glitchesAt: Infinity,
   speed: 1,
   jumpMs: 20,
@@ -461,12 +467,19 @@ function breakDown(el: HTMLMediaElement, p: Player) {
 function present(p: Player, sec: number) {
   const { file } = p;
   const frame = Math.floor(Math.min(sec, file!.sec - 0.001) * file!.fps + 1e-6) / file!.fps;
-  if (frame === p.shown || frame >= file!.breaksAt) return;
+  if (frame === p.shown || frame >= file!.breaksAt || frame >= file!.stopsAt) return;
   p.shown = frame;
   if (!reportsFrames) return;
   const waiting = [...p.callbacks.values()];
   p.callbacks.clear();
   for (const callback of waiting) callback(performance.now(), { mediaTime: frame });
+}
+
+function end(el: HTMLMediaElement, p: Player) {
+  p.t = p.file!.sec;
+  p.paused = true;
+  fire(el, 'pause');
+  fire(el, 'ended');
 }
 
 function runVideo(el: HTMLMediaElement, ms: number) {
@@ -499,7 +512,9 @@ function runVideo(el: HTMLMediaElement, ms: number) {
     p.ready = 4;
     if (isGood) present(p, to);
     if (first) fire(el, 'loadeddata');
+    if (to >= p.file.stopsAt) p.t = p.file.sec;
     fire(el, 'seeked');
+    if (to >= p.file.stopsAt) end(el, p);
     return;
   }
   if (p.paused) return;
@@ -512,11 +527,7 @@ function runVideo(el: HTMLMediaElement, ms: number) {
   if (next >= p.file.breaksAt && p.file.breaksHow === 'hang') return void (p.ready = 2);
   p.t = Math.min(next, p.file.sec);
   if (p.t < p.file.breaksAt) present(p, p.t);
-  if (p.t >= p.file.sec) {
-    p.paused = true;
-    fire(el, 'pause');
-    fire(el, 'ended');
-  }
+  if (p.t >= Math.min(p.file.sec, p.file.stopsAt)) end(el, p);
 }
 
 const sizeProps: PropertyDescriptorMap & ThisType<HTMLMediaElement> = {
@@ -539,6 +550,7 @@ const playerProps: PropertyDescriptorMap & ThisType<HTMLMediaElement> = {
   readyState: { get() { return fakeVideo(this).ready; } },
   error: { get() { return fakeVideo(this).error; } },
   paused: { get() { return fakeVideo(this).paused; } },
+  ended: { get() { const p = fakeVideo(this); return !p.jump && p.file !== null && p.t >= p.file.sec; } },
   seeking: { get() { return fakeVideo(this).jump !== null; } },
   duration: { get() { return fakeVideo(this).file?.sec ?? NaN; } },
   playbackRate: {
@@ -560,6 +572,7 @@ const playerProps: PropertyDescriptorMap & ThisType<HTMLMediaElement> = {
     async value() {
       const p = fakeVideo(this);
       if (p.error || p.file?.refusesToPlay) throw new DOMException('cannot play', p.error ? 'NotSupportedError' : 'NotAllowedError');
+      if (this.ended) this.currentTime = 0; // a clip that has ended begins again
       p.paused = false;
       fire(this, 'play');
     },
@@ -683,8 +696,9 @@ export function installStudioFakes() {
       const kind = { ...GOOD, soundSec: over.sec ?? GOOD.sec, ...video };
       files.set(name, kind);
       if (type.startsWith('image/')) return new File([new Uint8Array([0xff, 0xd8, 0xff]), 'Exif Apple iPhone'], name, { type });
-      const content = [kind.sec, kind.fps, kind.soundSec].join();
-      if (!madeFiles.has(content)) madeFiles.set(content, phoneFile({ frames: steadily(kind.sec, kind.fps), soundSec: kind.soundSec }));
+      const [sec, soundSec] = [kind.sec, kind.soundSec].map((s) => Math.min(s, kind.stopsAt));
+      const content = [sec, kind.fps, soundSec].join();
+      if (!madeFiles.has(content)) madeFiles.set(content, phoneFile({ frames: steadily(sec, kind.fps), soundSec }));
       return new File([(await madeFiles.get(content)!) as BlobPart], name, { type });
     },
     neverReportsFrames: () => void (reportsFrames = false),

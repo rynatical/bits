@@ -142,6 +142,8 @@ const LAND_MS = 5000;
 /** Browsers report a picture a moment after the jump has landed. */
 const REPORT_MS = 300;
 const SAME_PICTURE_SEC = 0.25;
+/** Clips can end a moment before the length they give. More than this is missing. */
+const ENDS_EARLY_SEC = 0.5;
 /** Browsers read ahead, so playing already fails this long before the damage. */
 const READ_AHEAD_SEC = 0.3;
 
@@ -218,8 +220,17 @@ export class ClipLayer {
     });
   }
 
+  /**
+   * The file breaks off, though its index promises more. Chrome then says that the clip has ended, at its full
+   * length, and would begin again when told to play on.
+   */
+  private endedBefore(sec: number): boolean {
+    return this.video.ended && this.source.durationSec - sec > ENDS_EARLY_SEC;
+  }
+
   /** Whether the picture on it is the one the file has for this second; undefined when that cannot be told. */
   private async isRight(sec: number): Promise<boolean | undefined> {
+    if (this.endedBefore(sec)) return false;
     const due = await this.source.pictureAt?.(sec);
     if (due === null || due === undefined) return undefined;
     const isDue = () => this.shownSec !== null && Math.abs(this.shownSec - due) < SAME_PICTURE_SEC;
@@ -405,6 +416,8 @@ export class ClipLayer {
       this.onDoubt?.(Promise.resolve(this.source.goodSec));
       return;
     }
+    if (this.endedBefore(sec)) return void this.examine(sec);
+    if (this.video.ended) return; // its last picture stays
     if (this.video.paused) void this.start();
     if (performance.now() - this.lastNews > QUIET_MS) void this.askWhyQuiet(sec);
     if (this.video.seeking) return;

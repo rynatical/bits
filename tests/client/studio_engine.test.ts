@@ -530,6 +530,62 @@ describe('a clip that is damaged from its fifth second on', () => {
   });
 });
 
+describe('a file that has no more after its seventh second, though its index promises twelve', () => {
+  const said = () => events.onBroken.mock.calls.map(([part]) => part);
+  const isAboutSeven = (sec: number) => {
+    expect(sec).toBeGreaterThan(6.5);
+    expect(sec).toBeLessThanOrEqual(7);
+  };
+
+  it('stops the preview there and says where, instead of beginning again', async () => {
+    const project = await openKind({ stopsAt: 7 });
+    void engine.play();
+    await fakes.until(() => said().length);
+    expect(said()[0].trackId).toBe(mainTrack(project).id);
+    isAboutSeven(said()[0].goodSec);
+    expect(engine.playing).toBe(false);
+    expect(paintingOf(canvas).all.slice(-60)).not.toContain('clip@0.00');
+  });
+
+  it('says where when the part that is missing is scrubbed to', async () => {
+    await openKind({ stopsAt: 7 });
+    engine.seek(10);
+    await fakes.until(() => said().length);
+    isAboutSeven(said()[0].goodSec);
+  });
+
+  it('makes no video of it, and a whole one once it is cut there', async () => {
+    const project = await openKind({ stopsAt: 7 });
+    const run = await finish(make());
+    expect(run).toMatchObject({ problem: 'broken', video: undefined });
+    isAboutSeven(run.broken!.goodSec);
+    engine.setProject(cutAtBreak(project, run.broken!));
+    const cut = await finish(make());
+    const { picture, sound } = await measured(cut.video!);
+    expect(picture!.to).toBeCloseTo(cut.video!.durationSec, 0);
+    expect(sound!.to).toBeCloseTo(cut.video!.durationSec, 0);
+  });
+
+  it('is noticed on top of another clip too', async () => {
+    const project = await open();
+    const layer = (await settled(engine.addPicture(await fakes.file('layer', { stopsAt: 5 })))) as { sourceId: string; sourceSec: number };
+    engine.setProject(addTrack(project, { ...ALWAYS, ...layer, id: 'top', kind: 'overlay', label: 'Clip', start: 1, end: 11 }));
+    const run = await finish(make());
+    expect(run).toMatchObject({ problem: 'broken', video: undefined, broken: { trackId: 'top' } });
+    expect(run.broken!.goodSec).toBeGreaterThan(4.5);
+    expect(run.broken!.goodSec).toBeLessThanOrEqual(5);
+  });
+
+  it('is not suspected when only the last moment is missing, and the last picture stays', async () => {
+    await openKind({ stopsAt: 11.7 });
+    const run = await finish(make());
+    expect(run.video).toBeDefined();
+    const seconds = recorded().frames.filter((f) => f.at > 11.5).map((f) => Number(f.shows[0].split('@')[1]));
+    expect(Math.min(...seconds)).toBeGreaterThan(11);
+    expect(said()).toHaveLength(0);
+  });
+});
+
 describe('a recorded voice', () => {
   const voice = new Blob(['voice'], { type: 'audio/mp4' });
   it('is told from a microphone that gave nothing', async () => {
