@@ -1,7 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
-  Bell,
+  ArrowUp,
   Camera,
   Check,
   CheckCircle2,
@@ -12,11 +12,10 @@ import {
   Loader2,
   Plus,
   RefreshCw,
-  Shield,
   User,
   Users,
 } from 'lucide-react';
-import { ApiUser, apiUserToFriend, bitsApi } from './api/client';
+import { ApiUser, apiUserToFriend, bitsApi, BitsApiError } from './api/client';
 import { AuthView } from './components/AuthView';
 import { BitsWordmark } from './components/BitsLogos';
 import { CircleTab } from './components/CircleTab';
@@ -32,14 +31,11 @@ import { ProfileView } from './components/ProfileView';
 import { PromptAnswerSheet } from './components/PromptAnswerSheet';
 import { SettingsSheet } from './components/SettingsSheet';
 import { StudioPublishPayload, VideoStudioPage } from './components/VideoStudioPage';
-import { establishPqcSession } from './crypto/pqcClient';
 import {
   applyBitsThemeToRoot,
   DEFAULT_PALETTE_ID,
   detectPlatformStyle,
   getPaletteById,
-  PlatformStyle,
-  SurfaceMode,
 } from './theme';
 import {
   ComposeContext,
@@ -47,13 +43,14 @@ import {
   FeedPost,
   Friend,
   NotificationPrefs,
-  PromptResponse,
   Reply,
   TabId,
 } from './types';
 import { FeedMediaCacheManager, getMountWindow } from './utils/mediaCache';
 import { registerBitsServiceWorker } from './utils/pushClient';
-import { playDetentClick, playNfcSuccessChime, playSoftTap } from './utils/sound';
+import { playDetentClick, playSoftTap } from './utils/sound';
+import { useAppearance } from './utils/useAppearance';
+import { readWaitlistClaim } from './utils/waitlistClaim';
 import { uploadLocalMediaIfNeeded } from './utils/uploadMedia';
 import { VoiceRecording } from './utils/useVoiceRecorder';
 
@@ -144,49 +141,22 @@ interface StudioSession extends CapturedVideo {
   replyingTo?: ComposeContext['replyingTo'];
 }
 
+const activePalette = getPaletteById(DEFAULT_PALETTE_ID);
+
+const FEED_PAGE = 15;
+const CAUGHT_UP = 'caught-up';
+
 export function App() {
-  // Theme state: defaults to 01 · Acid Lime + True OLED Black (#000000) + auto iPhone Glass / Android Flat
-  const [paletteId, setPaletteId] = useState<string>(() => {
-    const p = new URLSearchParams(window.location.search).get('palette');
-    return p || DEFAULT_PALETTE_ID;
-  });
-  const [surfaceMode, setSurfaceMode] = useState<SurfaceMode>(() => {
-    const m = new URLSearchParams(window.location.search).get('surface');
-    if (m === 'oled' || m === 'carbon' || m === 'light') return m;
-    return 'oled';
-  });
-  const [platformStyle, setPlatformStyle] = useState<PlatformStyle>(() => {
-    const pl = new URLSearchParams(window.location.search).get('platform');
-    if (pl === 'ios' || pl === 'android') return pl;
-    return detectPlatformStyle();
-  });
+  const { appearance, chooseAppearance, surfaceMode } = useAppearance();
   const darkMode = surfaceMode !== 'light';
-  const activePalette = getPaletteById(paletteId);
 
   useEffect(() => {
-    applyBitsThemeToRoot(paletteId, surfaceMode, platformStyle);
-  }, [paletteId, surfaceMode, platformStyle]);
+    applyBitsThemeToRoot(DEFAULT_PALETTE_ID, surfaceMode, detectPlatformStyle());
+  }, [surfaceMode]);
 
-  useEffect(() => {
-    const onMessage = (ev: MessageEvent) => {
-      // Strictly accept theme preview messages from same origin only (Fixes M-P2-6!)
-      if (ev.origin !== window.location.origin) return;
-      if (ev.data?.type !== 'BITS_THEME') return;
-      if (typeof ev.data.palette === 'string') setPaletteId(ev.data.palette);
-      if (ev.data.surface === 'oled' || ev.data.surface === 'carbon' || ev.data.surface === 'light') {
-        setSurfaceMode(ev.data.surface);
-      }
-      if (ev.data.platform === 'ios' || ev.data.platform === 'android') {
-        setPlatformStyle(ev.data.platform);
-      }
-    };
-    window.addEventListener('message', onMessage);
-    return () => window.removeEventListener('message', onMessage);
-  }, []);
-
-  // Auth, Routing (/welcome, /connect/:code), & Post-Quantum Session
+  // Auth & Routing (/welcome, /connect/:code)
   const [booting, setBooting] = useState(true);
-  const [demoEnabled, setDemoEnabled] = useState(false);
+  const [firstAccount, setFirstAccount] = useState(false);
   const [currentUser, setCurrentUser] = useState<ApiUser | null>(null);
   const [unauthedScreen, setUnauthedScreen] = useState<'landing' | 'auth'>(() =>
     window.location.pathname === '/welcome' ? 'landing' : 'auth'
@@ -198,7 +168,6 @@ export function App() {
     inviterName: string;
     inviterHandle: string;
   } | null>(null);
-  const [pqcKeyId, setPqcKeyId] = useState<string | undefined>(undefined);
 
   // Core App Data (loaded from live backend!)
   const [activeTab, setActiveTab] = useState<TabId>('today');
@@ -208,19 +177,11 @@ export function App() {
   const [hasMoreFeed, setHasMoreFeed] = useState(false);
   const [loadingMoreFeed, setLoadingMoreFeed] = useState(false);
   const [notifPrefs, setNotifPrefs] = useState<NotificationPrefs>(DEFAULT_PREFS);
-  const [dailyPrompt, setDailyPrompt] = useState<DailyPrompt>({
-    id: 'prompt_today',
-    dateLabel: 'Today',
-    question: "What's sitting right in front of you?",
-    triggeredAtLabel: 'Sent during awake hours',
-    windowMinutes: 10,
-    awakeHoursLabel: '8 AM – 10 PM',
-    responses: [],
-  });
-  const [promptExpiresAt, setPromptExpiresAt] = useState(() => Date.now() + 520_000);
-  const [promptWindowOpen, setPromptWindowOpen] = useState(true);
-  const [pushBannerVisible, setPushBannerVisible] = useState(false);
-  const [updateBannerVersion, setUpdateBannerVersion] = useState<string | null>(null);
+  // null until the server has sent the first prompt
+  const [dailyPrompt, setDailyPrompt] = useState<DailyPrompt | null>(null);
+  const [promptExpiresAt, setPromptExpiresAt] = useState(0);
+  const [updateReady, setUpdateReady] = useState(false);
+  const [newBitsReady, setNewBitsReady] = useState(false);
 
   // 120Hz Virtualized Detent Feed & Strategic Media Cache (lazy-initialized once!)
   const [activeSlideIndex, setActiveSlideIndex] = useState(0);
@@ -244,16 +205,20 @@ export function App() {
   const [showSettingsSheet, setShowSettingsSheet] = useState(false);
   const [composeContext, setComposeContext] = useState<ComposeContext | null>(null);
   const [studioSession, setStudioSession] = useState<StudioSession | null>(null);
-  const [privacyShieldDemo, setPrivacyShieldDemo] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const toastTimerRef = useRef<number | null>(null);
-  const pushTimerRef = useRef<number | null>(null);
   const feedRef = useRef<HTMLDivElement>(null);
   const wheelLockRef = useRef<number>(0);
   const lastCircleScrollRef = useRef<number>(0);
   const prevSlideRef = useRef<number>(0);
   const liveCursorRef = useRef<{ bootId: string; seq: number; version: string } | null>(null);
+  const lastRefreshRef = useRef(0);
+  const slideIdsRef = useRef<string[]>([]);
+  const postsRef = useRef<FeedPost[]>([]);
+  postsRef.current = posts;
+  const openCommentsIdRef = useRef<string | null>(null);
+  openCommentsIdRef.current = commentsPostId;
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -261,72 +226,114 @@ export function App() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 2600);
   }, []);
 
-  const hydrateUserData = useCallback(async (user: ApiUser) => {
-    const [circleRes, feedRes, promptRes, prefsRes] = await Promise.all([
-      bitsApi.getCircle(),
-      bitsApi.getFeed(null, 15),
-      bitsApi.getTodayPrompt(),
-      bitsApi.getNotifPrefs(),
+  const loadCircle = useCallback(async (user: ApiUser) => {
+    const { friends: circle } = await bitsApi.getCircle();
+    setFriends([
+      apiUserToFriend(user, true),
+      ...circle.map((f) => ({
+        ...apiUserToFriend(f, false),
+        metViaNfcDate: f.metViaNfcDate,
+        mutualFriendIds: f.mutualFriendIds,
+      })),
     ]);
-
-    const youFriend = apiUserToFriend(user, true);
-    const circleFriends: Friend[] = circleRes.friends.map((f) => ({
-      ...apiUserToFriend(f, false),
-      metContext: f.metContext,
-      metViaNfcDate: f.metViaNfcDate,
-      mutualFriendIds: f.mutualFriendIds,
-    }));
-
-    setFriends([youFriend, ...circleFriends]);
-    setPosts(
-      feedRes.posts.map((p) => ({
-        ...p,
-        replies: p.replies ?? [],
-        commentsLoaded: false,
-      }))
-    );
-    setFeedCursor(feedRes.nextCursor);
-    setHasMoreFeed(feedRes.hasMore);
-    setNotifPrefs(prefsRes.prefs);
-
-    if (promptRes.prompt) {
-      setDailyPrompt({
-        id: promptRes.prompt.id,
-        dateLabel: 'Today',
-        question: promptRes.prompt.question,
-        triggeredAtLabel: 'Sent during awake hours',
-        windowMinutes: promptRes.prompt.windowMinutes,
-        awakeHoursLabel: '8 AM – 10 PM',
-        responses: promptRes.prompt.responses,
-      });
-      setPromptExpiresAt(Date.now() + promptRes.prompt.secondsRemaining * 1000);
-    } else {
-      // Explicitly clear stale prompt when switching users / fresh server (Fixes H-P2-5!)
-      setDailyPrompt({
-        id: '',
-        dateLabel: 'Today',
-        question: 'Waiting for today’s random 10-minute prompt…',
-        triggeredAtLabel: 'Sent during awake hours',
-        windowMinutes: 10,
-        awakeHoursLabel: '8 AM – 10 PM',
-        responses: [],
-      });
-      setPromptExpiresAt(0);
-    }
   }, []);
 
-  // Boot: check server mode, register SW, perform Hybrid PQ handshake, and restore session
+  const loadPrompt = useCallback(async () => {
+    const { prompt } = await bitsApi.getTodayPrompt();
+    setDailyPrompt(prompt && { id: prompt.id, question: prompt.question, responses: prompt.responses });
+    setPromptExpiresAt(prompt ? Date.now() + prompt.secondsRemaining * 1000 : 0);
+  }, []);
+
+  /** Puts the newest page on top of what is loaded, keeping comments that were already opened. */
+  const applyNewestPage = useCallback((page: Awaited<ReturnType<typeof bitsApi.getFeed>>) => {
+    const known = new Map(postsRef.current.map((p) => [p.id, p]));
+    const newest = page.posts.map((p) => ({
+      ...p,
+      replies: known.get(p.id)?.replies ?? [],
+      commentsLoaded: known.get(p.id)?.commentsLoaded ?? false,
+    }));
+    if (page.hasMore && page.posts.some((p) => known.has(p.id))) {
+      const oldestOnPage = Math.min(...page.posts.map((p) => p.createdAt ?? 0));
+      setPosts([...newest, ...postsRef.current.filter((p) => (p.createdAt ?? 0) < oldestOnPage)]);
+    } else {
+      setPosts(newest);
+      setFeedCursor(page.nextCursor);
+      setHasMoreFeed(page.hasMore);
+    }
+    setNewBitsReady(false);
+  }, []);
+
+  /** Looks for bits friends shared since. They wait behind a pill, so the feed never jumps under a thumb. */
+  const checkForNewBits = useCallback(async () => {
+    const page = await bitsApi.getFeed(null, FEED_PAGE);
+    const known = new Set(postsRef.current.map((p) => p.id));
+    if (!postsRef.current.some((p) => !p.isOlder) || page.posts.every((p) => known.has(p.id))) {
+      applyNewestPage(page);
+    } else {
+      setNewBitsReady(true);
+    }
+  }, [applyNewestPage]);
+
+  /** Changes one post wherever it is shown: in the feed and opened on its own. */
+  const changePost = useCallback((id: string, change: (post: FeedPost) => FeedPost) => {
+    setPosts((prev) => prev.map((p) => (p.id === id ? change(p) : p)));
+    setViewingOriginalPost((prev) => (prev?.id === id ? change(prev) : prev));
+  }, []);
+
+  const removePost = useCallback((id: string) => {
+    setPosts((prev) => prev.filter((p) => p.id !== id));
+    setViewingOriginalPost((prev) => (prev?.id === id ? null : prev));
+    setCommentsPostId((prev) => (prev === id ? null : prev));
+  }, []);
+
+  /** Fetches one post again, and its comments while they are open. */
+  const reloadPost = useCallback(
+    async (id: string) => {
+      const [{ post }, open] = await Promise.all([
+        bitsApi.getPost(id),
+        openCommentsIdRef.current === id ? bitsApi.getComments(id) : null,
+      ]).catch((err: unknown) => {
+        if (err instanceof BitsApiError && err.status === 404) removePost(id);
+        throw err;
+      });
+      changePost(id, (p) => ({
+        ...post,
+        replies: open?.comments ?? p.replies,
+        commentsLoaded: open ? true : p.commentsLoaded,
+      }));
+    },
+    [changePost, removePost]
+  );
+
+  const refreshAll = useCallback(
+    async (user: ApiUser) => {
+      lastRefreshRef.current = Date.now();
+      await Promise.all([loadCircle(user), loadPrompt(), checkForNewBits()]);
+    },
+    [loadCircle, loadPrompt, checkForNewBits]
+  );
+
+  const hydrateUserData = useCallback(
+    async (user: ApiUser) => {
+      const [page, { prefs }] = await Promise.all([
+        bitsApi.getFeed(null, FEED_PAGE),
+        bitsApi.getNotifPrefs(),
+        loadCircle(user),
+        loadPrompt(),
+      ]);
+      applyNewestPage(page);
+      setNotifPrefs(prefs);
+      lastRefreshRef.current = Date.now();
+    },
+    [loadCircle, loadPrompt, applyNewestPage]
+  );
+
+  // Boot: register the service worker and restore the session
   useEffect(() => {
     void registerBitsServiceWorker();
-    fetch('/healthz', { cache: 'no-store' })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((h: { demoEnabled?: boolean } | null) => {
-        if (h && typeof h.demoEnabled === 'boolean') setDemoEnabled(h.demoEnabled);
-      })
-      .catch(() => {});
-
-    establishPqcSession()
-      .then((s) => setPqcKeyId(s.keyId))
+    bitsApi
+      .health()
+      .then((h) => setFirstAccount(h.firstAccount === true))
       .catch(() => {});
 
     bitsApi
@@ -357,13 +364,38 @@ export function App() {
         const res = await bitsApi.pollLive(since);
         if (!active) return;
 
-        if (liveCursorRef.current && liveCursorRef.current.version !== res.version) {
-          // Version changed cleanly across server restart! Show non-blocking reload pill.
-          setUpdateBannerVersion(res.version);
+        const before = liveCursorRef.current;
+        if (
+          (before && before.version !== res.version) ||
+          res.events.some((e) => e.type === 'hub.update_ready')
+        ) {
+          setUpdateReady(true);
         }
-        if (res.events.some((e) => e.type === 'hub.update_ready')) {
-          setUpdateBannerVersion(res.version);
+        const happened = new Set(res.events.map((e) => e.type));
+        const newFriend = happened.has('circle.connected');
+        const changed = new Set<string>();
+        for (const { type, payload } of res.events) {
+          const postId = String(payload?.postId);
+          if (type === 'post.deleted') {
+            if (openCommentsIdRef.current === postId) showToast('This post was deleted');
+            removePost(postId);
+          }
+          if (type === 'post.updated' || type === 'post.comments') changed.add(postId);
         }
+        if (before && res.reset) await refreshAll(currentUser);
+        else {
+          const shown = postsRef.current.map((p) => p.id).concat(openCommentsIdRef.current ?? []);
+          await Promise.allSettled(shown.filter((id) => changed.has(id)).map(reloadPost));
+          if (newFriend) await loadCircle(currentUser);
+          if (newFriend || res.events.some((e) => e.type === 'feed.new_post' && e.payload?.authorId !== currentUser.id)) {
+            await checkForNewBits();
+          }
+          if (happened.has('prompt.triggered')) {
+            await loadPrompt();
+            showToast('Daily Prompt · 10 minutes to answer');
+          }
+        }
+        // Only now: after a failed request the same events are handled again
         liveCursorRef.current = { bootId: res.bootId, seq: res.seq, version: res.version };
       } catch {
         // Silent retry on disconnect / restart drain
@@ -374,24 +406,20 @@ export function App() {
       }
     };
 
-    timer = window.setTimeout(poll, 2500);
+    void poll();
+
+    // Coming back to the app after a while: catch up right away, comment counts included
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible' || Date.now() - lastRefreshRef.current < 20_000) return;
+      refreshAll(currentUser).catch(() => {});
+    };
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       active = false;
       if (timer) window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [currentUser]);
-
-  // Single-shot expiry timer (ZERO 1Hz re-renders on App! Fixes F8)
-  useEffect(() => {
-    const remainingMs = promptExpiresAt - Date.now();
-    if (remainingMs <= 0) {
-      setPromptWindowOpen(false);
-      return;
-    }
-    setPromptWindowOpen(true);
-    const id = window.setTimeout(() => setPromptWindowOpen(false), remainingMs);
-    return () => window.clearTimeout(id);
-  }, [promptExpiresAt]);
+  }, [currentUser, loadCircle, loadPrompt, checkForNewBits, refreshAll, reloadPost, removePost, showToast]);
 
   const friendsMap = useMemo(() => {
     const map: Record<string, Friend> = {};
@@ -405,6 +433,28 @@ export function App() {
 
   // Feed slides: [Today's bits] -> ["You're all caught up" checkpoint] -> [Older posts]
   const caughtUpSlideIdx = todayPosts.length;
+
+  // Posts can appear or vanish above the one in view: keep that one in place
+  useLayoutEffect(() => {
+    const before = slideIdsRef.current;
+    const slideIds = [...todayPosts.map((p) => p.id), CAUGHT_UP, ...olderPosts.map((p) => p.id)];
+    slideIdsRef.current = slideIds;
+    const el = feedRef.current;
+    const at = prevSlideRef.current;
+    if (!el || (at === 0 && before[0] === CAUGHT_UP)) return; // nothing today yet: show what comes in
+    const now = slideIds.indexOf(before[at]);
+    if (now === -1 || now === at) return;
+    prevSlideRef.current = now;
+    setActiveSlideIndex(now);
+    el.scrollTo({ top: now * el.clientHeight, behavior: 'instant' });
+  }, [todayPosts, olderPosts]);
+
+  // The feed starts at the top again after another tab
+  useEffect(() => {
+    if (activeTab === 'today') return;
+    prevSlideRef.current = 0;
+    setActiveSlideIndex(0);
+  }, [activeTab]);
   const totalSlides = todayPosts.length + 1 + olderPosts.length;
   const mountedWindow = useMemo(
     () => getMountWindow(activeSlideIndex, totalSlides, 2),
@@ -424,7 +474,7 @@ export function App() {
     if (hasMoreFeed && !loadingMoreFeed && feedCursor && activeSlideIndex >= totalSlides - 3) {
       setLoadingMoreFeed(true);
       bitsApi
-        .getFeed(feedCursor, 15)
+        .getFeed(feedCursor, FEED_PAGE)
         .then((res) => {
           setPosts((prev) => {
             const seen = new Set(prev.map((x) => x.id));
@@ -442,7 +492,7 @@ export function App() {
   }, [activeSlideIndex, todayPosts, olderPosts, hasMoreFeed, loadingMoreFeed, feedCursor, totalSlides]);
 
   const hasUserAnsweredPrompt = currentUser
-    ? dailyPrompt.responses.some((r) => r.authorId === currentUser.id)
+    ? Boolean(dailyPrompt?.responses.some((r) => r.authorId === currentUser.id))
     : false;
 
   // Stable memoized callbacks so React.memo(FeedCard) avoids re-renders at 120Hz (Fixes M-P2-2!)
@@ -531,34 +581,27 @@ export function App() {
     const wasToday = activeTab === 'today';
     setActiveTab(next);
     setDockVisible(true);
-    if (next === 'today') {
-      setActiveSlideIndex(0);
-      prevSlideRef.current = 0;
-      if (wasToday) {
-        feedRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
-      }
-    }
+    if (next === 'today' && wasToday) snapToSlide(0);
   };
 
   // Lazy-load comments ONLY when user taps the comments button (supports pushed Original Bit too! Fixes F10)
   const handleOpenComments = useCallback(async (post: FeedPost) => {
     setCommentsPostId(post.id);
-    if (post.commentsLoaded) return;
-    setCommentsLoading(true);
+    setCommentsLoading(!post.commentsLoaded);
     try {
-      const res = await bitsApi.getComments(post.id);
-      const apply = (p: FeedPost) =>
-        p.id === post.id
-          ? { ...p, replies: res.comments, commentCount: res.comments.length, commentsLoaded: true }
-          : p;
-      setPosts((prev) => prev.map(apply));
-      setViewingOriginalPost((prev) => (prev ? apply(prev) : null));
+      const { comments } = await bitsApi.getComments(post.id);
+      changePost(post.id, (p) => ({
+        ...p,
+        replies: comments,
+        commentCount: comments.length,
+        commentsLoaded: true,
+      }));
     } catch {
       showToast('Could not load comments');
     } finally {
       setCommentsLoading(false);
     }
-  }, [showToast]);
+  }, [changePost, showToast]);
 
   const handleAddFeedReply = async (
     postId: string,
@@ -576,17 +619,11 @@ export function App() {
         audioBars: reply.audioBars,
         gif: reply.gif,
       });
-      const apply = (p: FeedPost) =>
-        p.id === postId
-          ? {
-              ...p,
-              replies: [...p.replies, res.comment],
-              commentCount: (p.commentCount ?? p.replies.length) + 1,
-              commentsLoaded: true,
-            }
-          : p;
-      setPosts((prev) => prev.map(apply));
-      setViewingOriginalPost((prev) => (prev ? apply(prev) : null));
+      changePost(postId, (p) =>
+        p.replies.some((r) => r.id === res.comment.id) // the live update was faster
+          ? p
+          : { ...p, replies: [...p.replies, res.comment], commentCount: (p.commentCount ?? p.replies.length) + 1 }
+      );
       return true;
     } catch (err: unknown) {
       showToast(err instanceof Error ? err.message : 'Could not send your comment');
@@ -596,7 +633,7 @@ export function App() {
 
   /** Puts a post that was just shared at the top of the feed and shows it. */
   const showOwnNewPost = (post: FeedPost, message: string) => {
-    setPosts((prev) => [{ ...post, replies: [], commentsLoaded: true }, ...prev]);
+    setPosts((prev) => [{ ...post, replies: [] }, ...prev.filter((p) => p.id !== post.id)]);
     setActiveTab('today');
     setDockVisible(true);
     window.setTimeout(() => snapToSlide(0), 60);
@@ -714,32 +751,20 @@ export function App() {
     }
   }, [posts, showToast]);
 
-  const triggerSimulatedPromptPush = async () => {
-    playNfcSuccessChime();
-    setPushBannerVisible(true);
-    if (pushTimerRef.current) window.clearTimeout(pushTimerRef.current);
-    pushTimerRef.current = window.setTimeout(() => setPushBannerVisible(false), 5500);
+  const openPromptViewer = () => {
+    playSoftTap();
+    setPromptViewerIndex(0);
+    loadPrompt().catch(() => {}); // friends may have answered since
+  };
 
+  const showNewBits = async () => {
+    playSoftTap();
     try {
-      await bitsApi.triggerPrompt();
-      const refreshed = await bitsApi.getTodayPrompt();
-      if (refreshed.prompt) {
-        setDailyPrompt({
-          id: refreshed.prompt.id,
-          dateLabel: 'Today',
-          question: refreshed.prompt.question,
-          triggeredAtLabel: 'Just triggered',
-          windowMinutes: refreshed.prompt.windowMinutes,
-          awakeHoursLabel: '8 AM – 10 PM',
-          responses: refreshed.prompt.responses,
-        });
-        setPromptExpiresAt(Date.now() + refreshed.prompt.secondsRemaining * 1000);
-        return;
-      }
+      applyNewestPage(await bitsApi.getFeed(null, FEED_PAGE));
+      window.setTimeout(() => snapToSlide(0), 60);
     } catch {
-      // Non-admin preview still shows local notification banner cleanly
+      showToast('Could not load the new bits');
     }
-    setPromptExpiresAt(Date.now() + 600_000);
   };
 
   // Fixes F2 & H-P2-3: upload real captured media & persist Daily Prompt answer/reply to server!
@@ -747,8 +772,9 @@ export function App() {
     mediaType: 'photo' | 'video';
     mediaUrl?: string;
     videoUrl?: string;
+    durationSec?: number;
   }): Promise<boolean> => {
-    if (!promptCaptureCtx || !currentUser) return false;
+    if (!promptCaptureCtx || !dailyPrompt) return false;
     try {
       const [photoUp, videoUp] = await Promise.all([
         uploadLocalMediaIfNeeded(payload.mediaUrl, 'photo'),
@@ -759,13 +785,10 @@ export function App() {
         const res = await bitsApi.postPromptResponse(dailyPrompt.id, {
           mediaType: payload.mediaType,
           mediaKey: photoUp.mediaKey,
-          mediaUrl: photoUp.mediaUrl,
           videoKey: videoUp.mediaKey,
-          videoUrl: videoUp.mediaUrl,
-          durationSec: payload.mediaType === 'video' ? 10 : undefined,
+          durationSec: payload.durationSec && Math.max(1, Math.round(payload.durationSec)),
         });
-        const newResp: PromptResponse = res.response;
-        setDailyPrompt((prev) => ({ ...prev, responses: [newResp, ...prev.responses] }));
+        setDailyPrompt((prev) => prev && { ...prev, responses: [res.response, ...prev.responses] });
         setPromptViewerIndex(0);
         showToast('Moment posted · Not added to your profile');
       } else {
@@ -773,17 +796,18 @@ export function App() {
         const res = await bitsApi.postPromptVisualReply(targetId, {
           mediaType: payload.mediaType,
           mediaKey: photoUp.mediaKey,
-          mediaUrl: photoUp.mediaUrl,
           videoKey: videoUp.mediaKey,
-          videoUrl: videoUp.mediaUrl,
         });
-        setDailyPrompt((prev) => ({
-          ...prev,
-          responses: prev.responses.map((r) =>
-            r.id === targetId ? { ...r, visualReplies: [...r.visualReplies, res.reply] } : r
-          ),
-        }));
-        showToast('Visual reply sent · Deletes at next prompt');
+        setDailyPrompt(
+          (prev) =>
+            prev && {
+              ...prev,
+              responses: prev.responses.map((r) =>
+                r.id === targetId ? { ...r, visualReplies: [...r.visualReplies, res.reply] } : r
+              ),
+            }
+        );
+        showToast('Reply sent · Deletes at next prompt');
       }
       return true;
     } catch (err: unknown) {
@@ -792,36 +816,54 @@ export function App() {
     }
   };
 
-  const handleUpdateOwnBio = async (nextBio: string) => {
-    if (!currentUser) return;
+  const handleUpdateOwnProfile = async (changes: { bio: string; currentVibe: string }): Promise<boolean> => {
     try {
-      const { user } = await bitsApi.updateProfile({ bio: nextBio });
+      const { user } = await bitsApi.updateProfile(changes);
       setCurrentUser(user);
-      setFriends((prev) => prev.map((f) => (f.id === user.id ? { ...f, bio: user.bio } : f)));
-      showToast('Profile bio updated');
+      setFriends((prev) =>
+        prev.map((f) => (f.id === user.id ? { ...f, bio: user.bio, currentVibe: user.currentVibe } : f))
+      );
+      showToast('Profile updated');
+      return true;
     } catch {
-      showToast('Could not update bio');
+      showToast('Could not update your profile');
+      return false;
     }
   };
 
   const handleUpdateNotifPrefs = async (patch: Partial<NotificationPrefs>) => {
-    setNotifPrefs((prev) => ({ ...prev, ...patch }));
+    const before = notifPrefs;
+    setNotifPrefs({ ...before, ...patch });
     try {
       const { prefs } = await bitsApi.updateNotifPrefs(patch);
       setNotifPrefs(prefs);
     } catch {
+      setNotifPrefs(before);
       showToast('Could not save notification preference');
     }
   };
 
-  const handleExportAllData = () => {
+  const handleExportAllData = async () => {
     if (!currentUser) return;
+    showToast('Collecting your data…');
+    const yourPosts: FeedPost[] = [];
+    try {
+      let cursor: number | null = null;
+      do {
+        const page = await bitsApi.getPostsBy(currentUser.id, cursor, 30);
+        yourPosts.push(...page.posts);
+        cursor = page.nextCursor;
+      } while (cursor);
+    } catch {
+      showToast('Could not export your data. Try again.');
+      return;
+    }
     const bundle = {
       app: 'bits',
       exportedAt: new Date().toISOString(),
-      account: you,
-      circleCount: Math.max(0, friends.length - 1),
-      yourPosts: posts.filter((p) => p.authorId === currentUser.id),
+      account: currentUser,
+      circle: friends.filter((f) => !f.isYou).map((f) => ({ name: f.name, handle: f.handle })),
+      yourPosts,
     };
     const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -830,7 +872,7 @@ export function App() {
     a.download = `bits-data-export-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    showToast('Exported your data as JSON');
+    showToast(`Exported your account and ${yourPosts.length} ${yourPosts.length === 1 ? 'post' : 'posts'}`);
   };
 
   // Fixes H-P2-5: completely clear all user-scoped in-memory state on logout so zero data flashes to next user!
@@ -856,16 +898,10 @@ export function App() {
     setComposeContext(null);
     setStudioSession(null);
     setNotifPrefs(DEFAULT_PREFS);
-    setDailyPrompt({
-      id: '',
-      dateLabel: 'Today',
-      question: 'Waiting for today’s random 10-minute prompt…',
-      triggeredAtLabel: 'Sent during awake hours',
-      windowMinutes: 10,
-      awakeHoursLabel: '8 AM – 10 PM',
-      responses: [],
-    });
+    setDailyPrompt(null);
     setPromptExpiresAt(0);
+    setUpdateReady(false);
+    setNewBitsReady(false);
     setUnauthedScreen('auth');
     setAuthInitialMode('login');
   };
@@ -883,6 +919,11 @@ export function App() {
     showSettingsSheet ||
     promptCaptureCtx !== null ||
     commentsPostId !== null;
+
+  // Whatever lies under another screen must not play or make sound
+  const originalPostCovered =
+    hasSheetOpen || viewingFriendId !== null || promptViewerIndex !== null || studioSession !== null;
+  const feedCovered = originalPostCovered || viewingOriginalPost !== null;
 
   // ===========================================================================
   // BOOT / NFC INVITE / LANDING / AUTH GATES
@@ -937,6 +978,7 @@ export function App() {
         {unauthedScreen === 'landing' && !pendingSignupInvite ? (
           <LandingPage
             accentColor={darkMode ? activePalette.accentDark : activePalette.accentLight}
+            canCreateAccount={firstAccount || readWaitlistClaim() !== null}
             onGetStarted={() => {
               setAuthInitialMode('register');
               setUnauthedScreen('auth');
@@ -950,7 +992,7 @@ export function App() {
           <AuthView
             initialMode={authInitialMode}
             accentColor={darkMode ? activePalette.accentDark : activePalette.accentLight}
-            demoEnabled={demoEnabled}
+            firstAccount={firstAccount}
             inviteContext={pendingSignupInvite}
             onBackToLanding={() => {
               setPendingSignupInvite(null);
@@ -1021,32 +1063,16 @@ export function App() {
                   </span>
                 </button>
 
-                <PromptCountdownPill
-                  expiresAt={promptExpiresAt}
-                  hasUserAnswered={hasUserAnsweredPrompt}
-                  currentSlideIsDarkMedia={currentSlideIsDarkMedia}
-                  onOpen={() => {
-                    playSoftTap();
-                    setPromptViewerIndex(0);
-                  }}
-                />
+                {dailyPrompt && (
+                  <PromptCountdownPill
+                    expiresAt={promptExpiresAt}
+                    hasUserAnswered={hasUserAnsweredPrompt}
+                    currentSlideIsDarkMedia={currentSlideIsDarkMedia}
+                    onOpen={openPromptViewer}
+                  />
+                )}
 
                 <div className="pointer-events-auto flex items-center gap-1.5">
-                  <motion.button
-                    type="button"
-                    whileTap={{ scale: 0.9 }}
-                    onClick={triggerSimulatedPromptPush}
-                    title="Test random Daily Prompt push notification"
-                    aria-label="Test Daily Prompt notification"
-                    className={`w-9 h-9 rounded-full backdrop-blur-xl border flex items-center justify-center cursor-pointer transition-colors ${
-                      currentSlideIsDarkMedia
-                        ? 'bg-black/42 border-white/15 text-white'
-                        : 'bg-[var(--bg-card)]/82 border-[var(--separator)] text-[var(--label-secondary)] shadow-2xs'
-                    }`}
-                  >
-                    <Bell className="w-3.5 h-3.5" />
-                  </motion.button>
-
                   <motion.button
                     type="button"
                     whileTap={{ scale: 0.9 }}
@@ -1068,17 +1094,18 @@ export function App() {
 
               {/* Non-blocking graceful update reload pill (GC Hub live version_changed pattern) */}
               <AnimatePresence>
-                {updateBannerVersion && (
+                {(updateReady || newBitsReady) && (
                   <motion.button
+                    key={updateReady ? 'update' : 'new-bits'}
                     type="button"
                     initial={{ opacity: 0, y: -16 }}
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: -16 }}
-                    onClick={() => window.location.reload()}
+                    onClick={() => (updateReady ? window.location.reload() : void showNewBits())}
                     className="absolute top-14 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] text-[12px] font-bold flex items-center gap-1.5 shadow-lg cursor-pointer"
                   >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    <span>New bits v{updateBannerVersion} ready · Tap to reload</span>
+                    {updateReady ? <RefreshCw className="w-3.5 h-3.5" /> : <ArrowUp className="w-3.5 h-3.5" />}
+                    <span>{updateReady ? 'New version · Tap to reload' : 'New bits'}</span>
                   </motion.button>
                 )}
               </AnimatePresence>
@@ -1096,6 +1123,7 @@ export function App() {
                         post={post}
                         friendsMap={friendsMap}
                         isActive={activeSlideIndex === idx}
+                        covered={feedCovered}
                         dockVisible={dockVisible}
                         showSwipeHint={idx === 0 && activeSlideIndex === 0}
                         onSelectFriend={handleSelectFriend}
@@ -1122,8 +1150,12 @@ export function App() {
                     </h2>
                     <p className="text-[14.5px] text-[var(--label-secondary)] leading-relaxed mt-2 max-w-[245px]">
                       {todayPosts.length === 0
-                        ? 'Your circle is quiet today. Connect via NFC in Circle or share the first bit.'
-                        : `That's all ${todayPosts.length} bits from today. Put your phone down and enjoy the day.`}
+                        ? friends.length > 1
+                          ? 'Your circle is quiet today. Share the first bit.'
+                          : 'No one is in your circle yet. Add a friend in Circle, or share your first bit.'
+                        : `That's ${
+                            todayPosts.length === 1 ? 'the one bit' : `all ${todayPosts.length} bits`
+                          } from today. Put your phone down and enjoy the day.`}
                     </p>
                   </div>
 
@@ -1155,6 +1187,7 @@ export function App() {
                           post={post}
                           friendsMap={friendsMap}
                           isActive={activeSlideIndex === slideIdx}
+                          covered={feedCovered}
                           dockVisible={dockVisible}
                           onSelectFriend={handleSelectFriend}
                           onOpenComments={handleOpenComments}
@@ -1213,7 +1246,7 @@ export function App() {
                   Circle
                 </h1>
                 <span className="text-[12px] font-medium text-[var(--label-tertiary)]">
-                  {Math.max(0, friends.length - 1)} in person
+                  {friends.length === 2 ? '1 friend' : `${Math.max(0, friends.length - 1)} friends`}
                 </span>
               </header>
               <div
@@ -1236,12 +1269,11 @@ export function App() {
               <ProfileView
                 profile={you}
                 friendsMap={friendsMap}
-                posts={posts}
                 isOwnProfile
                 onSelectFriend={(fid) => setViewingFriendId(fid)}
                 onOpenSettings={() => setShowSettingsSheet(true)}
-                onUpdateBio={handleUpdateOwnBio}
-                onExportAllData={handleExportAllData}
+                onUpdateProfile={handleUpdateOwnProfile}
+                onExportAllData={() => void handleExportAllData()}
                 onShowToast={showToast}
                 onScrollDirection={(dir, atTop) => {
                   if (atTop || dir === 'up') setDockVisible(true);
@@ -1300,37 +1332,6 @@ export function App() {
           </nav>
         </motion.div>
 
-        {/* Simulated iOS/Android Push Notification Banner (whole bits logo!) */}
-        <AnimatePresence>
-          {pushBannerVisible && (
-            <motion.button
-              type="button"
-              initial={{ opacity: 0, y: -90, scale: 0.94 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: -90, scale: 0.94 }}
-              transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-              onClick={() => {
-                setPushBannerVisible(false);
-                setPromptViewerIndex(0);
-              }}
-              className="absolute top-2.5 left-3 right-3 z-[65] safe-top glass-pill rounded-[24px] px-3.5 py-3 flex items-center gap-3 text-left cursor-pointer"
-            >
-              <span className="w-11 h-11 rounded-[13px] bg-[#000000] text-[#f2f2f5] border border-white/12 flex items-center justify-center shrink-0 shadow-xs">
-                <BitsWordmark logoId="inline-i" fontSize={13.5} accentColor={activePalette.accentDark} />
-              </span>
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12.5px] font-bold text-[var(--label-primary)]">bits</span>
-                  <span className="text-[11px] text-[var(--label-tertiary)]">now</span>
-                </div>
-                <p className="text-[13.5px] text-[var(--label-primary)] leading-snug mt-0.5">
-                  Time to share a bit of yourself — 10 minutes left
-                </p>
-              </div>
-            </motion.button>
-          )}
-        </AnimatePresence>
-
         {/* Pushed Original Post View when tapping in-circle Video Reply */}
         <AnimatePresence>
           {viewingOriginalPost && (
@@ -1365,6 +1366,7 @@ export function App() {
                 post={viewingOriginalPost}
                 friendsMap={friendsMap}
                 isActive
+                covered={originalPostCovered}
                 dockVisible={false}
                 onSelectFriend={(fid) => setViewingFriendId(fid)}
                 onOpenComments={handleOpenComments}
@@ -1400,7 +1402,6 @@ export function App() {
               <ProfileView
                 profile={friendsMap[viewingFriendId]}
                 friendsMap={friendsMap}
-                posts={posts}
                 isOwnProfile={viewingFriendId === currentUser.id}
                 onBack={() => setViewingFriendId(null)}
                 onSelectFriend={(fid) => setViewingFriendId(fid)}
@@ -1412,7 +1413,7 @@ export function App() {
 
         {/* Frosted Toast */}
         <AnimatePresence>
-          {toast && !pushBannerVisible && (
+          {toast && (
             <motion.div
               initial={{ opacity: 0, y: -18, scale: 0.92 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -1429,13 +1430,14 @@ export function App() {
 
         {/* Daily Prompt Viewer */}
         <AnimatePresence>
-          {promptViewerIndex !== null && (
+          {promptViewerIndex !== null && dailyPrompt && (
             <DailyPromptViewer
               prompt={dailyPrompt}
               initialIndex={promptViewerIndex}
               friendsMap={friendsMap}
               hasUserAnswered={hasUserAnsweredPrompt}
               expiresAt={promptExpiresAt}
+              covered={promptCaptureCtx !== null}
               onClose={() => setPromptViewerIndex(null)}
               onSelectFriend={(fid) => setViewingFriendId(fid)}
               onOpenPromptAnswer={() => setPromptCaptureCtx({ mode: 'answer' })}
@@ -1453,7 +1455,7 @@ export function App() {
 
         {/* Daily Prompt Capture */}
         <AnimatePresence>
-          {promptCaptureCtx && (
+          {promptCaptureCtx && dailyPrompt && (
             <PromptAnswerSheet
               mode={promptCaptureCtx.mode}
               targetFriendName={
@@ -1463,8 +1465,11 @@ export function App() {
               }
               question={dailyPrompt.question}
               expiresAt={promptExpiresAt}
-              demoEnabled={demoEnabled}
               onClose={() => setPromptCaptureCtx(null)}
+              onSeeAnswers={() => {
+                setPromptCaptureCtx(null);
+                openPromptViewer();
+              }}
               onCaptureComplete={(payload) => handlePromptCaptureComplete(payload)}
             />
           )}
@@ -1475,7 +1480,7 @@ export function App() {
           {activeCommentsPost && (
             <CommentsSheet
               authorFirstName={
-                activeCommentsAuthor?.isYou ? 'your' : activeCommentsAuthor?.firstName ?? 'this'
+                activeCommentsAuthor?.isYou ? 'your' : activeCommentsAuthor?.firstName ?? 'your friend'
               }
               replies={activeCommentsPost.replies}
               loading={commentsLoading}
@@ -1514,29 +1519,13 @@ export function App() {
         <AnimatePresence>
           {showSettingsSheet && (
             <SettingsSheet
-              darkMode={darkMode}
-              promptWindowOpen={promptWindowOpen}
-              pqcKeyId={pqcKeyId}
+              appearance={appearance}
               isAdmin={currentUser.role === 'admin'}
               notifPrefs={notifPrefs}
               onUpdateNotifPrefs={(p) => void handleUpdateNotifPrefs(p)}
               onClose={() => setShowSettingsSheet(false)}
-              onToggleDark={() => setSurfaceMode((m) => (m === 'light' ? 'oled' : 'light'))}
-              onTriggerPrivacyShieldDemo={() => {
-                setPrivacyShieldDemo(true);
-                window.setTimeout(() => setPrivacyShieldDemo(false), 2600);
-              }}
-              onSimulatePromptPush={() => void triggerSimulatedPromptPush()}
-              onTogglePromptWindowState={() => {
-                if (promptWindowOpen) {
-                  setPromptExpiresAt(Date.now() - 1000);
-                  showToast('10-min window ended — now "See answers" only');
-                } else {
-                  setPromptExpiresAt(Date.now() + 600_000);
-                  showToast('Reset 10:00 Daily Prompt window');
-                }
-              }}
-              onExportAllData={handleExportAllData}
+              onChooseAppearance={chooseAppearance}
+              onExportAllData={() => void handleExportAllData()}
               onLogout={() => void handleLogout()}
               onShowToast={showToast}
             />
@@ -1574,25 +1563,6 @@ export function App() {
           )}
         </AnimatePresence>
 
-        {/* Screenshot Protection Privacy Shield Demo */}
-        <AnimatePresence>
-          {privacyShieldDemo && (
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              className="absolute inset-0 z-[80] bg-black/75 backdrop-blur-2xl flex flex-col items-center justify-center text-white px-8 text-center"
-            >
-              <div className="w-16 h-16 rounded-full bg-white/15 flex items-center justify-center mb-4">
-                <Shield className="w-8 h-8 text-[var(--warm-accent-dark)]" />
-              </div>
-              <h3 className="font-display text-[22px] font-bold">Privacy Shield Active</h3>
-              <p className="text-[14px] text-white/75 leading-relaxed mt-2">
-                Screenshots and unauthorized saves are blocked on your friends&apos; bits.
-              </p>
-            </motion.div>
-          )}
-        </AnimatePresence>
       </div>
     </MobileShell>
   );

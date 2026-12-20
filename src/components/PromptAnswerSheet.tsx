@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import { Camera, Clock, Flame, Loader2, Video, X } from 'lucide-react';
-import { downscaleImageTo720p, readCapturedVideo } from '../utils/mediaAuth';
+import { downscaleImageTo720p, readCapturedVideo, videoLimitReason } from '../utils/mediaAuth';
 import {
   canUseInlineCamera,
   InlineCameraCaptureResult,
@@ -15,12 +15,13 @@ interface PromptAnswerSheetProps {
   targetFriendName?: string;
   question: string;
   expiresAt: number;
-  demoEnabled?: boolean;
   onClose: () => void;
+  onSeeAnswers: () => void;
   onCaptureComplete: (payload: {
     mediaType: 'photo' | 'video';
     mediaUrl?: string;
     videoUrl?: string;
+    durationSec?: number;
   }) => Promise<boolean | void> | boolean | void;
 }
 
@@ -34,7 +35,7 @@ function formatCountdown(totalSec: number): string {
  * Pure In-The-Moment Daily Prompt Capture:
  * - Live Camera ONLY (Photo or Video)
  * - ZERO captions/notes, ZERO library imports, ZERO editing tools
- * - Extracts signed 720p poster for captured video (works cleanly on production servers without demo assets! Fixes H-P2-3)
+ * - Answers close with the 10-minute window, even while this sheet is open; replies do not
  * - Runs its own local 1Hz countdown while mounted (Fixes M-P2-5)
  */
 export const PromptAnswerSheet: React.FC<PromptAnswerSheetProps> = ({
@@ -42,13 +43,15 @@ export const PromptAnswerSheet: React.FC<PromptAnswerSheetProps> = ({
   targetFriendName,
   question,
   expiresAt,
-  demoEnabled = false,
   onClose,
+  onSeeAnswers,
   onCaptureComplete,
 }) => {
   const [mediaType, setMediaType] = useState<'photo' | 'video'>('photo');
   const [capturedUrl, setCapturedUrl] = useState<string | undefined>(undefined);
   const [capturedVideoUrl, setCapturedVideoUrl] = useState<string | undefined>(undefined);
+  const [capturedSec, setCapturedSec] = useState<number | undefined>(undefined);
+  const [problem, setProblem] = useState<string | null>(null);
   const [inlineCamOpen, setInlineCamOpen] = useState<boolean>(() => canUseInlineCamera());
   const [submitting, setSubmitting] = useState(false);
   const [secondsRemaining, setSecondsRemaining] = useState(() =>
@@ -65,16 +68,23 @@ export const PromptAnswerSheet: React.FC<PromptAnswerSheetProps> = ({
   }, [expiresAt]);
 
   const hasCaptured = Boolean(capturedUrl || capturedVideoUrl);
+  const tooLate = mode === 'answer' && secondsRemaining === 0 && !submitting;
 
   const handleCameraCapture = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setProblem(null);
     if (file.type.startsWith('video/')) {
-      const videoObjUrl = URL.createObjectURL(file);
-      const { posterUrl } = await readCapturedVideo(file);
-      setCapturedVideoUrl(videoObjUrl);
-      setCapturedUrl(posterUrl);
-      setMediaType('video');
+      const { posterUrl, durationSec } = await readCapturedVideo(file);
+      const reason = videoLimitReason(file, durationSec);
+      if (reason) {
+        setProblem(reason);
+      } else {
+        setCapturedVideoUrl(URL.createObjectURL(file));
+        setCapturedUrl(posterUrl);
+        setCapturedSec(durationSec);
+        setMediaType('video');
+      }
     } else {
       setCapturedUrl(await downscaleImageTo720p(file));
       setCapturedVideoUrl(undefined);
@@ -88,17 +98,7 @@ export const PromptAnswerSheet: React.FC<PromptAnswerSheetProps> = ({
     setMediaType(res.kind);
     setCapturedUrl(res.mediaUrl || undefined);
     setCapturedVideoUrl(res.kind === 'video' ? res.videoUrl : undefined);
-  };
-
-  const handleSimulateInMomentCapture = () => {
-    playSoftTap();
-    if (mediaType === 'video') {
-      setCapturedUrl('/photos-720p/prompt-walk.jpg');
-      setCapturedVideoUrl('/videos-720p/walk-720p.mp4');
-    } else {
-      setCapturedUrl('/photos-720p/prompt-coffee.jpg');
-      setCapturedVideoUrl(undefined);
-    }
+    setCapturedSec(res.kind === 'video' ? res.durationSec : undefined);
   };
 
   const handleSend = async () => {
@@ -110,6 +110,7 @@ export const PromptAnswerSheet: React.FC<PromptAnswerSheetProps> = ({
         mediaType,
         mediaUrl: capturedUrl,
         videoUrl: capturedVideoUrl,
+        durationSec: mediaType === 'video' ? capturedSec : undefined,
       });
       if (ok !== false) {
         onClose();
@@ -176,137 +177,150 @@ export const PromptAnswerSheet: React.FC<PromptAnswerSheetProps> = ({
           </h3>
         </div>
 
-        {!hasCaptured && inlineCamOpen ? (
-          <InlineCameraViewfinder
-            mode={mediaType}
-            maxVideoSec={15}
-            onCapture={handleInlineCapture}
-            onFallbackNativeCamera={() => {
-              setInlineCamOpen(false);
-              cameraInputRef.current?.click();
-            }}
-          />
+        {tooLate ? (
+          <div className="rounded-[24px] bg-white/[0.07] border border-white/12 px-6 py-8 text-center space-y-4">
+            <Clock className="w-6 h-6 text-[var(--warm-accent-dark)] mx-auto" />
+            <div className="space-y-1">
+              <p className="text-[15px] font-semibold text-white">The 10 minutes are up</p>
+              <p className="text-[12.5px] text-white/60 leading-snug">
+                You can still look at your friends&apos; answers and reply with a photo or video.
+              </p>
+            </div>
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.96 }}
+              onClick={onSeeAnswers}
+              className="w-full h-11 rounded-full bg-white text-[#141413] text-[14px] font-bold cursor-pointer"
+            >
+              See answers
+            </motion.button>
+          </div>
         ) : (
-          <div className="relative rounded-[24px] overflow-hidden aspect-[4/3] bg-black border border-white/12 flex flex-col items-center justify-center">
-            {hasCaptured ? (
-              mediaType === 'video' && capturedVideoUrl ? (
-                <video
-                  src={capturedVideoUrl}
-                  poster={capturedUrl}
-                  muted
-                  loop
-                  playsInline
-                  autoPlay
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                capturedUrl && (
-                  <img src={capturedUrl} alt="Captured moment" className="w-full h-full object-cover" />
-                )
-              )
+          <>
+            {!hasCaptured && inlineCamOpen ? (
+              <InlineCameraViewfinder
+                mode={mediaType}
+                maxVideoSec={15}
+                onCapture={handleInlineCapture}
+                onFallbackNativeCamera={() => {
+                  setInlineCamOpen(false);
+                  cameraInputRef.current?.click();
+                }}
+              />
             ) : (
-              <div className="text-center px-6 space-y-2">
-                <div className="w-12 h-12 rounded-full bg-white/10 text-white/80 flex items-center justify-center mx-auto">
-                  {mediaType === 'video' ? <Video className="w-5 h-5" /> : <Camera className="w-5 h-5" />}
-                </div>
-                <p className="text-[13.5px] font-semibold text-white">Live Camera Only</p>
-                <p className="text-[12px] text-white/55 leading-snug">
-                  No notes, no filters, no library picks — just this moment.
-                </p>
+              <div className="relative rounded-[24px] overflow-hidden aspect-[4/3] bg-black border border-white/12 flex flex-col items-center justify-center">
+                {hasCaptured ? (
+                  mediaType === 'video' && capturedVideoUrl ? (
+                    <video
+                      src={capturedVideoUrl}
+                      poster={capturedUrl}
+                      muted
+                      loop
+                      playsInline
+                      autoPlay
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    capturedUrl && (
+                      <img src={capturedUrl} alt="Captured moment" className="w-full h-full object-cover" />
+                    )
+                  )
+                ) : (
+                  <div className="text-center px-6 space-y-2">
+                    <div className="w-12 h-12 rounded-full bg-white/10 text-white/80 flex items-center justify-center mx-auto">
+                      {mediaType === 'video' ? <Video className="w-5 h-5" /> : <Camera className="w-5 h-5" />}
+                    </div>
+                    <p className="text-[13.5px] font-semibold text-white">Live Camera Only</p>
+                    <p className="text-[12px] text-white/55 leading-snug">
+                      No notes, no filters, no library picks — just this moment.
+                    </p>
+                  </div>
+                )}
+
+                {hasCaptured && !submitting && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playSoftTap();
+                      setCapturedUrl(undefined);
+                      setCapturedVideoUrl(undefined);
+                      if (canUseInlineCamera()) setInlineCamOpen(true);
+                    }}
+                    className="absolute top-3 right-3 px-2.5 py-1 rounded-full bg-black/60 backdrop-blur-md text-[11px] font-semibold text-white cursor-pointer"
+                  >
+                    Retake
+                  </button>
+                )}
               </div>
             )}
 
-            {hasCaptured && !submitting && (
-              <button
-                type="button"
-                onClick={() => {
-                  playSoftTap();
-                  setCapturedUrl(undefined);
-                  setCapturedVideoUrl(undefined);
-                  if (canUseInlineCamera()) setInlineCamOpen(true);
-                }}
-                className="absolute top-3 right-3 px-2.5 py-1 rounded-full bg-black/60 backdrop-blur-md text-[11px] font-semibold text-white cursor-pointer"
-              >
-                Retake
-              </button>
-            )}
-          </div>
-        )}
+            <div className="grid grid-cols-2 p-1 rounded-full bg-white/10">
+              {(['photo', 'video'] as const).map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => {
+                    playSoftTap();
+                    setMediaType(t);
+                    setCapturedUrl(undefined);
+                    setCapturedVideoUrl(undefined);
+                  }}
+                  className={`py-1.5 rounded-full text-[13px] font-semibold capitalize cursor-pointer transition-colors ${
+                    mediaType === t ? 'bg-white text-[#141413]' : 'text-white/65'
+                  }`}
+                >
+                  {t}
+                </button>
+              ))}
+            </div>
 
-        <div className="grid grid-cols-2 p-1 rounded-full bg-white/10">
-          {(['photo', 'video'] as const).map((t) => (
-            <button
-              key={t}
-              type="button"
-              disabled={submitting}
-              onClick={() => {
-                playSoftTap();
-                setMediaType(t);
-                setCapturedUrl(undefined);
-                setCapturedVideoUrl(undefined);
-              }}
-              className={`py-1.5 rounded-full text-[13px] font-semibold capitalize cursor-pointer transition-colors ${
-                mediaType === t ? 'bg-white text-[#141413]' : 'text-white/65'
-              }`}
-            >
-              {t}
-            </button>
-          ))}
-        </div>
+            <input
+              ref={cameraInputRef}
+              type="file"
+              accept={mediaType === 'video' ? 'video/*' : 'image/*'}
+              capture="environment"
+              onChange={handleCameraCapture}
+              className="hidden"
+            />
 
-        <input
-          ref={cameraInputRef}
-          type="file"
-          accept={mediaType === 'video' ? 'video/*' : 'image/*'}
-          capture="environment"
-          onChange={handleCameraCapture}
-          className="hidden"
-        />
-
-        {!hasCaptured ? (
-          <div className="space-y-2">
-            {!inlineCamOpen && (
+            {!hasCaptured ? (
+              <div className="space-y-2">
+                {!inlineCamOpen && (
+                  <motion.button
+                    type="button"
+                    whileTap={{ scale: 0.96 }}
+                    onClick={() => {
+                      if (canUseInlineCamera()) setInlineCamOpen(true);
+                      else cameraInputRef.current?.click();
+                    }}
+                    className="w-full h-12 rounded-full bg-white text-[#141413] text-[14.5px] font-bold flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    {mediaType === 'video' ? <Video className="w-4 h-4" /> : <Camera className="w-4 h-4" />}
+                    <span>{mediaType === 'video' ? 'Record Live Video' : 'Snap Live Photo'}</span>
+                  </motion.button>
+                )}
+                {problem && <p className="text-[12.5px] leading-snug text-white/75 text-center">{problem}</p>}
+              </div>
+            ) : (
               <motion.button
                 type="button"
+                disabled={submitting}
                 whileTap={{ scale: 0.96 }}
-                onClick={() => {
-                  if (canUseInlineCamera()) setInlineCamOpen(true);
-                  else cameraInputRef.current?.click();
-                }}
-                className="w-full h-12 rounded-full bg-white text-[#141413] text-[14.5px] font-bold flex items-center justify-center gap-2 cursor-pointer"
+                onClick={() => void handleSend()}
+                className="w-full h-12 rounded-full bg-[var(--warm-accent-dark)] text-[var(--warm-accent-dark-fg)] text-[15px] font-bold flex items-center justify-center gap-2 cursor-pointer shadow-md"
               >
-                {mediaType === 'video' ? <Video className="w-4 h-4" /> : <Camera className="w-4 h-4" />}
-                <span>{mediaType === 'video' ? 'Record Live Video' : 'Snap Live Photo'}</span>
+                {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>
+                  {submitting
+                    ? 'Uploading…'
+                    : mode === 'answer'
+                      ? 'Post Moment'
+                      : 'Send Visual Reply'}
+                </span>
               </motion.button>
             )}
-
-            {demoEnabled && (
-              <button
-                type="button"
-                onClick={handleSimulateInMomentCapture}
-                className="w-full py-1.5 text-[12px] font-medium text-white/55 hover:text-white/85 cursor-pointer"
-              >
-                Simulate instant {mediaType} capture (demo)
-              </button>
-            )}
-          </div>
-        ) : (
-          <motion.button
-            type="button"
-            disabled={submitting}
-            whileTap={{ scale: 0.96 }}
-            onClick={() => void handleSend()}
-            className="w-full h-12 rounded-full bg-[var(--warm-accent-dark)] text-[var(--warm-accent-dark-fg)] text-[15px] font-bold flex items-center justify-center gap-2 cursor-pointer shadow-md"
-          >
-            {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
-            <span>
-              {submitting
-                ? 'Uploading…'
-                : mode === 'answer'
-                  ? 'Post Moment'
-                  : 'Send Visual Reply'}
-            </span>
-          </motion.button>
+          </>
         )}
 
         <p className="text-[11px] text-white/45 text-center flex items-center justify-center gap-1.5 leading-snug">

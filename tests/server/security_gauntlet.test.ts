@@ -161,11 +161,23 @@ describe('Gauntlet Security & Persistence Regression Suite (C1-C5, H1-H7, M1-M5)
     const ryanDevId = sub.body.device.id;
     const ryanKey = sub.body.device.endpointKey;
 
-    // Maya cannot send test push to Ryan's device
+    // Maya cannot send test push to Ryan's device: it is an admin tool
     await request(srv.app)
       .post('/api/push/test')
       .set('Cookie', mayaCookies)
       .send({ id: ryanDevId })
+      .expect(403);
+
+    // and the admin account can only test its own devices
+    const mayaSub = await request(srv.app)
+      .post('/api/push/subscribe')
+      .set('Cookie', mayaCookies)
+      .send({ endpoint: `${endpoint}Maya`, keys: generateValidPushKeys() })
+      .expect(200);
+    await request(srv.app)
+      .post('/api/push/test')
+      .set('Cookie', ryanCookies)
+      .send({ id: mayaSub.body.device.id })
       .expect(404);
 
     // Maya cannot unsubscribe Ryan's endpoint

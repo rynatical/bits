@@ -13,7 +13,7 @@
   --separator: rgba(15, 23, 42, 0.085);
   --label-primary: #0f1115;
   --label-secondary: #5c6370;
-  --label-tertiary: #8d94a0;
+  --label-tertiary: #69707d;
 
   /* Primary interactive ink + dynamic active accent (default: Acid Lime) */
   --accent: #0f1115;
@@ -100,7 +100,7 @@
   --separator: rgba(15, 23, 42, 0.085);
   --label-primary: #0f1115;
   --label-secondary: #5c6370;
-  --label-tertiary: #8d94a0;
+  --label-tertiary: #69707d;
 
   --accent: #0f1115;
   --accent-fg: #ffffff;
@@ -110,6 +110,28 @@
   --danger: #dc2626;
   --shadow-card: 0 2px 14px rgba(15, 23, 42, 0.045), 0 0.5px 1px rgba(15, 23, 42, 0.05);
   --shadow-float: 0 12px 32px rgba(15, 23, 42, 0.11), 0 2px 6px rgba(15, 23, 42, 0.05);
+}
+
+:root {
+  color-scheme: dark;
+}
+:root[data-surface="light"] {
+  color-scheme: light;
+}
+
+/* The iPhone Home Screen app always writes its clock and battery in white over the page */
+@supports (-webkit-touch-callout: none) {
+  @media (display-mode: standalone) {
+    :root[data-surface="light"] body::before {
+      content: "";
+      position: fixed;
+      inset: 0 0 auto;
+      height: env(safe-area-inset-top, 0px);
+      background: rgba(0, 0, 0, 0.55);
+      z-index: 100;
+      pointer-events: none;
+    }
+  }
 }
 
 * {
