@@ -101,7 +101,7 @@ export const Overlay: React.FC<{
         onTapOutside?.();
       }}
       onPointerDown={(e) => e.stopPropagation()}
-      className={`fixed inset-0 z-[80] mx-auto w-full max-w-[430px] flex justify-center bg-black/55 backdrop-blur-xs text-[var(--label-primary)] ${className}`}
+      className={`fixed inset-0 z-[80] mx-auto w-full max-w-app flex justify-center bg-black/55 backdrop-blur-xs text-[var(--label-primary)] ${className}`}
     >
       {children}
     </motion.div>,

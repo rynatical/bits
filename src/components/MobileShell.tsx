@@ -1,4 +1,5 @@
 import React from 'react';
+import { MotionConfig } from 'framer-motion';
 import { SurfaceMode } from '../theme';
 
 interface MobileShellProps {
@@ -19,10 +20,12 @@ export const MobileShell: React.FC<MobileShellProps> = ({ children, surfaceMode 
         ? 'bg-[#0d0d0d]'
         : 'bg-[#e8eaee]';
   return (
-    <div className={`fixed inset-0 w-full h-full overflow-hidden flex items-center justify-center ${outerBg}`}>
-      <div className="relative w-full max-w-[430px] h-full overflow-hidden bg-[var(--bg-grouped)] text-[var(--label-primary)] shadow-[0_0_40px_rgba(0,0,0,0.08)]">
-        {children}
+    <MotionConfig reducedMotion="user">
+      <div className={`fixed inset-0 w-full h-full overflow-hidden flex items-center justify-center ${outerBg}`}>
+        <div className="relative w-full max-w-app h-full overflow-hidden bg-[var(--bg-grouped)] text-[var(--label-primary)] shadow-[0_0_40px_rgba(0,0,0,0.08)]">
+          {children}
+        </div>
       </div>
-    </div>
+    </MotionConfig>
   );
 };
