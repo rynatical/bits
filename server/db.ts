@@ -73,6 +73,17 @@ export function openBitsDatabase(dataDir: string): DatabaseSync {
       created_at INTEGER NOT NULL
     );
 
+    -- A new recovery code until somebody says that they saved it. Until then the one before works as well.
+    CREATE TABLE IF NOT EXISTS unsaved_recovery_codes (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      code_hash TEXT NOT NULL
+    );
+    -- A trigger, so that it also holds while an older version of bits runs on this database
+    CREATE TRIGGER IF NOT EXISTS recovery_code_changed AFTER UPDATE OF recovery_code_hash ON users
+    BEGIN
+      DELETE FROM unsaved_recovery_codes WHERE user_id = NEW.id;
+    END;
+
     CREATE TABLE IF NOT EXISTS sessions (
       token_hash TEXT PRIMARY KEY,
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,

@@ -328,6 +328,7 @@ describe('People outside your circle', () => {
       await ask(person, 'PATCH /api/profile', {}, { bio: 'Me' });
       await ask(person, 'POST /api/auth/password', {}, { currentPassword: 'no', newPassword: 'long enough' });
       await ask(person, 'POST /api/auth/recovery-code', {}, { password: 'no' });
+      await ask(person, 'POST /api/auth/recovery-code/saved', {}, { recoveryCode: 'no' });
       await ask(person, 'DELETE /api/auth/sessions/:id', { id: '0123456789abcdef' });
       await ask(person, 'DELETE /api/auth/sessions');
       await ask(person, 'POST /api/waitlist', {}, { appleIdEmail: `${crypto.randomUUID()}@example.com`, inviteCode: invite });

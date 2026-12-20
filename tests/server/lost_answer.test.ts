@@ -378,6 +378,143 @@ describe('When the answer gets lost on its way and the app sends the same again'
     });
   });
 
+  describe('a new recovery code', () => {
+    let first: string;
+    const make = (who: Person, more: object = {}) =>
+      w.call(who, 'post', '/api/auth/recovery-code').send({ password: PASSWORD, attemptId, ...more });
+    const codeFrom = async (answer: request.Test): Promise<string> => (await answer.expect(200)).body.recoveryCode;
+    const saved = (who: Person, recoveryCode: unknown) =>
+      w.call(who, 'post', '/api/auth/recovery-code/saved').send({ recoveryCode });
+    const ended = { error: 'This code does not work any more. Make a new one.', code: 'CODE_ENDED' };
+    beforeEach(async () => {
+      first = await codeFrom(make(w.ben, { attemptId: undefined }));
+      await saved(w.ben, first).expect(200, { ok: true });
+    });
+    /** Which of these codes get Ben back in. A code works once, so each is tried on the same database. */
+    const working = async (...codes: string[]) => {
+      const { password_hash, recovery_code_hash } = w.srv.db.prepare('SELECT * FROM users WHERE id = ?').get(w.ben.id) as any;
+      const unsaved = w.srv.db.prepare('SELECT * FROM unsaved_recovery_codes').all() as any[];
+      const works = [];
+      for (const code of codes) {
+        works.push((await recover('ben', code)) === 200);
+        w.srv.db.prepare('UPDATE users SET password_hash = ?, recovery_code_hash = ? WHERE id = ?').run(password_hash, recovery_code_hash, w.ben.id);
+        for (const u of unsaved) w.srv.db.prepare('INSERT OR REPLACE INTO unsaved_recovery_codes VALUES (?, ?)').run(u.user_id, u.code_hash);
+      }
+      return works;
+    };
+
+    it('leaves the one before valid until somebody says that the new one is saved, and not a moment longer', async () => {
+      const second = await codeFrom(make(w.ben));
+      expect(await working(first, second)).toEqual([true, true]); // whichever of them is on paper
+      const ben = await w.signInAgain(w.ben);
+      await saved(ben, second).expect(200, { ok: true });
+      expect(await working(first, second)).toEqual([false, true]);
+    });
+
+    it.each([
+      ['with the id of the attempt', {}],
+      ['with an app that sends no id', { attemptId: undefined }],
+    ])('can be asked for again when the answer got lost: %s', async (_how, more) => {
+      const lost = (await unheard(w.ben, (who) => make(who, more))).body.recoveryCode;
+      expect(await working(first)).toEqual([true]);
+      const ben = await w.signInAgain(w.ben);
+      const again = await codeFrom(make(ben, more));
+      expect(again).toMatch(/^BITS(-[A-Z2-9]{4}){4}$/);
+      expect(await working(first, lost, again)).toEqual([true, false, true]);
+    });
+
+    it('is the one in the last answer when it is asked for again before the first is made', async () => {
+      const slow = holdNext(PASSWORD);
+      const early = unheard(w.ben, make);
+      await slow.reached;
+      const late = make(w.ben).then((res) => res);
+      await new Promise((done) => setTimeout(done, 300));
+      slow.goOn();
+      expect([(await early).status, (await late).status]).toEqual([200, 200]);
+      expect(await working(first, (await early).body.recoveryCode, (await late).body.recoveryCode)).toEqual([true, false, true]);
+    });
+
+    it('made on two devices at once is made by one of them, and the other hears why', async () => {
+      const tablet = await w.signInAgain(w.ben);
+      const slow = holdNext(PASSWORD);
+      const early = make(w.ben, { attemptId: crypto.randomUUID() }).then((res) => res);
+      await slow.reached;
+      const code = await codeFrom(make(tablet));
+      slow.goOn();
+      expect([(await early).status, (await early).body.recoveryCode]).toEqual([409, undefined]);
+      expect(await working(first, code)).toEqual([true, true]);
+    });
+
+    it('can be reported as saved again and again, also by somebody who lost that answer', async () => {
+      const second = await codeFrom(make(w.ben));
+      await unheard(w.ben, (who) => saved(who, second));
+      await saved(w.ben, ` ${second.toLowerCase()} `).expect(200, { ok: true });
+      expect(await working(first, second)).toEqual([false, true]);
+    });
+
+    it('is not taken for saved because of any other code, and nobody can guess here', async () => {
+      const replaced = await codeFrom(make(w.ben));
+      const second = await codeFrom(make(w.ben));
+      const anas = (await make(w.ana).expect(200)).body.recoveryCode;
+      for (const wrong of [replaced, anas, 'BITS-AAAA-AAAA-AAAA-AAAA', '', undefined, [second]]) {
+        const res = await saved(w.ben, wrong);
+        expect([wrong, res.status, res.body]).toEqual([wrong, 409, ended]);
+      }
+      expect((await saved(w.ben, second)).status).toBe(429); // the ten of a minute, together with asking for the password
+      expect(await working(first, second)).toEqual([true, true]);
+      await w.call(null, 'post', '/api/auth/recovery-code/saved').send({ recoveryCode: second }).expect(401);
+    });
+
+    it.each<[string, (second: string) => unknown]>([
+      ['a password change', () => w.call(w.ben, 'post', '/api/auth/password').send({ currentPassword: PASSWORD, newPassword: NEXT }).expect(200)],
+      ['a recovery with the one before', () => recover('ben', first)],
+      ['a recovery with the new one', (second) => recover('ben', second)],
+      [
+        // Its statement, word for word
+        'a recovery on the version before',
+        () => w.srv.db.prepare('UPDATE users SET password_hash = ?, recovery_code_hash = ? WHERE id = ?').run('x', 'y', w.ben.id),
+      ],
+    ])('ends together with the one before at %s', async (_what, happens) => {
+      const second = await codeFrom(make(w.ben));
+      await happens(second);
+      expect(await working(first, second)).toEqual([false, false]);
+      expect(w.count('unsaved_recovery_codes')).toBe(0);
+    });
+
+    it.each([
+      ['the password changes', 409, 401, () => w.call({ ...w.ben }, 'post', '/api/auth/password').send({ currentPassword: PASSWORD, newPassword: NEXT }).expect(200)],
+      ['this device signs out', 401, 200, () => w.call({ ...w.ben }, 'post', '/api/auth/logout').expect(200)],
+      ['another one is made', 409, 401, () => make({ ...w.ben }).expect(200)],
+    ])('cannot be saved any more when %s while it is being looked at', async (_what, status, codeOpens, happens) => {
+      const second = await codeFrom(make(w.ben));
+      const slow = holdNext(second);
+      const report = unheard(w.ben, (who) => saved(who, second));
+      await slow.reached;
+      const inUse = () => (w.srv.db.prepare('SELECT recovery_code_hash AS h FROM users WHERE id = ?').get(w.ben.id) as any).h;
+      await happens();
+      const before = inUse();
+      slow.goOn();
+      expect([(await report).status, inUse() === before]).toEqual([status, true]);
+      expect(await recover('ben', second)).toBe(codeOpens);
+    });
+
+    it('works at once for an account that had none, and a password change puts another in its place', async () => {
+      w.srv.db.prepare("UPDATE users SET recovery_code_hash = '' WHERE id = ?").run(w.ben.id);
+      const only = await codeFrom(make(w.ben));
+      expect(await working(only)).toEqual([true]);
+      const ben = await w.signInAgain(w.ben);
+      const { body } = await w.call(ben, 'post', '/api/auth/password').send({ currentPassword: PASSWORD, newPassword: NEXT }).expect(200);
+      expect(await working(only, body.recoveryCode)).toEqual([false, true]);
+    });
+
+    it('leaves nothing behind when the account goes', async () => {
+      await codeFrom(make(w.ben));
+      expect(w.count('unsaved_recovery_codes')).toBe(1);
+      await w.call(w.ben, 'post', '/api/account/delete').send({ password: PASSWORD }).expect(200);
+      expect(w.count('unsaved_recovery_codes')).toBe(0);
+    });
+  });
+
   it('signing out all others does not sign this phone out: the old cookie ends when the new one is used', async () => {
     const other = await w.signInAgain(w.ben);
     const signOutOthers = (who: Person) => w.call(who, 'delete', '/api/auth/sessions');

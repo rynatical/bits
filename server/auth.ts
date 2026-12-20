@@ -68,6 +68,24 @@ export function normalizeRecoveryCode(raw: string): string {
   return raw.trim().toUpperCase().replace(/\s+/g, '');
 }
 
+/** Hashes of what gets somebody back in: the code in use, and a new one until they say that they saved it. */
+export function recoveryCodesOf(db: DatabaseSync, userId: string | undefined): string[] {
+  const rows = db
+    .prepare(
+      `SELECT recovery_code_hash AS hash FROM users WHERE id = ?1 AND recovery_code_hash <> ''
+       UNION ALL SELECT code_hash FROM unsaved_recovery_codes WHERE user_id = ?1`
+    )
+    .all(userId ?? '') as Array<{ hash: string }>;
+  return rows.map((r) => r.hash);
+}
+
+/** Which of these hashes a code belongs to. Takes as long when there is none, so nobody learns who has an account. */
+export async function findRecoveryCode(raw: unknown, hashes: string[]): Promise<string | undefined> {
+  const code = normalizeRecoveryCode(typeof raw === 'string' ? raw : '');
+  const fits = await Promise.all([0, 1].map((i) => verifySecretAsync(code, hashes[i])));
+  return hashes[fits.indexOf(true)];
+}
+
 export function hashSessionToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
 }

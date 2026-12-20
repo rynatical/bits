@@ -7,12 +7,14 @@ import {
   describeDevice,
   endOtherSessions,
   endSession,
+  findRecoveryCode,
   generateRecoveryCode,
   getAuthenticatedUser,
   hashSecretAsync,
   hashSessionToken,
   isStillSignedIn,
   lockOthersOut,
+  recoveryCodesOf,
   replaceToken,
   sessionHashOf,
   setSessionCookie,
@@ -121,9 +123,7 @@ export function mountAccountRoutes(app: Express, context: Context) {
     const passwords = JSON.stringify([req.body?.currentPassword, next]);
     const recoveryCode = generateRecoveryCode();
     const setCode = (codeHash: string) =>
-      db
-        .prepare("UPDATE users SET recovery_code_hash = ? WHERE id = ? AND recovery_code_hash <> ''")
-        .run(codeHash, req.user!.id);
+      db.prepare('UPDATE users SET recovery_code_hash = ? WHERE id = ?').run(codeHash, req.user!.id);
 
     const done = changes.get(attempt);
     const isRetry = done && latestOf(done.tokenHash) === sessionHashOf(req); // from the device that did it
@@ -156,10 +156,11 @@ export function mountAccountRoutes(app: Express, context: Context) {
     if (!isStillAllowed(req, res, checked)) return;
     const { ended, hasCode, token } = inTransaction(db, () => {
       db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, req.user!.id);
-      const renewed = setCode(codeHash); // whoever knew the old password may have made the one before
+      const hasCode = recoveryCodesOf(db, req.user!.id).length > 0;
+      if (hasCode) setCode(codeHash); // whoever knew the old password may have made the one before
       return {
         ended: lockOthersOut(db, req.user!.id, sessionHashOf(req)),
-        hasCode: Number(renewed.changes) > 0,
+        hasCode,
         token: replaceToken(db, sessionHashOf(req), attempt ? 'retry' : 'nothing'),
       };
     });
@@ -169,24 +170,44 @@ export function mountAccountRoutes(app: Express, context: Context) {
     res.json({ ok: true, ...ended, ...(hasCode && { recoveryCode }) });
   }
 
-  app.post('/api/auth/recovery-code', requireAuth, async (req: AuthedRequest, res) => {
+  const codes = new Attempts<never>();
+  app.post('/api/auth/recovery-code', requireAuth, (req: AuthedRequest, res) => {
+    const id = attemptIdOf(req);
+    return codes.inTurn(id && `${req.user!.id}:${id}`, () => makeRecoveryCode(req, res));
+  });
+
+  /** The one before stays valid until `/saved`, so whatever gets lost, one that somebody has seen works. */
+  async function makeRecoveryCode(req: AuthedRequest, res: Response) {
     res.setHeader('Cache-Control', 'no-store');
-    const { recovery_code_hash: before } = db
-      .prepare('SELECT recovery_code_hash FROM users WHERE id = ?')
-      .get(req.user!.id) as { recovery_code_hash: string };
+    const before = recoveryCodesOf(db, req.user!.id).join();
     const checked = await confirmPassword(req, res, req.body?.password);
     if (!checked) return;
     const recoveryCode = generateRecoveryCode();
     const hash = await hashSecretAsync(recoveryCode);
     if (!isStillAllowed(req, res, checked)) return;
-    const saved = db
-      .prepare('UPDATE users SET recovery_code_hash = ? WHERE id = ? AND recovery_code_hash IS ?')
-      .run(hash, req.user!.id, before);
-    if (Number(saved.changes) === 0) {
+    if (recoveryCodesOf(db, req.user!.id).join() !== before) {
       res.status(409).json({ error: 'A new recovery code was made just now. Use that one, or try again.' });
       return;
     }
+    db.prepare('INSERT OR REPLACE INTO unsaved_recovery_codes (user_id, code_hash) VALUES (?, ?)').run(req.user!.id, hash);
     res.json({ recoveryCode });
+  }
+
+  /** "I saved it": from now on only this code works. May be said again, and about any code that is in use. */
+  app.post('/api/auth/recovery-code/saved', requireAuth, async (req: AuthedRequest, res) => {
+    if (isGuessing(req, res)) return;
+    const myId = req.user!.id;
+    const codeHash = await findRecoveryCode(req.body?.recoveryCode, recoveryCodesOf(db, myId));
+    if (!isStillSignedIn(db, req)) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    if (!codeHash || !recoveryCodesOf(db, myId).includes(codeHash)) {
+      res.status(409).json({ error: 'This code does not work any more. Make a new one.', code: 'CODE_ENDED' });
+      return;
+    }
+    db.prepare('UPDATE users SET recovery_code_hash = ? WHERE id = ? AND recovery_code_hash <> ?').run(codeHash, myId, codeHash);
+    res.json({ ok: true });
   });
 
   app.get('/api/auth/sessions', requireAuth, (req: AuthedRequest, res) => {

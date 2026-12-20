@@ -93,6 +93,8 @@ describe("Ways into somebody's circle", () => {
   const without = (...ended: string[]) => KEYS.filter((key) => !ended.includes(key));
   const newCode = async (who: Person) =>
     (await w.call(who, 'post', '/api/auth/recovery-code').send({ password: PASSWORD }).expect(200)).body.recoveryCode as string;
+  const savedCode = (who: Person, recoveryCode: string) =>
+    w.call(who, 'post', '/api/auth/recovery-code/saved').send({ recoveryCode }).expect(200);
 
   // The whole table: what opens something, and what each thing that can happen leaves of it
   it.each<[string, string[], (has: { other: Person; code: string; inviteCode: string }) => unknown]>([
@@ -101,7 +103,8 @@ describe("Ways into somebody's circle", () => {
     ['all invites are cancelled', without('invite', 'place'), () => w.call(w.ben, 'delete', '/api/nfc/invites').expect(200)],
     ['the 14 days of an invite are over', without('invite', 'place'), () => w.srv.db.prepare('UPDATE nfc_invites SET expires_at = 1').run()],
     ['a friend is removed', KEYS, () => w.call(w.ben, 'delete', `/api/circle/${w.cleo.id}`).expect(200)],
-    ['a new recovery code is made', without('recovery code'), () => newCode(w.ben)],
+    ['a new recovery code is made', KEYS, () => newCode(w.ben)],
+    ['a new recovery code is saved', without('recovery code'), async () => savedCode(w.ben, await newCode(w.ben))],
     [
       'this phone signs out',
       without('this phone', 'copied cookie', 'push here'),
@@ -134,6 +137,7 @@ describe("Ways into somebody's circle", () => {
     await turnOnPush(w.ben, 'here');
     await turnOnPush(other, 'there');
     const code = await newCode(w.ben);
+    await savedCode(w.ben, code);
     const inviteCode = await w.invite(w.ben);
     const waitlistClaimToken = await waitWith(inviteCode);
     const copy = { ...w.ben };
@@ -170,8 +174,16 @@ describe("Ways into somebody's circle", () => {
     ['a friend is removed', LOST_KEYS, ({ other }) => w.call(other, 'delete', `/api/circle/${w.cleo.id}`).expect(200)],
     [
       'a new recovery code is made',
-      lostWithout('lost code'),
+      LOST_KEYS,
       ({ other }) => w.call(other, 'post', '/api/auth/recovery-code').send({ password: NEXT }).expect(200),
+    ],
+    [
+      'a new recovery code is saved',
+      lostWithout('lost code'),
+      async ({ other }) => {
+        const made = await w.call(other, 'post', '/api/auth/recovery-code').send({ password: NEXT }).expect(200);
+        await savedCode(other, made.body.recoveryCode);
+      },
     ],
     ['this phone signs out', lostWithout(...THIS_PHONE), () => w.call({ ...w.ben }, 'post', '/api/auth/logout').expect(200)],
     [

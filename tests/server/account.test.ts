@@ -230,7 +230,7 @@ describe('Your account', () => {
   });
 
   describe('recovery code', () => {
-    it('makes a new one for the right password, and the old one stops working', async () => {
+    it('makes a new one for the right password, and the old one stops working once the new one is saved', async () => {
       const reg = await request(w.srv.app)
         .post('/api/auth/register')
         .send({ handle: 'eva', displayName: 'Eva', password: PASSWORD, inviteCode: await w.invite(w.ana) })
@@ -246,6 +246,7 @@ describe('Your account', () => {
       expect(res.headers['cache-control']).toContain('no-store');
       expect(await isSignedIn(eva)).toBe(true);
 
+      await w.call(eva, 'post', '/api/auth/recovery-code/saved').send({ recoveryCode: res.body.recoveryCode }).expect(200);
       await recover(reg.body.recoveryCode).expect(401);
       await recover(res.body.recoveryCode).expect(200);
     });

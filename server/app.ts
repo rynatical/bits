@@ -14,6 +14,7 @@ import {
   endSession,
   endUnheardSession,
   extractSessionToken,
+  findRecoveryCode,
   generateRecoveryCode,
   getAuthenticatedUser,
   hashSecretAsync,
@@ -24,7 +25,7 @@ import {
   lockOthersOut,
   logOut,
   normalizeHandle,
-  normalizeRecoveryCode,
+  recoveryCodesOf,
   renewSession,
   sessionHashOf,
   SessionUserRow,
@@ -975,7 +976,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     }
 
     const handle = normalizeHandle(String(req.body?.handle ?? ''));
-    const recoveryCode = normalizeRecoveryCode(String(req.body?.recoveryCode ?? ''));
+    const { recoveryCode } = req.body ?? {};
     const newPassword = String(req.body?.newPassword ?? '');
 
     if (newPassword.length < 8 || newPassword.length > 128) {
@@ -985,9 +986,9 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
 
     const row = db
       .prepare(
-        'SELECT id, handle, display_name, bio, current_vibe, avatar_gradient, role, notif_prefs_json, recovery_code_hash, created_at FROM users WHERE handle = ?'
+        'SELECT id, handle, display_name, bio, current_vibe, avatar_gradient, role, notif_prefs_json, created_at FROM users WHERE handle = ?'
       )
-      .get(handle) as (SessionUserRow & { recovery_code_hash: string }) | undefined;
+      .get(handle) as SessionUserRow | undefined;
 
     const nextRecoveryCode = generateRecoveryCode();
     const id = attemptIdOf(req);
@@ -995,7 +996,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     const done = recoveries.get(attempt);
     if (row && done) {
       const [isCode, isPassword] = await Promise.all([
-        verifySecretAsync(recoveryCode, done.codeHash),
+        findRecoveryCode(recoveryCode, [done.codeHash]),
         verifySecretAsync(newPassword, done.passwordHash),
       ]);
       if (isCode && isPassword && (await signInAgain(req, res, done, nextRecoveryCode))) {
@@ -1004,8 +1005,8 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       }
     }
 
-    const valid = await verifySecretAsync(recoveryCode, row?.recovery_code_hash);
-    if (!row || !valid) {
+    const codeHash = await findRecoveryCode(recoveryCode, recoveryCodesOf(db, row?.id));
+    if (!row || !codeHash) {
       res.status(401).json({ error: 'Invalid handle or recovery code' });
       return;
     }
@@ -1017,10 +1018,9 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
 
     const ended = inTransaction(db, () => {
       // A code works once: whoever sent the same one a moment earlier has used it up
-      const info = db
-        .prepare('UPDATE users SET password_hash = ?, recovery_code_hash = ? WHERE id = ? AND recovery_code_hash = ?')
-        .run(newPassHash, nextRecHash, row.id, row.recovery_code_hash);
-      return Number(info.changes) > 0 && lockOthersOut(db, row.id, null);
+      if (!recoveryCodesOf(db, row.id).includes(codeHash)) return null;
+      db.prepare('UPDATE users SET password_hash = ?, recovery_code_hash = ? WHERE id = ?').run(newPassHash, nextRecHash, row.id);
+      return lockOthersOut(db, row.id, null);
     });
     if (!ended) {
       res.status(401).json({ error: 'Invalid handle or recovery code' });
@@ -1028,7 +1028,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     }
 
     const tokenHash = signIn(req, res, row.id);
-    recoveries.set(attempt, { userId: row.id, tokenHash, passwordHash: newPassHash, codeHash: row.recovery_code_hash, ended });
+    recoveries.set(attempt, { userId: row.id, tokenHash, passwordHash: newPassHash, codeHash, ended });
     res.json({
       user: formatUserPublic(row),
       recoveryCode: nextRecoveryCode,
