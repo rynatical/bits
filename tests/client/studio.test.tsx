@@ -661,6 +661,15 @@ describe('VideoStudioPage', () => {
     expect(onShowToast).toHaveBeenCalledWith('Saved to your phone');
   });
 
+  it('stays, and asks for another tap, when the phone did not open its share sheet', async () => {
+    vi.mocked(saveVideo).mockResolvedValue('tap-again');
+    const { onShowToast } = await openStudio();
+    click('Export');
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(onShowToast).toHaveBeenCalledWith('It is ready. Tap Save again.'));
+    expect(screen.getByRole('dialog', { name: 'Your video is ready' })).toBeInTheDocument();
+  });
+
   it('makes the video again after the edit changed', async () => {
     await openStudio();
     click('Export');

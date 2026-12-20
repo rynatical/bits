@@ -59,13 +59,20 @@ describe('saving the finished video', () => {
     expect(downloaded).toEqual([]);
   });
 
+  it('does not claim that it is saved when an iPhone wants another tap first', async () => {
+    device(IPHONE, 5);
+    share.mockRejectedValueOnce(new DOMException('no', 'NotAllowedError'));
+    expect(await saveVideo(video)).toBe('tap-again');
+    expect(downloaded).toEqual([]);
+  });
+
   it('downloads everywhere else, and when the sheet does not open', async () => {
     device(ANDROID, 5);
     expect(await saveVideo(video)).toBe('saved');
     expect(share).not.toHaveBeenCalled();
 
     device(IPHONE, 5);
-    share.mockRejectedValueOnce(new DOMException('no', 'NotAllowedError'));
+    share.mockRejectedValueOnce(new DOMException('no', 'DataError'));
     expect(await saveVideo(video)).toBe('saved');
     expect(downloaded).toHaveLength(2);
   });

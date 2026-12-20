@@ -468,7 +468,8 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
   const saveToPhone = (video: FinishedVideo) =>
     once(async () => {
       const result = await saveVideo(video.file);
-      if (result === 'cancelled') return;
+      if (result === 'tap-again') onShowToast('It is ready. Tap Save again.');
+      if (result === 'tap-again' || result === 'cancelled') return;
       setPanel(null);
       if (result === 'saved') onShowToast('Saved to your phone');
     })();

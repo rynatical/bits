@@ -1,8 +1,8 @@
 /**
  * Hands the finished video to the phone. iPhones only put a video in Photos from their share sheet,
- * which has to be opened by a tap; everywhere else it is a plain download.
+ * which has to be opened by a tap ("tap-again" when it was not); everywhere else it is a plain download.
  */
-export async function saveVideo(video: Blob): Promise<'saved' | 'shared' | 'cancelled'> {
+export async function saveVideo(video: Blob): Promise<'saved' | 'shared' | 'cancelled' | 'tap-again'> {
   const name = `bits-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.${video.type === 'video/webm' ? 'webm' : 'mp4'}`;
   if (usesShareSheet()) {
     const file = new File([video], name, { type: video.type });
@@ -12,6 +12,7 @@ export async function saveVideo(video: Blob): Promise<'saved' | 'shared' | 'canc
         return 'shared';
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return 'cancelled';
+        if (err instanceof DOMException && err.name === 'NotAllowedError') return 'tap-again';
       }
     }
   }
