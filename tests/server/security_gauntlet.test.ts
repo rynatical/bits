@@ -241,11 +241,26 @@ describe('Gauntlet Security & Persistence Regression Suite (C1-C5, H1-H7, M1-M5)
       .send({ kind: 'photo', mimeType: 'image/jpeg', dataBase64: makeSignedFakeJpeg().toString('base64') })
       .expect(201);
 
+    const cursors = await Promise.all(
+      [mayaCookies, jordanCookies].map(async (cookies) => {
+        const live = await request(srv.app).get('/api/live').set('Cookie', cookies).expect(200);
+        return `${live.body.bootId}:${live.body.seq}`;
+      })
+    );
     const ans = await request(srv.app)
       .post(`/api/prompt/${promptId}/responses`)
       .set('Cookie', ryanCookies)
       .send({ mediaType: 'photo', mediaKey: ryanUp.body.mediaKey })
       .expect(201);
+
+    // Maya's open app hears of it, Jordan's does not: Ryan is a stranger to Jordan
+    const [mayaLive, jordanLive] = await Promise.all(
+      [mayaCookies, jordanCookies].map((cookies, i) =>
+        request(srv.app).get(`/api/live?since=${cursors[i]}`).set('Cookie', cookies).expect(200)
+      )
+    );
+    expect(mayaLive.body.events.map((e: { type: string }) => e.type)).toEqual(['prompt.answers']);
+    expect(jordanLive.body.events).toEqual([]);
 
     // Maya posts ephemeral visual reply
     const mayaUp = await request(srv.app)

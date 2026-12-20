@@ -77,4 +77,21 @@ describe('the open app follows what friends do', () => {
     expect(server.calls.length).toBeGreaterThan(5);
     expect(server.calls.filter((c) => /\/api\/(pqc|admin|updates)|push\/test|prompt\/trigger/.test(c))).toEqual([]);
   });
+
+  it("shows a friend's answer to the Daily Prompt while the app stays open", async () => {
+    const responses = (...ids: string[]) =>
+      ids.map((id) => ({ id, authorId: id === 'mine' ? 'sam' : 'kim', mediaType: 'photo', mediaUrl: `/media/${id}.jpg`, timestamp: 'Just now', visualReplies: [] }));
+    const prompt = { id: 'q1', question: 'What are you avoiding?', windowMinutes: 10, secondsRemaining: 500 };
+    server.prompt = { ...prompt, responses: responses('mine') };
+    happens('prompt.triggered', {});
+    await wait(5100);
+    fireEvent.click(screen.getByRole('button', { name: 'Open Daily Prompt' }));
+    await wait(500);
+    expect(screen.getByText('1 / 1')).toBeInTheDocument();
+
+    server.prompt = { ...prompt, responses: responses('kims', 'mine') };
+    happens('prompt.answers', { authorId: 'kim' });
+    await wait(5100);
+    expect(screen.getByText('2 / 2')).toBeInTheDocument(); // still looking at the same answer
+  });
 });

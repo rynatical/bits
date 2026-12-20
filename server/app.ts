@@ -448,7 +448,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       }
       return {
         ok: false,
-        error: 'External or unverified media URLs are blocked — upload camera-verified media first',
+        error: 'Photos, videos and recordings have to be uploaded through bits first',
       };
     }
 
@@ -731,7 +731,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       typeof req.body?.waitlistClaimToken === 'string' ? req.body.waitlistClaimToken.trim() : '';
 
     if (!isValidHandle(handle)) {
-      res.status(400).json({ error: 'Handle must be 2–24 letters, numbers, or underscores' });
+      res.status(400).json({ error: 'Handle must be 2 to 24 letters, numbers, or underscores' });
       return;
     }
     if (displayName.length < 1) {
@@ -842,7 +842,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     const newPassword = String(req.body?.newPassword ?? '');
 
     if (newPassword.length < 8 || newPassword.length > 128) {
-      res.status(400).json({ error: 'New password must be 8–128 characters' });
+      res.status(400).json({ error: 'New password must be 8 to 128 characters' });
       return;
     }
 
@@ -1657,7 +1657,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     } else if (type === 'audio') {
       const dur = Number(req.body?.audioDurationSec);
       if (!Number.isFinite(dur) || dur < 1 || dur > 60) {
-        res.status(400).json({ error: 'Audio comment must be 1–60 seconds' });
+        res.status(400).json({ error: 'Audio comment must be 1 to 60 seconds' });
         return;
       }
       const audioRef = resolveVerifiedMediaRef(req.user!.id, {
@@ -1860,7 +1860,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       return;
     }
     if (Date.now() >= prompt.expires_at) {
-      res.status(410).json({ error: 'The 10-minute prompt window has closed — no late answers allowed' });
+      res.status(410).json({ error: 'The 10 minutes are up, so answers are closed' });
       return;
     }
 
@@ -1915,6 +1915,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       `INSERT INTO prompt_responses (id, prompt_id, author_id, media_type, media_url, video_url, duration_sec, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(id, prompt.id, req.user!.id, mediaType, resolvedMediaUrl, videoRef.url, durationSec, now);
+    bus.publish('prompt.answers', { authorId: req.user!.id });
 
     res.status(201).json({
       response: {
@@ -1988,6 +1989,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       `INSERT INTO prompt_visual_replies (id, response_id, author_id, media_type, media_url, video_url, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`
     ).run(id, parent.id, req.user!.id, mediaType, resolvedMediaUrl, videoRef.url, now);
+    bus.publish('prompt.answers', { authorId: req.user!.id });
 
     if (parent.author_id !== req.user!.id) {
       await push.notifyUser({
@@ -2088,7 +2090,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       id,
       {
         title: 'bits',
-        body: 'Test notification — Push is working on this device.',
+        body: 'Test notification: push is working on this device.',
         tag: `bits-test-${computeEndpointKey(id)}`,
         url: '/',
       },
@@ -2146,6 +2148,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
         if (ev.type === 'circle.connected') {
           return ev.payload?.userA === myId || ev.payload?.userB === myId;
         }
+        if (ev.type === 'prompt.answers') return circleSet.has(String(ev.payload?.authorId));
         return false;
       })
     );
