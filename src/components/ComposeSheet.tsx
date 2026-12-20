@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { MessageSquareText, Mic, Square, Trash2 } from 'lucide-react';
 import { ComposeContext, ComposeMode } from '../types';
@@ -8,6 +8,7 @@ import { DiscardDialog, Question, useAskBeforeLeaving } from './DiscardDialog';
 import { CharactersLeft } from './FormParts';
 import { Segments } from './Segments';
 import { SendCard } from './SendStatus';
+import { useOverlayFocus } from './Sheet';
 import { useBackLayer } from '../utils/backStack';
 import { CapturedPhoto, CapturedVideo } from '../utils/captureFile';
 import { listNames } from '../utils/listNames';
@@ -141,6 +142,12 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
     if (!posting) leave(onClose);
   };
   useBackLayer(handleClose);
+  const box = useOverlayFocus(handleClose);
+  const isTalk = mode === 'discussion';
+  useEffect(() => {
+    // The tab that was tapped goes with its screen, and the focus with it
+    if (!box.current?.contains(document.activeElement)) box.current?.focus({ preventScroll: true });
+  }, [box, isTalk]);
 
   const handleEnterStudio = () => {
     if (!video) return;
@@ -157,8 +164,21 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
     </>
   );
 
-  if (mode !== 'discussion') {
-    return (
+  const inDialog = (screen: React.ReactNode) => (
+    <div
+      ref={box}
+      tabIndex={-1}
+      role="dialog"
+      aria-modal="true"
+      aria-label={mode === 'video-reply' ? 'Video Reply' : 'New Bit'}
+      className="absolute inset-0 z-50 outline-none"
+    >
+      {screen}
+    </div>
+  );
+
+  if (!isTalk) {
+    return inDialog(
       <motion.div
         key="capture"
         initial={{ opacity: 0 }}
@@ -193,7 +213,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
     );
   }
 
-  return (
+  return inDialog(
     <motion.div
       key="talk"
       initial={{ opacity: 0 }}
