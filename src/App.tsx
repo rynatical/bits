@@ -2091,6 +2091,7 @@ export function App() {
               file={studioSession.file}
               posterUrl={studioSession.posterUrl}
               initialCaption={studioSession.caption}
+              isReply={studioSession.replyingTo !== undefined}
               onBack={() => {
                 setStudioSession(null);
                 forget();

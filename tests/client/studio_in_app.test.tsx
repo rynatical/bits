@@ -107,7 +107,7 @@ async function chooseClipAndEdit(container: HTMLElement) {
 describe('the studio in the app', () => {
   it('gives the clip and caption back when the person goes back', async () => {
     const container = await openStudioFromCompose();
-    expect(studio).toMatchObject({ videoUrl: CLIP, initialCaption: 'Evening', file: expect.any(File) });
+    expect(studio).toMatchObject({ videoUrl: CLIP, initialCaption: 'Evening', isReply: false, file: expect.any(File) });
 
     act(() => studio.onBack());
 
@@ -168,6 +168,7 @@ describe('the studio in the app', () => {
 
   it('posts a video reply as a reply to that post', async () => {
     await openStudioFromReply();
+    expect(studio.isReply).toBe(true);
     let posted: boolean | undefined;
     await act(async () => void (posted = await studio.onPublish(finished)));
     expect(posted).toBe(true);
