@@ -34,6 +34,9 @@ export const bareType = (type: string) => type.split(';')[0].trim().toLowerCase(
 export interface Recording {
   /** Resolves once the recorder is really running. */
   started: Promise<void>;
+  /** Resolves when it stops without having been told to: what it records is gone, or it failed. */
+  broke: Promise<void>;
+  /** Ends it. What was recorded before it broke is still given. */
   stop: () => Promise<Blob>;
   discard: () => void;
 }
@@ -46,13 +49,20 @@ export function record(stream: MediaStream, kind: 'video' | 'voice', videoBits?:
     audioBitsPerSecond: SOUND_BITS_PER_SEC,
   });
   const chunks: Blob[] = [];
-  let failed = false;
+  let hasStopped = false;
+  let onStopped: (() => void) | null = null;
+  let sayBroke = () => {};
+  const broke = new Promise<void>((resolve) => (sayBroke = resolve));
   recorder.ondataavailable = (e) => {
     if (e.data.size > 0) chunks.push(e.data);
   };
-  recorder.onerror = () => {
-    failed = true;
+  recorder.onstop = () => {
+    hasStopped = true;
+    if (onStopped) onStopped();
+    else sayBroke();
   };
+  // It should stop by itself then, and hand over what it has.
+  recorder.onerror = () => window.setTimeout(sayBroke, 500);
   const started = new Promise<void>((resolve) => {
     recorder.onstart = () => resolve();
     window.setTimeout(resolve, 1000);
@@ -60,19 +70,21 @@ export function record(stream: MediaStream, kind: 'video' | 'voice', videoBits?:
   recorder.start(1000);
   return {
     started,
+    broke,
     stop: () =>
       new Promise<Blob>((resolve, reject) => {
         const finish = () => {
           const blob = new Blob(chunks, { type: bareType(recorder.mimeType || type || `${kind}/mp4`) });
-          if (failed || blob.size === 0) reject(new Error('recording'));
+          if (blob.size === 0) reject(new Error('recording'));
           else resolve(blob);
         };
-        if (recorder.state === 'inactive') {
+        if (hasStopped) {
           finish();
           return;
         }
-        recorder.onstop = finish;
-        recorder.stop();
+        onStopped = finish;
+        if (recorder.state === 'inactive') window.setTimeout(finish, 1000);
+        else recorder.stop();
       }),
     discard: () => {
       recorder.ondataavailable = null;

@@ -27,6 +27,7 @@ export async function makeSmaller(file: Blob, { signal, onProgress, goOnWithoutS
     void engine.wake();
     await Promise.race([engine.open(file), cancelled]);
     if (engine.soundLost && !(await Promise.race([goOnWithoutSound(), cancelled]))) throw new MakeError('cancelled');
+    if (engine.broken) throw new MakeError('broken', engine.broken);
     return await engine.make({ signal, onProgress });
   } finally {
     engine.dispose();

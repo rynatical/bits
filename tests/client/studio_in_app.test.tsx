@@ -20,7 +20,9 @@ vi.mock('../../src/components/VideoStudioPage.tsx', () => ({
 const playing = new Set<HTMLMediaElement>();
 const CLIP = 'blob:http://localhost/my-clip';
 const me = { id: 'sam', handle: 'sam', displayName: 'Sam', firstName: 'Sam', initials: 'SA', bio: '', avatarGradient: '#333', role: 'member' };
+const kim = { ...me, id: 'kim', handle: 'kim', displayName: 'Kim', firstName: 'Kim', initials: 'KI' };
 let sent: { path: string; body: Record<string, unknown> }[];
+let posts: Record<string, unknown>[];
 
 beforeAll(() => {
   MotionGlobalConfig.skipAnimations = true;
@@ -32,6 +34,7 @@ afterAll(() => {
 beforeEach(() => {
   window.localStorage.clear();
   sent = [];
+  posts = [];
   globalThis.ResizeObserver = class {
     observe() {}
     unobserve() {}
@@ -63,8 +66,8 @@ beforeEach(() => {
     const answers: Record<string, unknown> = {
       '/api/auth/me': { user: me },
       '/healthz': { version: '1', firstAccount: false },
-      '/api/circle': { friends: [] },
-      '/api/feed': { posts: [], nextCursor: null, hasMore: false },
+      '/api/circle': { friends: [kim] },
+      '/api/feed': { posts, nextCursor: null, hasMore: false },
       '/api/prompt/today': { prompt: null },
       '/api/live': { bootId: 'b', version: '1', seq: 0, reset: false, events: [] },
       '/api/posts': { post: { id: 'p1', authorId: 'sam', type: 'video', createdAt: 1, timestamp: 'now', commentCount: 0 } },
@@ -82,6 +85,17 @@ async function openStudioFromCompose() {
   const { container } = render(<App />);
   fireEvent.click(await screen.findByRole('button', { name: 'Share a new Bit' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Video' }));
+  return chooseClipAndEdit(container);
+}
+/** The same, as a reply to somebody's post in the feed. */
+async function openStudioFromReply(authorId = 'kim') {
+  posts = [{ id: 'p7', authorId, type: 'discussion', text: 'Hello', createdAt: 1, timestamp: 'now', commentCount: 0 }];
+  const { container } = render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Video Reply' }));
+  return chooseClipAndEdit(container);
+}
+async function chooseClipAndEdit(container: HTMLElement) {
+  await waitFor(() => expect(container.querySelector('input[type="file"][accept^="video"]')).not.toBeNull());
   const input = container.querySelector('input[type="file"][accept^="video"]:not([capture])') as HTMLInputElement;
   fireEvent.change(input, { target: { files: [new File(['clip'], 'me.mp4', { type: 'video/mp4' })] } });
   fireEvent.change(await screen.findByPlaceholderText(/caption/i), { target: { value: 'Evening' } });
@@ -150,5 +164,13 @@ describe('the studio in the app', () => {
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Studio' })).toBeNull());
     expect(screen.queryByRole('button', { name: 'Edit in Video Studio' })).toBeNull();
     expect(URL.revokeObjectURL).toHaveBeenCalledWith(CLIP);
+  });
+
+  it('posts a video reply as a reply to that post', async () => {
+    await openStudioFromReply();
+    let posted: boolean | undefined;
+    await act(async () => void (posted = await studio.onPublish(finished)));
+    expect(posted).toBe(true);
+    expect(sent.find((s) => s.path === '/api/posts')?.body).toMatchObject({ type: 'video-reply', replyingToPostId: 'p7' });
   });
 });

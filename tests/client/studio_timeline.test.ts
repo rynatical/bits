@@ -3,6 +3,7 @@ import {
   addTrack,
   clampToFinished,
   createProject,
+  cutAtBreak,
   duplicateTrack,
   finishedSec,
   formatClock,
@@ -63,7 +64,7 @@ const voice = (over: Partial<StudioTrack> = {}): StudioTrack => ({
   ...over,
 });
 
-const clip = (durationSec = 12, hasSound = true) => createProject({ sourceId: 'a', durationSec, hasSound });
+const clip = (durationSec = 12, hasSound = true) => createProject({ sourceId: 'a', durationSec, soundSec: hasSound ? durationSec : 0 });
 
 describe('a new edit', () => {
   it("holds only the person's clip and its own sound", () => {
@@ -77,7 +78,7 @@ describe('a new edit', () => {
 
   it('has no sound track when the clip is silent, and none for a photo', () => {
     expect(clip(12, false).tracks).toHaveLength(1);
-    const photo = createProject({ sourceId: 'a', durationSec: Infinity, hasSound: false });
+    const photo = createProject({ sourceId: 'a', durationSec: Infinity, soundSec: 0 });
     expect(photo.tracks.map((t) => [t.kind, t.label, t.end])).toEqual([['main', 'Your photo', 5]]);
     expect(laneSec(photo)).toBe(30);
   });
@@ -289,4 +290,48 @@ describe('what is heard', () => {
 
 it('writes seconds as a clock', () => {
   expect([0, 7.9, 59.99999, 75].map(formatClock)).toEqual(['0:00', '0:07', '1:00', '1:15']);
+});
+
+describe('cutting a damaged clip at its last good moment', () => {
+  const cut = (p: StudioProject, code: string, goodSec: number) => cutAtBreak(p, { trackId: track(p, code).id, goodSec });
+  const times = (p: StudioProject) => p.tracks.map((t) => [trackCode(p, t), t.start, t.end, t.offset]);
+
+  it('ends the clip there, and what lay on the rest moves onto what is left', () => {
+    const p = [overlay({ start: 8, end: 11 }), text({ start: 0, end: 12 }), voice()].reduce(addTrack, clip());
+    expect(times(cut(p, 'V1', 4.97))).toEqual([
+      ['V1', 0, 4.9, 0],
+      ['V2', 1.9000000000000004, 4.9, 0],
+      ['T1', 0, 4.9, 0],
+      ['A1', 0, 4.9, 0],
+      ['A2', 4, 4.9, 0.2],
+    ]);
+  });
+
+  it('picks the last good part when a later one was chosen', () => {
+    const p = moveTrack(trimTrack(clip(60), track(clip(60), 'V1').id, 'end', 10), 'none', 0);
+    const main = mainTrack(p);
+    const later = moveTrack(trimTrack(p, main.id, 'end', 10), main.id, 40);
+    expect(mainTrack(cutAtBreak(later, { trackId: main.id, goodSec: 30.04 }))).toMatchObject({ start: 20, end: 30, offset: 20 });
+  });
+
+  it('does the same inside a clip on top, and leaves the rest alone', () => {
+    const p = addTrack(clip(), overlay({ start: 3, end: 9, sourceSec: 10, offset: 1 }));
+    expect(times(cut(p, 'V2', 4.04))).toEqual([
+      ['V1', 0, 12, 0],
+      ['V2', 3, 6, 1],
+      ['A1', 0, 12, 0],
+    ]);
+  });
+
+  it('cuts only the sound when only that is damaged', () => {
+    expect(times(cut(clip(), 'A1', 6.02))).toEqual([
+      ['V1', 0, 12, 0],
+      ['A1', 0, 6, 0],
+    ]);
+  });
+
+  it('cuts nothing down to less than half a second', () => {
+    const p = clip();
+    expect(cut(p, 'V1', 0.4)).toBe(p);
+  });
 });

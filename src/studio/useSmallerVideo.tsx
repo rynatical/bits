@@ -4,17 +4,22 @@ import { CapturedVideo } from '../utils/captureFile';
 import { MakeError, MakeProblem, RefusedFile } from './engine';
 import { makeSmaller } from './makeSmaller';
 import { StudioPanel } from './StudioPanel';
+import { BrokenPart } from './timeline';
 
 type Panel =
   | { kind: 'making'; done: number }
   | { kind: 'silent'; answer: (goOn: boolean) => void }
   | { kind: 'problem'; detail: string };
 
-const PROBLEMS: Record<Exclude<MakeProblem, 'cancelled'>, string> = {
+const PROBLEMS: Record<Exclude<MakeProblem, 'cancelled' | 'broken'>, string> = {
   left: 'bits has to stay open on your screen while it gets your video ready. Your video is still here.',
   sound: 'Another app is using the sound. Close it and try again. Your video is still here.',
+  incomplete:
+    'A part of the picture or the sound was missing in the smaller one, so bits did not use it. Close other apps and try again.',
   failed: 'Something went wrong on this phone. Your video is still here, so you can try again.',
 };
+const aboutBroken = ({ goodSec }: BrokenPart) =>
+  `The file is damaged after ${goodSec.toFixed(1)} seconds. Open it in the Video Studio to keep the good part.`;
 
 /**
  * Makes a chosen video that is too large to post smaller, when it is posted. `question` shows how far it
@@ -71,7 +76,8 @@ export function useSmallerVideo() {
       if (err instanceof RefusedFile) setPanel({ kind: 'problem', detail: err.message });
       else {
         const problem = err instanceof MakeError ? err.problem : 'failed';
-        setPanel(problem === 'cancelled' ? null : { kind: 'problem', detail: PROBLEMS[problem] });
+        if (problem === 'cancelled') setPanel(null);
+        else setPanel({ kind: 'problem', detail: problem === 'broken' ? aboutBroken((err as MakeError).broken!) : PROBLEMS[problem] });
       }
       return null;
     }

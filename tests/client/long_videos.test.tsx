@@ -177,6 +177,17 @@ describe('making a large video smaller', () => {
     expect(button('Post')).toBeEnabled();
   });
 
+  it.each([
+    [new MakeError('broken', { trackId: 'main', goodSec: 4.9 }), /damaged after 4\.9 seconds.*Video Studio/],
+    [new MakeError('incomplete'), /part of the picture or the sound was missing/],
+  ])('posts nothing that is not whole, and says why (%s)', async (problem, words) => {
+    making.mockRejectedValueOnce(problem);
+    const { onPublishVideoQuick } = await chosen();
+    tap('Post');
+    expect(await screen.findByText(words)).toBeInTheDocument();
+    expect(onPublishVideoQuick).not.toHaveBeenCalled();
+  });
+
   it('asks before posting a video without its sound', async () => {
     making.mockImplementation(async (_file, { goOnWithoutSound }) => {
       if (!(await goOnWithoutSound())) throw new MakeError('cancelled');

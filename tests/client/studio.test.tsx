@@ -12,9 +12,14 @@ import { saveVideo } from '../../src/studio/saveVideo.ts';
 // jsdom has no canvas, video or sound, so the page runs on a stand-in for the engine. What the real
 // one makes is checked in a browser; here it is about what the page asks for and what it publishes.
 const engine = vi.hoisted(() => ({
-  events: null as null | { onTime: (t: number) => void; onPlaying: (p: boolean) => void },
+  events: null as null | {
+    onTime: (t: number) => void;
+    onPlaying: (p: boolean) => void;
+    onBroken: (broken: { trackId: string; goodSec: number }) => void;
+  },
   project: null as unknown,
   soundLost: false,
+  broken: null as null | { trackId: string; goodSec: number },
   make: vi.fn(),
   open: vi.fn(),
   play: vi.fn(),
@@ -25,7 +30,7 @@ const engine = vi.hoisted(() => ({
 }));
 vi.mock('../../src/studio/engine.ts', () => {
   class MakeError extends Error {
-    constructor(readonly problem: string) {
+    constructor(readonly problem: string, readonly broken?: { trackId: string; goodSec: number }) {
       super(problem);
     }
   }
@@ -34,13 +39,16 @@ vi.mock('../../src/studio/engine.ts', () => {
     get soundLost() {
       return engine.soundLost;
     }
+    get broken() {
+      return engine.broken;
+    }
     constructor(_canvas: unknown, _stage: unknown, events: typeof engine.events) {
       engine.events = events;
     }
     setProject = (p: unknown) => {
       engine.project = p;
     };
-    open = engine.open;
+    open = async (file: unknown) => (engine.project = await engine.open(file));
     make = engine.make;
     play = engine.play;
     pause = engine.pause;
@@ -109,7 +117,8 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ blob: async () => new Blob(['clip'], { type: 'video/mp4' }) }));
   engine.project = null;
   engine.soundLost = false;
-  engine.open.mockImplementation(async () => createProject({ sourceId: 'a', durationSec: 12, hasSound: true }));
+  engine.broken = null;
+  engine.open.mockImplementation(async () => createProject({ sourceId: 'a', durationSec: 12, soundSec: 12 }));
   engine.make.mockResolvedValue(FINISHED);
   engine.addPicture.mockResolvedValue({ sourceId: 'b', sourceSec: Infinity });
 });
@@ -162,7 +171,7 @@ describe('VideoStudioPage', () => {
 
   describe('with a long clip', () => {
     beforeEach(() => {
-      engine.open.mockImplementation(async () => createProject({ sourceId: 'a', durationSec: 180, hasSound: true }));
+      engine.open.mockImplementation(async () => createProject({ sourceId: 'a', durationSec: 180, soundSec: 180 }));
     });
     const strip = () => screen.getByRole('slider', { name: 'Which part of your clip' });
     const main = () => current().tracks[0];
@@ -239,7 +248,7 @@ describe('VideoStudioPage', () => {
     });
 
     it('leaves a short clip without the strip', async () => {
-      engine.open.mockImplementation(async () => createProject({ sourceId: 'a', durationSec: 12, hasSound: true }));
+      engine.open.mockImplementation(async () => createProject({ sourceId: 'a', durationSec: 12, soundSec: 12 }));
       await openStudio();
       expect(screen.queryByRole('slider', { name: 'Which part of your clip' })).toBeNull();
       expect(screen.queryByText('Choose up to 30 seconds')).toBeNull();
@@ -255,6 +264,77 @@ describe('VideoStudioPage', () => {
     expect(screen.getByRole('button', { name: 'Publish' })).toBeDisabled();
     click('Back');
     expect(onBack).toHaveBeenCalled();
+  });
+
+  describe('with a damaged file', () => {
+    const breaks = (trackId: string, goodSec: number) => act(() => engine.events!.onBroken({ trackId, goodSec }));
+
+    it('says where the clip breaks off as soon as the preview finds out, and cuts it there', async () => {
+      await openStudio();
+      breaks(current().tracks[0].id, 4.97);
+      expect(screen.getByRole('dialog', { name: 'Your clip breaks off' })).toHaveTextContent(/damaged after 4\.9 seconds/);
+      click('Cut it there');
+      expect(current().tracks.map((t) => [t.start, t.end])).toEqual([[0, 4.9], [0, 4.9]]);
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    });
+
+    it('says so at once when opening the clip already showed it', async () => {
+      const project = createProject({ sourceId: 'a', durationSec: 12, soundSec: 12 });
+      engine.open.mockResolvedValue(project);
+      engine.broken = { trackId: project.tracks[0].id, goodSec: 4.97 };
+      await openStudio();
+      expect(screen.getByRole('dialog', { name: 'Your clip breaks off' })).toBeInTheDocument();
+    });
+
+    it('posts nothing when it turns out while the video is made, and keeps the edit', async () => {
+      const { onPublish } = await openStudio();
+      engine.make.mockRejectedValueOnce(new MakeError('broken', { trackId: current().tracks[0].id, goodSec: 4.97 }));
+      click('Publish');
+      await screen.findByRole('dialog', { name: 'Your clip breaks off' });
+      expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+      click('Keep editing');
+      expect(current().tracks[0].end).toBe(12);
+      expect(onPublish).not.toHaveBeenCalled();
+    });
+
+    it('names the clip on top when that one is damaged, and offers to take it away when nothing of it is left', async () => {
+      engine.addPicture.mockResolvedValue({ sourceId: 'b', sourceSec: 6 });
+      await openStudio();
+      pickLayer(new File(['x'], 'b.mp4', { type: 'video/mp4' }));
+      await waitFor(() => expect(current().tracks).toHaveLength(3));
+      const layer = current().tracks[1].id;
+      breaks(layer, 3.3);
+      expect(screen.getByRole('dialog', { name: 'The clip on top breaks off' })).toHaveTextContent(/3\.3 seconds/);
+      breaks(layer, 0.1);
+      click('Remove it');
+      expect(current().tracks.map((t) => t.kind)).toEqual(['main', 'sound']);
+    });
+
+    it('leads back to choosing when nothing of the clip can be read', async () => {
+      const { onBack } = await openStudio();
+      breaks(current().tracks[0].id, 0);
+      expect(screen.getByRole('dialog')).toHaveTextContent(/no longer on this phone/);
+      click('Go back');
+      expect(onBack).toHaveBeenCalled();
+    });
+
+    it('tells when only the sound breaks off', async () => {
+      await openStudio();
+      breaks(current().tracks[1].id, 6.02);
+      expect(screen.getByRole('dialog', { name: 'The sound of your clip breaks off' })).toHaveTextContent(/after 6\.0 seconds/);
+      click('Go on');
+      expect(current().tracks.map((t) => t.end)).toEqual([12, 6]);
+    });
+  });
+
+  it('does not hand over a video that lacks a part, and says so', async () => {
+    engine.make.mockRejectedValueOnce(new MakeError('incomplete'));
+    const { onPublish } = await openStudio();
+    click('Publish');
+    expect(await screen.findByText(/part of the picture or the sound is missing/)).toBeInTheDocument();
+    expect(onPublish).not.toHaveBeenCalled();
+    click('Try again');
+    await waitFor(() => expect(onPublish).toHaveBeenCalledTimes(1));
   });
 
   it('publishes one finished video, without sending the edits along to be applied twice', async () => {
@@ -431,7 +511,7 @@ describe('VideoStudioPage', () => {
 
     it('never ends a voiceover or a post that is on its way', async () => {
       const discard = vi.fn();
-      vi.mocked(startVoiceover).mockResolvedValue({ startSec: 2, finish: vi.fn(), discard });
+      vi.mocked(startVoiceover).mockResolvedValue({ startSec: 2, lost: new Promise(() => {}), finish: vi.fn(), discard });
       const { onBack } = await openStudio(vi.fn(() => new Promise<boolean>(() => {})));
       click('Record Voiceover');
       await screen.findByRole('button', { name: /Stop Voiceover/ });
@@ -588,7 +668,7 @@ describe('VideoStudioPage', () => {
 
   it('records a voiceover as its own sound, aligned with the picture', async () => {
     const finish = vi.fn().mockResolvedValue({ sourceId: 'v', sourceSec: 3, skipSec: 0.2 });
-    vi.mocked(startVoiceover).mockResolvedValue({ startSec: 2, finish, discard: vi.fn() });
+    vi.mocked(startVoiceover).mockResolvedValue({ startSec: 2, lost: new Promise(() => {}), finish, discard: vi.fn() });
     await openStudio();
     click('Record Voiceover');
     fireEvent.click(await screen.findByRole('button', { name: /Stop Voiceover/ }));
@@ -624,9 +704,35 @@ describe('VideoStudioPage', () => {
     expect(second.onBack).toHaveBeenCalledTimes(1);
   });
 
+  describe('when the microphone is lost during a voiceover', () => {
+    const recordAndLose = async (finish: () => Promise<{ sourceId: string; sourceSec: number; skipSec: number }>) => {
+      let lose!: () => void;
+      vi.mocked(startVoiceover).mockResolvedValue({ startSec: 2, lost: new Promise((r) => (lose = r)), finish, discard: vi.fn() });
+      const page = await openStudio();
+      click('Record Voiceover');
+      await screen.findByRole('button', { name: /Stop Voiceover/ });
+      await act(async () => lose());
+      return page;
+    };
+
+    it('stops showing that it records, keeps what there is, and says so', async () => {
+      const { onShowToast } = await recordAndLose(async () => ({ sourceId: 'v', sourceSec: 1.7, skipSec: 0.2 }));
+      await screen.findByRole('button', { name: 'Record Voiceover' });
+      expect(screen.queryByText('Recording your voice')).toBeNull();
+      expect(current().tracks[2]).toMatchObject({ label: 'Voiceover', start: 2, end: 3.5 });
+      expect(onShowToast).toHaveBeenCalledWith(expect.stringMatching(/microphone stopped.*first 1\.5 seconds/));
+    });
+
+    it('says that there was nothing to keep', async () => {
+      const { onShowToast } = await recordAndLose(() => Promise.reject(new VoiceError('silent')));
+      expect(onShowToast).toHaveBeenCalledWith(expect.stringMatching(/microphone gave no sound/));
+      expect(current().tracks).toHaveLength(2);
+    });
+  });
+
   it('discards a voiceover still being recorded when leaving', async () => {
     const discard = vi.fn();
-    vi.mocked(startVoiceover).mockResolvedValue({ startSec: 0, finish: vi.fn(), discard });
+    vi.mocked(startVoiceover).mockResolvedValue({ startSec: 0, lost: new Promise(() => {}), finish: vi.fn(), discard });
     const { unmount } = await openStudio();
     click('Record Voiceover');
     await screen.findByRole('button', { name: /Stop Voiceover/ });

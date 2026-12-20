@@ -8,6 +8,11 @@ const FADE_SEC = 0.006;
 const READ_WHOLE_MAX_BYTES = 20 * 1024 * 1024;
 /** Encoders put a lead-in of up to this long before the sound. */
 const LEAD_IN_MAX_SEC = 0.15;
+/** Browsers leave out sound they cannot read. More than this is worth telling. */
+const MISSED_SEC = 0.5;
+
+/** 'lost' when a clip has sound that this phone cannot play. `endsSec` when it breaks off in a damaged file. */
+export type ClipSoundState = { is: 'kept'; endsSec?: number } | { is: 'none' } | { is: 'lost' };
 
 interface UnpackedSound {
   buffer: AudioBuffer;
@@ -69,7 +74,11 @@ export class Mixer {
   private voices: Voice[] = [];
   private fileVoices = new Map<string, FileVoice>();
 
-  constructor(private stage: HTMLElement) {
+  constructor(
+    private stage: HTMLElement,
+    /** A sound that plays from its file has trouble. */
+    private onDoubt: (clip: PictureSource, verdict: Promise<number | null>) => void
+  ) {
     const Ctor =
       window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     this.ctx = new Ctor();
@@ -101,45 +110,47 @@ export class Mixer {
     this.sounds.set(sourceId, { buffer, startSec: 0 });
   }
 
-  /** Takes the sound out of a clip. 'lost' when it has sound that this phone cannot play. */
-  async addClipSound(sourceId: string, clip: PictureSource, file: Blob): Promise<'kept' | 'none' | 'lost'> {
+  /** Takes the sound out of a clip. */
+  async addClipSound(sourceId: string, clip: PictureSource, file: Blob): Promise<ClipSoundState> {
     try {
       const { copySoundOut } = await import('./clipSound');
       const sound = await copySoundOut(file);
-      if (sound.kind === 'none') return 'none';
+      if (sound.kind === 'none') return { is: 'none' };
       if (sound.kind === 'copy') {
         try {
           const buffer = await this.ctx.decodeAudioData(await sound.file.arrayBuffer());
           // Some browsers leave the lead-in out by themselves; then the buffer is that much shorter.
           const leftOut = sound.sec - buffer.duration;
           const isLeadIn = leftOut > 0.005 && leftOut < LEAD_IN_MAX_SEC;
-          this.sounds.set(sourceId, { buffer, startSec: sound.startSec + (isLeadIn ? leftOut : 0) });
-          return 'kept';
+          const startSec = sound.startSec + (isLeadIn ? leftOut : 0);
+          this.sounds.set(sourceId, { buffer, startSec });
+          const isCutShort = buffer.duration < sound.packedSec - MISSED_SEC;
+          return { is: 'kept', endsSec: isCutShort ? startSec + buffer.duration : undefined };
         } catch {
           // The phone may still be able to play it from the file.
         }
       }
-      if (!canPlay(sound.codec)) return 'lost';
+      if (!canPlay(sound.codec)) return { is: 'lost' };
     } catch {
       // The copier could not be loaded, or does not know this kind of file.
       if (file.size <= READ_WHOLE_MAX_BYTES) {
         try {
           this.addBuffer(sourceId, await this.ctx.decodeAudioData(await file.arrayBuffer()));
-          return 'kept';
+          return { is: 'kept' };
         } catch {
-          if (!clip.hasSound) return 'none';
+          if (!clip.hasSound) return { is: 'none' };
         }
       }
-      if (clip.hasSound === false) return 'none';
+      if (clip.hasSound === false) return { is: 'none' };
     }
     this.sounds.set(sourceId, clip);
-    return 'kept';
+    return { is: 'kept' };
   }
 
   private fileVoice(trackId: string, clip: PictureSource, volume: number): FileVoice {
     let voice = this.fileVoices.get(trackId);
     if (!voice) {
-      const layer = new ClipLayer(clip, this.stage, () => {});
+      const layer = new ClipLayer(clip, this.stage, () => {}, (verdict) => this.onDoubt(clip, verdict));
       layer.video.muted = false;
       const gain = this.ctx.createGain();
       gain.gain.value = volume;

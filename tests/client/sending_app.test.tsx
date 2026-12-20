@@ -34,7 +34,7 @@ vi.mock('../../src/studio/engine.ts', async () => {
   const { createProject } = await import('../../src/studio/timeline.ts');
   class StudioEngine {
     soundLost = false;
-    open = async () => createProject({ sourceId: 'a', durationSec: 3, hasSound: true });
+    open = async () => createProject({ sourceId: 'a', durationSec: 3, soundSec: 3 });
     make = async () => ({ file: new Blob(['finished'], { type: 'video/mp4' }), posterUrl: PICTURE, durationSec: 3 });
     setProject() {}
     pause() {}

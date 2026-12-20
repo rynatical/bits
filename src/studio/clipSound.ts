@@ -1,6 +1,6 @@
-// Copies the sound of a clip into a small file of its own. A long video can be hundreds of megabytes,
-// of which the sound is a few; reading it slice by slice keeps the rest on the phone's storage.
-// Loaded only with the studio, to keep the app small.
+// Looks into a clip's file: copies its sound into a small file of its own, and tells when its pictures begin.
+// A long video can be hundreds of megabytes, of which the sound is a few; reading it slice by slice keeps
+// the rest on the phone's storage. Loaded only with the studio, to keep the app small.
 import {
   BufferTarget,
   CustomSource,
@@ -26,6 +26,8 @@ export type ClipSound =
       startSec: number;
       /** How long the copied sound runs. */
       sec: number;
+      /** How much of that is sound; the rest are gaps. */
+      packedSec: number;
       codec: string;
     }
   /** There is sound, in a format that cannot be copied. */
@@ -61,10 +63,23 @@ async function bestTrack(tracks: InputAudioTrack[]): Promise<InputAudioTrack> {
   return tracks[0];
 }
 
+const openFile = (clip: Blob) =>
+  new Input({
+    source: new CustomSource({ getSize: () => clip.size, read: pieceReader(clip) }),
+    formats: [MP4, QTFF, WEBM, MATROSKA],
+  });
+
+/** Tells at which second the picture begins that belongs to a given second, from the list in the file. */
+export async function listPictures(clip: Blob): Promise<(sec: number) => Promise<number | null>> {
+  const track = await openFile(clip).getPrimaryVideoTrack();
+  if (!track) return async () => null;
+  const pictures = new EncodedPacketSink(track);
+  return async (sec) => (await pictures.getPacket(sec, { metadataOnly: true }))?.timestamp ?? null;
+}
+
 /** Rejects when the file cannot be read at all. */
 export async function copySoundOut(clip: Blob): Promise<ClipSound> {
-  const source = new CustomSource({ getSize: () => clip.size, read: pieceReader(clip) });
-  const input = new Input({ source, formats: [MP4, QTFF, WEBM, MATROSKA] });
+  const input = openFile(clip);
   const tracks = await input.getAudioTracks();
   if (tracks.length === 0) return { kind: 'none' };
   const track = await bestTrack(tracks);
@@ -81,13 +96,15 @@ export async function copySoundOut(clip: Blob): Promise<ClipSound> {
   const decoderConfig = (await track.getDecoderConfig()) ?? undefined;
   let startSec: number | undefined;
   let end = 0;
+  let packedSec = 0;
   for await (const packet of new EncodedPacketSink(track).packets()) {
     startSec ??= packet.timestamp;
     end = packet.timestamp + packet.duration;
+    packedSec += packet.duration;
     await copy.add(packet.clone({ timestamp: packet.timestamp - startSec }), { decoderConfig });
   }
   if (startSec === undefined) return { kind: 'none' };
   await output.finalize();
   const file = new Blob([target.buffer!], { type: isRaw ? 'audio/wav' : 'audio/mp4' });
-  return { kind: 'copy', file, startSec, sec: end - startSec, codec };
+  return { kind: 'copy', file, startSec, sec: end - startSec, packedSec, codec };
 }

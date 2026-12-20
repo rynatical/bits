@@ -2,13 +2,16 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { ChevronLeft, Download, Layers, Mic, Pause, Play, Plus, Square, SunMedium, Type } from 'lucide-react';
 import { ClipStrip } from '../studio/ClipStrip';
-import { FinishedVideo, MakeError, RefusedFile, StudioEngine } from '../studio/engine';
+import { FinishedVideo, MakeError, MakeProblem, RefusedFile, StudioEngine } from '../studio/engine';
 import { LightPanel } from '../studio/LightPanel';
 import { saveVideo, usesShareSheet } from '../studio/saveVideo';
 import { StudioPanel } from '../studio/StudioPanel';
 import { TextPanel } from '../studio/TextPanel';
 import {
   addTrack,
+  BrokenPart,
+  cutAtBreak,
+  cutSecOf,
   duplicateTrack,
   finishedSec,
   formatClock,
@@ -67,6 +70,7 @@ type Panel =
   | { kind: 'making'; done: number }
   | { kind: 'posting' }
   | { kind: 'silent' }
+  | { kind: 'broken'; broken: BrokenPart }
   | { kind: 'ready'; video: FinishedVideo }
   | { kind: 'not-posted' }
   | { kind: 'problem'; title: string; detail: string; action: string; next: Purpose };
@@ -86,15 +90,18 @@ const NEW_LAYER_SEC = 5;
 /** A slim button that still takes a tap 44 px high. */
 const TALL_TAP = 'relative after:absolute after:inset-x-0 after:-inset-y-1.5';
 
-const MAKE_PROBLEMS: Record<'left' | 'sound' | 'failed', string> = {
+const MAKE_PROBLEMS: Record<Exclude<MakeProblem, 'cancelled' | 'broken'>, string> = {
   left: 'bits has to stay open on your screen while it makes the video. Your edit is still here.',
   sound: 'Another app is using the sound. Close it and try again. Your edit is still here.',
+  incomplete:
+    'A part of the picture or the sound is missing in it, so bits did not use it. Your edit is still here. Close other apps and try again.',
   failed: 'Something went wrong on this phone. Your edit is still here, so you can try again.',
 };
 
 const VOICE_PROBLEMS: Record<VoiceError['problem'], string> = {
   refused: 'Allow the microphone for bits in your browser settings, then try again.',
   missing: 'bits found no microphone on this device.',
+  silent: 'The microphone gave no sound, so nothing was kept. Check that it is switched on and that no other app is using it.',
   failed: 'Your voice could not be recorded. Try again.',
 };
 
@@ -162,6 +169,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
         // A take ends with the clip, or when a call or another app interrupts it.
         if (!isPlaying) finishTakeRef.current();
       },
+      onBroken: (broken) => setPanel({ kind: 'broken', broken }),
     });
     engineRef.current = engine;
     let open = true;
@@ -173,6 +181,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
         untouchedRef.current = opened;
         setProject(opened);
         if (engine.soundLost) setPanel({ kind: 'silent' });
+        if (engine.broken) setPanel({ kind: 'broken', broken: engine.broken });
       } catch (err) {
         if (!open) return;
         setCannotOpen(
@@ -206,6 +215,9 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
       if (!take) return;
       takeRef.current = take;
       setVoice({ phase: 'recording', startSec: take.startSec });
+      void take.lost.then(() => {
+        if (takeRef.current === take) void finishVoice(true);
+      });
     } catch (err) {
       if (gone()) return;
       setVoice(null);
@@ -213,7 +225,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
     }
   };
 
-  const finishVoice = async () => {
+  const finishVoice = async (isLost = false) => {
     const take = takeRef.current;
     const engine = engineRef.current;
     if (!take || !engine) return;
@@ -238,9 +250,12 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
         })
       );
       engine.seek(take.startSec);
-    } catch {
+      if (isLost) {
+        onShowToast(`The microphone stopped. The first ${(sourceSec - skipSec).toFixed(1)} seconds of your voice are kept.`);
+      }
+    } catch (err) {
       if (engineRef.current !== engine) return;
-      onShowToast(VOICE_PROBLEMS.failed);
+      onShowToast(VOICE_PROBLEMS[err instanceof VoiceError ? err.problem : 'failed']);
     }
     setVoice(null);
   };
@@ -373,17 +388,19 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
       return finishedRef.current;
     } catch (err) {
       const problem = err instanceof MakeError ? err.problem : 'failed';
-      setPanel(
-        problem === 'cancelled'
-          ? null
-          : {
-              kind: 'problem',
-              title: 'The video was not finished',
-              detail: MAKE_PROBLEMS[problem],
-              action: 'Try again',
-              next: purpose,
-            }
-      );
+      if (problem === 'broken') setPanel({ kind: 'broken', broken: (err as MakeError).broken! });
+      else
+        setPanel(
+          problem === 'cancelled'
+            ? null
+            : {
+                kind: 'problem',
+                title: 'The video was not finished',
+                detail: MAKE_PROBLEMS[problem],
+                action: 'Try again',
+                next: purpose,
+              }
+        );
       return null;
     } finally {
       makingRef.current = null;
@@ -438,6 +455,43 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
   };
   // A slip of the thumb must not end a recording.
   useBackLayer(() => voice === null && goBack());
+
+  /** What to say about a damaged file, and what can be done. */
+  const aboutBroken = (p: StudioProject, broken: BrokenPart): Pick<React.ComponentProps<typeof StudioPanel>, 'title' | 'detail' | 'buttons'> => {
+    const keep = { label: 'Keep editing', onClick: () => setPanel(null) };
+    const change = (label: string, next: (from: StudioProject) => StudioProject) => ({
+      label,
+      primary: true,
+      onClick: () => {
+        edit(next);
+        setPanel(null);
+      },
+    });
+    const kind = p.tracks.find((t) => t.id === broken.trackId)?.kind;
+    const cutSec = cutSecOf(broken);
+    if (kind === 'sound') {
+      return {
+        title: 'The sound of your clip breaks off',
+        detail: `The file is damaged: after ${broken.goodSec.toFixed(1)} seconds it has no more sound. The picture goes on without it.`,
+        buttons: [{ label: 'Go back', onClick: onBack }, change('Go on', (from) => cutAtBreak(from, broken))],
+      };
+    }
+    const isMain = kind === 'main';
+    if (cutSec === null) {
+      return {
+        title: isMain ? "Your clip can't be read" : "The clip on top can't be read",
+        detail: 'The file is damaged, or it is no longer on this phone.',
+        buttons: isMain
+          ? [keep, { label: 'Go back', onClick: onBack, primary: true }]
+          : [keep, change('Remove it', (from) => removeTrack(from, broken.trackId))],
+      };
+    }
+    return {
+      title: isMain ? 'Your clip breaks off' : 'The clip on top breaks off',
+      detail: `The file is damaged after ${cutSec.toFixed(1)} seconds, and the rest can't be shown. Cut it there to keep the good part.`,
+      buttons: [keep, change('Cut it there', (from) => cutAtBreak(from, broken))],
+    };
+  };
 
   const main = project && mainTrack(project);
   const isLong = main !== null && Number.isFinite(main.sourceSec) && main.sourceSec > MAX_FINISHED_SEC + 0.1;
@@ -791,6 +845,9 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
               { label: 'Go on without it', onClick: () => setPanel(null), primary: true },
             ]}
           />
+        )}
+        {panel?.kind === 'broken' && project && (
+          <StudioPanel key="broken" isProblem {...aboutBroken(project, panel.broken)} />
         )}
         {panel?.kind === 'posting' && (
           <StudioPanel

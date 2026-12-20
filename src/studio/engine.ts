@@ -7,10 +7,11 @@ import {
   verifyMediaAuthenticity,
 } from '../utils/mediaAuth';
 import { ClipLayer, openPicture, PictureSource } from './media';
-import { Mixer } from './mixer';
+import { ClipSoundState, Mixer } from './mixer';
 import { drawFrame, frameSize, LayerPicture, Size } from './picture';
 import { record, Recording, videoBitsPerSec } from './recording';
 import {
+  BrokenPart,
   clampToFinished,
   createProject,
   finishedSec,
@@ -18,6 +19,7 @@ import {
   mediaTimeAt,
   newId,
   overlayAt,
+  reachesBreak,
   soundCues,
   StudioProject,
   StudioTrack,
@@ -30,11 +32,18 @@ export interface FinishedVideo {
   durationSec: number;
 }
 
-/** Why making the video stopped. 'cancelled' is the person's own choice. */
-export type MakeProblem = 'cancelled' | 'left' | 'sound' | 'failed';
+/**
+ * Why making the video stopped. 'cancelled' is the person's own choice, 'broken' a damaged file in the edit,
+ * and 'incomplete' a finished file that lacks a part of the picture or the sound.
+ */
+export type MakeProblem = 'cancelled' | 'left' | 'sound' | 'broken' | 'incomplete' | 'failed';
 
 export class MakeError extends Error {
-  constructor(readonly problem: MakeProblem) {
+  constructor(
+    readonly problem: MakeProblem,
+    /** Where, for 'broken'. */
+    readonly broken?: BrokenPart
+  ) {
     super(problem);
   }
 }
@@ -47,11 +56,27 @@ export interface EngineEvents {
   onPlaying: (playing: boolean) => void;
   /** Playback was stopped by the phone, not by the person. */
   onInterrupted?: () => void;
+  /** A file in the edit is damaged. Playback has stopped before that. */
+  onBroken?: (broken: BrokenPart) => void;
 }
 
 /** A layer is cued up this long before it appears, so its first frame is ready. */
 const CUE_AHEAD_SEC = 1;
 const TIME_EVENT_MS = 66;
+/** Recorders lose the last moment of sound, so they run on for this long, which is cut off again. */
+const RECORD_ON_SEC = 0.3;
+/** Nothing new to draw for this long means that a picture is missing. */
+const NO_PICTURE_MS = 3000;
+
+/** Even a quiet room is louder than this; a microphone that is switched off is not. */
+const NOTHING = 0.0001;
+
+function isSilent(buffer: AudioBuffer): boolean {
+  for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
+    if (buffer.getChannelData(channel).some((sample) => Math.abs(sample) > NOTHING)) return false;
+  }
+  return true;
+}
 
 export class StudioEngine {
   private ctx: CanvasRenderingContext2D;
@@ -73,10 +98,13 @@ export class StudioEngine {
   private dirty = true;
   private raf = 0;
   private lastTimeEvent = 0;
-  private making: { stop: (problem: MakeProblem) => void; finish: () => void } | null = null;
+  private lastDrawn = 0;
+  private making: { stop: (problem: MakeProblem, broken?: BrokenPart) => void; finish: () => void; inDoubt: boolean } | null = null;
   private disposed = false;
   /** The clip has sound, but this phone cannot play it. */
   soundLost = false;
+  /** The clip turned out to be damaged while it was opened. */
+  broken: BrokenPart | null = null;
 
   constructor(
     private canvas: HTMLCanvasElement,
@@ -84,7 +112,10 @@ export class StudioEngine {
     private events: EngineEvents
   ) {
     this.ctx = canvas.getContext('2d', { alpha: false })!;
-    this.mixer = new Mixer(stage);
+    this.mixer = new Mixer(stage, (clip, verdict) => {
+      const track = this.project?.tracks.find((t) => t.kind !== 'sound' && t.sourceId && this.sources.get(t.sourceId) === clip);
+      if (track) void this.onDoubt(track.id, verdict);
+    });
     this.mixer.ctx.addEventListener('statechange', this.onAudioState);
     document.addEventListener('visibilitychange', this.onVisibility);
     this.raf = requestAnimationFrame(this.tick);
@@ -102,15 +133,26 @@ export class StudioEngine {
     void import('./tidyFile').catch(() => {}); // needed at the end, when the connection may be gone
     const sourceId = newId('source');
     const source = await this.keep(sourceId, file);
-    const sound = source.photo ? 'none' : await this.mixer.addClipSound(sourceId, source, file);
+    const sound: ClipSoundState = source.photo ? { is: 'none' } : await this.mixer.addClipSound(sourceId, source, file);
     if (this.disposed) throw new Error('closed');
-    this.soundLost = sound === 'lost';
+    this.soundLost = sound.is === 'lost';
     this.frame = frameSize(source);
     this.canvas.width = this.frame.width;
     this.canvas.height = this.frame.height;
-    const project = createProject({ sourceId, durationSec: source.durationSec, hasSound: sound === 'kept' });
+    const soundSec = sound.is === 'kept' ? (sound.endsSec ?? source.durationSec) : 0;
+    const project = createProject({ sourceId, durationSec: source.durationSec, soundSec });
     this.setProject(project);
+    if (sound.is === 'kept' && sound.endsSec !== undefined) await this.findFirstBreak(project, sound.endsSec);
+    if (this.disposed) throw new Error('closed');
     return project;
+  }
+
+  /** The sound breaks off. Often the pictures do too: then the whole clip ends there. */
+  private async findFirstBreak(project: StudioProject, soundEndsSec: number) {
+    const main = mainTrack(project);
+    const goodSec = await this.layers.get(main.id)?.breaksNear(soundEndsSec);
+    const sound = project.tracks.find((t) => t.kind === 'sound')!;
+    this.broken = typeof goodSec === 'number' ? { trackId: main.id, goodSec } : { trackId: sound.id, goodSec: soundEndsSec };
   }
 
   /** Opens a clip or photo to lay on top. */
@@ -137,12 +179,12 @@ export class StudioEngine {
     return source;
   }
 
-  /** Turns a recorded voice into a sound that tracks can use. */
-  async addVoice(recorded: Blob): Promise<{ sourceId: string; sourceSec: number }> {
+  /** Turns a recorded voice into a sound that tracks can use. Silent when there is no voice in it, nor anything else. */
+  async addVoice(recorded: Blob): Promise<{ sourceId: string; sourceSec: number; isSilent: boolean }> {
     const buffer = await this.mixer.ctx.decodeAudioData(await recorded.arrayBuffer());
     const sourceId = newId('source');
     this.mixer.addBuffer(sourceId, buffer);
-    return { sourceId, sourceSec: buffer.duration };
+    return { sourceId, sourceSec: buffer.duration, isSilent: isSilent(buffer) };
   }
 
   setProject(project: StudioProject) {
@@ -158,7 +200,8 @@ export class StudioEngine {
     for (const track of wanted) {
       if (!this.layers.has(track.id)) {
         const source = this.sources.get(track.sourceId!)!;
-        this.layers.set(track.id, new ClipLayer(source, this.stage, () => (this.dirty = true)));
+        const onDoubt = (verdict: Promise<number | null>) => void this.onDoubt(track.id, verdict);
+        this.layers.set(track.id, new ClipLayer(source, this.stage, () => (this.dirty = true), onDoubt));
       }
     }
     this.position = clampToFinished(project, this.position);
@@ -171,6 +214,25 @@ export class StudioEngine {
     for (const track of project.tracks) {
       if (track.kind === 'sound') this.mixer.setVolume(track.id, track.volume ?? 1);
     }
+  }
+
+  /** A clip does not show what it should. The finished file waits for the verdict, and is not made if it had a hole. */
+  private async onDoubt(trackId: string, verdict: Promise<number | null>) {
+    const { making } = this;
+    if (making) making.inDoubt = true;
+    const goodSec = await verdict;
+    if (this.disposed || making !== this.making) return;
+    if (making) {
+      if (goodSec === null) making.stop('failed');
+      else making.stop('broken', { trackId, goodSec });
+      return;
+    }
+    this.dirty = true;
+    const track = this.project?.tracks.find((t) => t.id === trackId);
+    if (goodSec === null || !track) return;
+    this.pause();
+    this.seek(Math.max(track.start, track.start + goodSec - track.offset - 0.1));
+    this.events.onBroken?.({ trackId, goodSec });
   }
 
   // --- clock -----------------------------------------------------------------------------------
@@ -199,8 +261,9 @@ export class StudioEngine {
     if (!this.project) return false;
     const overlay = overlayAt(this.project, t);
     if (!this.pictureOf(mainTrack(this.project))) return false;
-    if (this.origin === null && overlay && !this.pictureOf(overlay)) return false;
+    if (overlay && !this.pictureOf(overlay)) return false;
     drawFrame(this.ctx, this.frame, this.project, t, this.pictureOf);
+    this.lastDrawn = performance.now();
     return true;
   }
 
@@ -234,6 +297,7 @@ export class StudioEngine {
     }
     if (!ended) return;
     if (this.making) {
+      if (this.making.inDoubt || Math.min(heard, shown) < end + RECORD_ON_SEC) return;
       this.halt();
       this.making.finish();
     } else if (this.loops) {
@@ -349,7 +413,11 @@ export class StudioEngine {
     let settle!: { resolve: () => void; reject: (err: MakeError) => void };
     const played = new Promise<void>((resolve, reject) => (settle = { resolve, reject }));
     played.catch(() => {});
-    this.making = { stop: (problem) => settle.reject(new MakeError(problem)), finish: settle.resolve };
+    this.making = {
+      stop: (problem, broken) => settle.reject(new MakeError(problem, broken)),
+      finish: settle.resolve,
+      inDoubt: false,
+    };
     const onAbort = () => settle.reject(new MakeError('cancelled'));
     options.signal.addEventListener('abort', onAbort);
 
@@ -359,15 +427,20 @@ export class StudioEngine {
     let watch = 0;
     try {
       if (options.signal.aborted) throw new MakeError('cancelled');
+      const broken = this.knownBreak(project);
+      if (broken) throw new MakeError('broken', broken);
       if (!(await this.mixer.wake())) throw new MakeError('sound');
       this.mixer.setSpeaker(false);
-      const posterUrl = await this.posterAt(main.start);
+      // Needed at the end; without it there is no way to tell whether the file turned out whole.
+      const { isWhole, tidyVideoFile } = await import('./tidyFile');
+      const posterUrl = await Promise.race([this.posterAt(main.start), played.then(() => '')]);
       // Only now: whatever the canvas showed when its stream began would be the file's first frame.
       take.picture = this.canvas.captureStream(30);
       const stream = new MediaStream([...take.picture.getVideoTracks(), capture.track]);
       const begun = await Promise.race([
         this.begin(turn, () => {
           take.recording = record(stream, 'video', videoBitsPerSec(length, this.frame));
+          void take.recording.broke.then(() => settle.reject(new MakeError('failed')));
         }),
         played.then(() => false),
       ]);
@@ -379,14 +452,19 @@ export class StudioEngine {
         const t = this.now();
         stuckFor = t > lastT ? 0 : stuckFor + 1;
         lastT = t;
-        if (stuckFor > 12) settle.reject(new MakeError('failed'));
+        const hasNoPicture = performance.now() - this.lastDrawn > NO_PICTURE_MS && !this.making?.inDoubt;
+        if (stuckFor > 12 || hasNoPicture) settle.reject(new MakeError('failed'));
         options.onProgress(Math.min(1, Math.max(0, (t - main.start) / length)));
       }, 250);
       await played;
       window.clearInterval(watch);
-      const recorded = await take.recording!.stop();
+      const recorded = await take.recording!.stop().catch(() => {
+        throw new MakeError('incomplete');
+      });
       options.onProgress(1);
-      const file = stampBitsSignatureOnVideoBlob(await this.tidy(recorded));
+      const tidied = await tidyVideoFile(recorded, length).catch(() => null);
+      if (!tidied || !(await isWhole(tidied, length).catch(() => false))) throw new MakeError('incomplete');
+      const file = stampBitsSignatureOnVideoBlob(tidied);
       if (options.signal.aborted) throw new MakeError('cancelled');
       return { file, posterUrl, durationSec: length };
     } catch (err) {
@@ -406,12 +484,11 @@ export class StudioEngine {
     }
   }
 
-  private async tidy(recorded: Blob): Promise<Blob> {
-    try {
-      const { tidyVideoFile } = await import('./tidyFile');
-      return await tidyVideoFile(recorded);
-    } catch {
-      return recorded; // still a complete video, just not as neatly packed
+  /** A file that has already turned out to be damaged, in a part the finished video needs. */
+  private knownBreak(project: StudioProject): BrokenPart | undefined {
+    for (const track of project.tracks) {
+      const goodSec = track.sourceId && track.kind !== 'sound' ? this.sources.get(track.sourceId)?.goodSec : undefined;
+      if (goodSec !== undefined && reachesBreak(project, track, goodSec)) return { trackId: track.id, goodSec };
     }
   }
 
@@ -420,10 +497,10 @@ export class StudioEngine {
     this.position = t;
     await Promise.all(
       project.tracks.map((track) =>
-        t >= track.start && t < track.end ? this.layers.get(track.id)?.hold(mediaTimeAt(track, t)) : undefined
+        t >= track.start && t < track.end ? this.layers.get(track.id)?.holdForSure(mediaTimeAt(track, t)) : undefined
       )
     );
-    this.draw(t);
+    if (!this.draw(t)) throw new MakeError('failed');
     return embedBitsSignatureInJpegDataUrl(this.canvas.toDataURL('image/jpeg', 0.8), 'poster=video');
   }
 

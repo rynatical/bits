@@ -60,16 +60,25 @@ const toTenths = (sec: number) => Math.round(sec * 10) / 10;
 let lastId = 0;
 export const newId = (prefix: string) => `${prefix}-${++lastId}`;
 
-export function createProject(clip: { sourceId: string; durationSec: number; hasSound: boolean }): StudioProject {
+/** `soundSec` is how long the clip's sound runs, 0 without any. */
+export function createProject(clip: { sourceId: string; durationSec: number; soundSec: number }): StudioProject {
   const isPhoto = !Number.isFinite(clip.durationSec);
   const end = isPhoto ? PHOTO_SEC : Math.min(clip.durationSec, MAX_FINISHED_SEC);
   const common = { sourceId: clip.sourceId, sourceSec: clip.durationSec, start: 0, end, offset: 0, hidden: false };
   const tracks: StudioTrack[] = [
     { ...common, id: newId('main'), kind: 'main', label: isPhoto ? 'Your photo' : 'Your clip' },
   ];
-  if (clip.hasSound) {
+  if (clip.soundSec > 0) {
     // Covers the whole clip, so moving the trim later never uncovers a silent stretch.
-    tracks.push({ ...common, id: newId('sound'), kind: 'sound', label: 'Clip sound', end: clip.durationSec, volume: 1 });
+    tracks.push({
+      ...common,
+      id: newId('sound'),
+      kind: 'sound',
+      label: 'Clip sound',
+      sourceSec: clip.soundSec,
+      end: clip.soundSec,
+      volume: 1,
+    });
   }
   return { tracks, brightness: 0, contrast: 0 };
 }
@@ -210,6 +219,58 @@ export function slipTrack(project: StudioProject, id: string, toOffset: number):
   if (!track || !Number.isFinite(track.sourceSec)) return project;
   const offset = clamp(toTenths(toOffset), 0, track.sourceSec - (track.end - track.start));
   return replace(project, { ...track, offset });
+}
+
+/** A track whose file is damaged: everything before this second of the file can be shown or heard. */
+export interface BrokenPart {
+  trackId: string;
+  goodSec: number;
+}
+
+/** The last tenth before the damage, where a track can be cut; null when nothing worth keeping comes before it. */
+export function cutSecOf({ goodSec }: BrokenPart): number | null {
+  const sec = Math.floor(goodSec * 10 + 0.001) / 10;
+  return sec >= MIN_TRACK_SEC ? sec : null;
+}
+
+/** Whether the finished video needs more of the track's file than there is. */
+export function reachesBreak(project: StudioProject, track: StudioTrack, goodSec: number): boolean {
+  const main = mainTrack(project);
+  const from = Math.max(track.start, main.start);
+  const to = Math.min(track.end, main.end);
+  return !track.hidden && to > from && mediaTimeAt(track, to) > goodSec + 0.05;
+}
+
+/**
+ * Treats a damaged file as if it ended before the damage, in every track that uses it. A track that began
+ * after that plays its last good part instead. The clip itself gets shorter with it, and whatever lay on
+ * the part that is gone moves onto what is left.
+ */
+export function cutAtBreak(project: StudioProject, broken: BrokenPart): StudioProject {
+  const track = project.tracks.find((t) => t.id === broken.trackId);
+  const cutSec = cutSecOf(broken);
+  if (!track || cutSec === null) return project;
+  const isSound = track.kind === 'sound';
+  const cut = (t: StudioTrack): StudioTrack => {
+    if (t.sourceId !== track.sourceId || (t.kind === 'sound') !== isSound || t.sourceSec <= cutSec) return t;
+    const length = Math.min(t.end - t.start, cutSec);
+    if (t.kind === 'main') {
+      const start = t.start > cutSec - MIN_TRACK_SEC ? Math.max(0, cutSec - length) : t.start;
+      return { ...t, sourceSec: cutSec, start, end: Math.min(t.end, cutSec), offset: start };
+    }
+    const offset = t.offset > cutSec - MIN_TRACK_SEC ? Math.max(0, cutSec - length) : t.offset;
+    return { ...t, sourceSec: cutSec, offset, end: Math.min(t.end, t.start + cutSec - offset) };
+  };
+  const next = { ...project, tracks: project.tracks.map(cut) };
+  const lane = laneSec(next);
+  const fit = (t: StudioTrack): StudioTrack => {
+    if (t.kind === 'main' || t.end <= lane) return t;
+    if (t.kind === 'sound' && t.start < lane) return { ...t, end: lane };
+    const length = Math.min(t.end - t.start, lane);
+    const start = Math.min(t.start, lane - length);
+    return { ...t, start, end: start + length };
+  };
+  return { ...next, tracks: next.tracks.map(fit) };
 }
 
 const ORDER: TrackKind[] = ['main', 'overlay', 'text', 'sound'];

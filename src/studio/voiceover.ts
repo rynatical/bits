@@ -1,9 +1,10 @@
 // Records the person's voice while the preview plays. (Voice messages elsewhere have their own recorder.)
 import { StudioEngine } from './engine';
 import { setAudioSession } from './mixer';
-import { record } from './recording';
+import { record, Recording } from './recording';
 
-export type VoiceProblem = 'refused' | 'missing' | 'failed';
+/** 'silent' when the microphone was on but gave nothing. */
+export type VoiceProblem = 'refused' | 'missing' | 'silent' | 'failed';
 
 export class VoiceError extends Error {
   constructor(readonly problem: VoiceProblem) {
@@ -14,9 +15,40 @@ export class VoiceError extends Error {
 export interface VoiceTake {
   /** Timeline second at which the take begins. */
   startSec: number;
+  /** Resolves when the microphone is gone or gives nothing any more. What it gave before can still be kept. */
+  lost: Promise<void>;
   /** Ends the take and turns it into a sound. `skipSec` is what was recorded before the picture ran. */
   finish: () => Promise<{ sourceId: string; sourceSec: number; skipSec: number }>;
   discard: () => void;
+}
+
+/** Phones mute the microphone for a moment now and then; after this long, something else has it. */
+const MUTED_MS = 500;
+
+function watchMicrophone(microphone: MediaStream, recording: Recording): { lost: Promise<void>; stopWatching: () => void } {
+  const [track] = microphone.getAudioTracks();
+  let timer = 0;
+  let onLost = () => {};
+  const lost = new Promise<void>((resolve) => (onLost = resolve));
+  const onMute = () => {
+    window.clearTimeout(timer);
+    timer = window.setTimeout(onLost, MUTED_MS);
+  };
+  const onUnmute = () => window.clearTimeout(timer);
+  track.addEventListener('ended', onLost);
+  track.addEventListener('mute', onMute);
+  track.addEventListener('unmute', onUnmute);
+  if (track.muted) onMute();
+  void recording.broke.then(onLost);
+  return {
+    lost,
+    stopWatching: () => {
+      window.clearTimeout(timer);
+      track.removeEventListener('ended', onLost);
+      track.removeEventListener('mute', onMute);
+      track.removeEventListener('unmute', onUnmute);
+    },
+  };
 }
 
 async function openMicrophone(): Promise<MediaStream> {
@@ -57,19 +89,24 @@ export async function startVoiceover(engine: StudioEngine, cancelled: () => bool
       if (cancelled()) return null;
       throw new VoiceError('failed');
     }
+    const { lost, stopWatching } = watchMicrophone(microphone, recording);
     return {
       startSec,
+      lost,
       finish: async () => {
+        stopWatching();
         try {
-          const voice = await engine.addVoice(await recording.stop());
+          const { isSilent, ...voice } = await engine.addVoice(await recording.stop());
+          if (isSilent) throw new VoiceError('silent');
           return { ...voice, skipSec: Math.min(skipSec, voice.sourceSec) };
-        } catch {
-          throw new VoiceError('failed');
+        } catch (err) {
+          throw err instanceof VoiceError ? err : new VoiceError('failed');
         } finally {
           release();
         }
       },
       discard: () => {
+        stopWatching();
         recording.discard();
         release();
       },
