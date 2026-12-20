@@ -6,7 +6,7 @@ Last updated: `2026-12-19` by **Claude (Windows PC)**
 
 ## Current Build & Test Health
 - **App Version:** `1.0.0`
-- **Test Suite:** `48/48` passing (`npm test` — 7 server suites + 2 client suites)
+- **Test Suite:** `52/52` passing (`npm test` — 7 server suites + 2 client suites)
 - **Database Schema:** `v3` (`node:sqlite` WAL — includes `waitlist_signups` + `waitlist_referrals`)
 - **Typecheck:** `tsc --noEmit` & `tsc -p tsconfig.server.json` clean (0 errors)
 - **Production Bundle:** `npm run build` clean (`dist/`)

@@ -19,12 +19,16 @@ tailscale serve --bg --https=443 http://127.0.0.1:3010
 ## Updates
 
 `POST /api/updates/deploy` (what `npm run ship -- web` calls) and Settings → Server Updates both run
-`git pull --ff-only`, `npm ci` if `package-lock.json` changed, `npm run build`, then exit with code 75 so
-Docker restarts the server on the new version. If installing or building fails, the server goes back
-to the previous commit and build and keeps running.
+`git pull --ff-only`, `npm ci` if dependencies changed, `npm run build`, then exit with code 75 so Docker
+restarts the server on the new version. It returns to the previous version by itself when:
 
-What this does not catch: a release that builds but crashes on startup. Docker then keeps restarting it
-and the deploy hook is unreachable. Recover on the PC:
+- installing or building fails or times out (HTTP 500, the old version never stops running)
+- a dependency was added to `package.json` without committing `package-lock.json` (same)
+- the container dies in the middle of an update
+- the new version crashes before it is listening (the hook has already answered 200, so check the
+  version in `/healthz`)
+
+What this does not catch: a version that starts and breaks later. To go back by hand on the PC:
 
 ```bash
 docker compose stop bits
@@ -32,15 +36,25 @@ docker run --rm -v bits_app:/app --entrypoint git bits-server reset --hard <good
 docker compose start bits   # reinstalls and rebuilds as needed
 ```
 
-The container keeps the code in its volume, so `docker compose up --build` does **not** change the app
-version. Rebuild only for a newer Node, or after editing files in `docker/`.
+The code lives in the `bits_app` volume and belongs to the updater: edits made by hand in there are
+discarded on restart. Rebuilding the image does **not** change the app version. Do it for a newer
+Node/Debian or after editing files in `docker/`:
+
+```bash
+docker compose build --pull && docker compose up -d
+```
+
+After changing `.env`, run `docker compose up -d`. Changed `VITE_*` values rebuild the web app.
 
 ## Restore a backup
+
+The copy happens first, so a mistyped date changes nothing.
 
 ```bash
 docker compose down         # keeps the volumes
 docker run --rm -v bits_data:/data -v "D:/bits-backup:/backup:ro" --entrypoint bash bits-server -c \
-  'rm -f /data/bits.db* && cp /backup/bits-YYYY-MM-DD.db /data/bits.db && mkdir -p /data/media && cp /backup/media/* /data/media/'
+  'cp /backup/bits-YYYY-MM-DD.db /data/restore.db && rm -f /data/bits.db* && mv /data/restore.db /data/bits.db &&
+   mkdir -p /data/media && cp -r /backup/media/. /data/media/'
 docker compose up -d
 ```
 

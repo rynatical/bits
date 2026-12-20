@@ -39,6 +39,7 @@ process.on('SIGINT', () => void shutdown(0));
 process.on('SIGTERM', () => void shutdown(0));
 
 server.listen(PORT, HOST, () => {
+  bits.updates.confirmStarted();
   console.log(
     `[bits] Server v${bits.bus.version} (boot=${bits.bus.bootId}) listening on http://${HOST}:${PORT}`
   );

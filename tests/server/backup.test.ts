@@ -81,4 +81,13 @@ describe('docker/backup.mjs daily backup', () => {
     expect(fs.readdirSync(backupDir).sort()).toEqual(['bits-2026-01-02.db', 'bits-2026-01-03.db', 'media']);
     expect(fs.readdirSync(path.join(backupDir, 'media'))).toEqual([KEY_B]);
   });
+
+  it('never removes the snapshot it just made, whatever the retention setting says', async () => {
+    addMedia(KEY_A);
+
+    await run(1, 0);
+
+    expect(fs.readdirSync(backupDir).sort()).toEqual(['bits-2026-01-01.db', 'media']);
+    expect(fs.readdirSync(path.join(backupDir, 'media'))).toEqual([KEY_A]);
+  });
 });

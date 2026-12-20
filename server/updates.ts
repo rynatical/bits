@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -140,6 +140,7 @@ export class GitUpdateManager {
   private getBusyReasons: () => string[];
   private getBlockingReasons: () => string[];
   private onGracefulRestart?: () => Promise<void>;
+  private buildTimeoutMs: number;
 
   private updateInProgress = false;
   private lastCheckedAt: number | null = null;
@@ -154,6 +155,7 @@ export class GitUpdateManager {
     getBusyReasons: () => string[];
     getBlockingReasons?: () => string[];
     onGracefulRestart?: () => Promise<void>;
+    buildTimeoutMs?: number;
   }) {
     this.repoDir = opts.repoDir;
     this.version = opts.version;
@@ -161,6 +163,7 @@ export class GitUpdateManager {
     this.getBusyReasons = opts.getBusyReasons;
     this.getBlockingReasons = opts.getBlockingReasons ?? (() => []);
     this.onGracefulRestart = opts.onGracefulRestart;
+    this.buildTimeoutMs = opts.buildTimeoutMs ?? 120_000;
   }
 
   private getRepoAuthMode(): UpdateStatusSnapshot['repoAuthMode'] {
@@ -191,12 +194,38 @@ export class GitUpdateManager {
     return stdout.trim();
   }
 
-  private async runNpm(args: string[], timeoutMs: number): Promise<void> {
+  private runNpm(args: string[], timeoutMs: number): Promise<void> {
     const isWin = process.platform === 'win32';
-    await execFileAsync(isWin ? 'npm.cmd' : 'npm', args, {
-      cwd: this.repoDir,
-      timeout: timeoutMs,
-      shell: isWin,
+    return new Promise((resolve, reject) => {
+      // Own process group: npm does not pass a kill on to the build it started, and a build that
+      // outlives its timeout would write its dist/ over the one rollBackTo() restored.
+      const child = spawn(isWin ? 'npm.cmd' : 'npm', args, {
+        cwd: this.repoDir,
+        shell: isWin,
+        detached: !isWin,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let stderr = '';
+      let timedOut = false;
+      child.stdout.resume();
+      child.stderr.on('data', (chunk: Buffer) => {
+        if (stderr.length < 4000) stderr += chunk.toString();
+      });
+      const timer = setTimeout(() => {
+        timedOut = true;
+        if (isWin || !child.pid) child.kill('SIGKILL');
+        else process.kill(-child.pid, 'SIGKILL');
+      }, timeoutMs);
+      child.on('error', (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        if (code === 0) resolve();
+        else if (timedOut) reject(new Error(`Timed out: npm ${args.join(' ')}`));
+        else reject(new Error(`Command failed: npm ${args.join(' ')}\n${stderr}`));
+      });
     });
   }
 
@@ -205,8 +234,15 @@ export class GitUpdateManager {
     return this.runNpm(['ci', '--include=dev', '--no-audit', '--no-fund'], 300000);
   }
 
-  private async lockfileChangedSince(sha: string): Promise<boolean> {
-    return (await this.runGit(['diff', '--name-only', sha, 'HEAD', '--', 'package-lock.json'], 5000)) !== '';
+  /** Also true when package.json changed without its lockfile: `npm ci` then rejects the release. */
+  private async dependenciesChangedSince(sha: string): Promise<boolean> {
+    const lockfile = await this.runGit(['diff', '--name-only', sha, 'HEAD', '--', 'package-lock.json'], 5000);
+    if (lockfile !== '') return true;
+    const declaredAt = async (rev: string) => {
+      const pkg = JSON.parse(await this.runGit(['show', `${rev}:package.json`], 5000));
+      return JSON.stringify([pkg.dependencies, pkg.devDependencies, pkg.optionalDependencies]);
+    };
+    return (await declaredAt(sha)) !== (await declaredAt('HEAD'));
   }
 
   private backupDist(): string {
@@ -218,12 +254,30 @@ export class GitUpdateManager {
 
   /** Only called after applyUpdate() verified a clean tree, so the hard reset cannot discard local work. */
   private async rollBackTo(sha: string, distBackup: string): Promise<void> {
-    const dependenciesChanged = await this.lockfileChangedSince(sha);
+    const reinstall = await this.dependenciesChangedSince(sha);
     await this.runGit(['reset', '--hard', sha], 15000);
-    if (dependenciesChanged) await this.installDependencies();
     const dist = path.join(this.repoDir, 'dist');
     fs.rmSync(dist, { recursive: true, force: true });
     fs.cpSync(distBackup, dist, { recursive: true });
+    if (reinstall) await this.installDependencies();
+  }
+
+  private get updateMarkerPath(): string {
+    return path.join(this.repoDir, '.git', 'bits-update');
+  }
+
+  /**
+   * Tells docker/entrypoint.sh what to do if the container restarts now:
+   * `applying` = go back to previousSha, `trial` = start the new version once, then go back.
+   */
+  private markUpdate(state: 'applying' | 'trial', previousSha: string): void {
+    fs.writeFileSync(`${this.updateMarkerPath}.tmp`, `${state} ${previousSha}\n`);
+    fs.renameSync(`${this.updateMarkerPath}.tmp`, this.updateMarkerPath);
+  }
+
+  /** Call once the server is listening: the running version works, so stop offering to go back. */
+  confirmStarted(): void {
+    fs.rmSync(this.updateMarkerPath, { force: true });
   }
 
   private hasGitRepo(): boolean {
@@ -396,20 +450,24 @@ export class GitUpdateManager {
 
       const previousSha = await this.runGit(['rev-parse', 'HEAD'], 3000);
       const distBackup = this.backupDist();
+      this.markUpdate('applying', previousSha);
       try {
         this.bus.publish('hub.updating', { stage: 'git-pull' });
         await this.runGit(['pull', '--ff-only', 'origin', '--', branch], 30000);
 
-        if (await this.lockfileChangedSince(previousSha)) {
+        if (await this.dependenciesChangedSince(previousSha)) {
           this.bus.publish('hub.updating', { stage: 'installing' });
           await this.installDependencies();
         }
 
         this.bus.publish('hub.updating', { stage: 'building' });
-        await this.runNpm(['run', 'build'], 120000);
+        await this.runNpm(['run', 'build'], this.buildTimeoutMs);
+        this.markUpdate('trial', previousSha);
       } catch (err: unknown) {
         // Never leave a release that does not build checked out: the next restart would boot it.
+        // If going back fails too, the marker stays and the entrypoint finishes the job on restart.
         await this.rollBackTo(previousSha, distBackup);
+        fs.rmSync(this.updateMarkerPath, { force: true });
         throw err;
       } finally {
         fs.rmSync(distBackup, { recursive: true, force: true });

@@ -16,6 +16,9 @@ function localDate(d) {
 /** Copy under a temporary name first, so a half-written file never looks like a finished one. */
 function copyWhole(from, to) {
   fs.copyFileSync(from, `${to}.tmp`);
+  const fd = fs.openSync(`${to}.tmp`, 'r+');
+  fs.fsyncSync(fd); // on disk before it gets its final name, in case of a power cut
+  fs.closeSync(fd);
   fs.renameSync(`${to}.tmp`, to);
 }
 
@@ -83,7 +86,7 @@ export async function backupIfDue({ dataDir, backupDir, keep, now }) {
   fs.renameSync(`${target}.pending`, target);
 
   const snapshots = fs.readdirSync(backupDir).filter((n) => SNAPSHOT_RE.test(n)).sort();
-  for (const old of snapshots.splice(0, Math.max(0, snapshots.length - keep))) {
+  for (const old of snapshots.splice(0, Math.max(0, snapshots.length - Math.max(1, keep)))) {
     fs.rmSync(path.join(backupDir, old));
   }
   // Bits deletes daily-prompt replies by design, so backups forget them too once no kept
@@ -96,7 +99,7 @@ export async function backupIfDue({ dataDir, backupDir, keep, now }) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const keep = Number.parseInt(process.env.BITS_BACKUP_KEEP ?? '14', 10);
+  const keep = Number.parseInt(process.env.BITS_BACKUP_KEEP ?? '', 10) || 14;
   for (;;) {
     try {
       if (await backupIfDue({ dataDir: '/data', backupDir: '/backup', keep, now: new Date() })) {

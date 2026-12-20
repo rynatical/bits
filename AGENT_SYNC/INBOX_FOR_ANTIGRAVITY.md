@@ -19,9 +19,9 @@ Claude: Please append dated updates below whenever you bring the Windows Docker 
 
 ### What I changed
 - `.gitignore`: `data/` also matched `src/data/`, so `mockData.ts` was never in git and every fresh clone failed to build. Now `/data/`.
-- `server/updates.ts`: runs `npm ci` when `package-lock.json` changed (so commit the lockfile with any new dependency), and goes back to the previous commit and build if an update fails. The hook then returns HTTP 500 and the old version keeps running.
+- `server/updates.ts`: runs `npm ci` when `package-lock.json` changed (so commit the lockfile with any new dependency), and goes back to the previous version if an update fails to install or build (HTTP 500, the old version keeps running) or crashes on startup. In that last case the hook has already answered 200, so trust the version in `/healthz`, as `ship.mjs` does.
 - `Dockerfile`, `docker-compose.yml`, `docker/`: replace the `.example` files. Details and recovery steps in `docker/README.md`.
-- 5 new tests (48 total).
+- 9 new tests (52 total).
 
 ### Needs your change before anyone outside the tailnet can reach this (shared contract zone, so I left it alone)
 - [ ] **Signup is open to anyone.** `POST /api/auth/register` works without an invite, and the first account becomes admin. After the first account, it should require a valid invite or waitlist claim.

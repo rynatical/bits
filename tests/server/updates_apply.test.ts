@@ -39,12 +39,16 @@ describe('GitUpdateManager.applyUpdate against a real git remote', () => {
     JSON.stringify({ name: 'fixture', version: '1.0.0', type: 'module', scripts: { build: 'node build.mjs' }, devDependencies });
   const buildScript = (label: string, extra = '') =>
     `import fs from 'node:fs';\n${extra}\nfs.rmSync('dist', { recursive: true, force: true });\nfs.mkdirSync('dist');\nfs.writeFileSync('dist/index.html', '${label}');\n`;
-  const release = (message: string) => {
-    npm(author, 'install', '--package-lock-only', '--no-audit', '--no-fund');
+  const release = (message: string, { updateLockfile = true } = {}) => {
+    if (updateLockfile) npm(author, 'install', '--package-lock-only', '--no-audit', '--no-fund');
     git(author, 'add', '-A');
     git(author, 'commit', '-q', '-m', message);
     git(author, 'push', '-q', 'origin', 'main');
     return git(author, 'rev-parse', 'HEAD');
+  };
+  const updateMarker = () => {
+    const file = path.join(host, '.git', 'bits-update');
+    return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim() : null;
   };
   const servedBuild = () => fs.readFileSync(path.join(host, 'dist', 'index.html'), 'utf8');
 
@@ -121,5 +125,59 @@ describe('GitUpdateManager.applyUpdate against a real git remote', () => {
     expect(git(host, 'status', '--porcelain')).toBe('');
     expect(servedBuild()).toBe('v1');
     expect(restarts.count).toBe(0);
+    expect(updateMarker()).toBeNull();
+  }, 60_000);
+
+  it('refuses a release whose package.json dependencies are missing from the lockfile', async () => {
+    const goodSha = git(host, 'rev-parse', 'HEAD');
+    writeApp({
+      'greeting/package.json': JSON.stringify({ name: 'greeting', version: '1.0.0' }),
+      'package.json': pkg({ greeting: 'file:./greeting' }),
+      'build.mjs': buildScript('v2 builds, but greeting was never installed'),
+    });
+    release('v2 without its lockfile change', { updateLockfile: false });
+
+    const result = await updates.applyUpdate();
+
+    expect(result.status).toBe(500);
+    expect(git(host, 'rev-parse', 'HEAD')).toBe(goodSha);
+    expect(servedBuild()).toBe('v1');
+  }, 60_000);
+
+  it('stops a build that times out so it cannot overwrite the restored one', async () => {
+    updates = new GitUpdateManager({
+      repoDir: host,
+      version: '1.0.0',
+      bus: new LiveEventBus('1.0.0'),
+      getBusyReasons: () => [],
+      buildTimeoutMs: 1500,
+    });
+    writeApp({ 'build.mjs': buildScript('late v2', "await new Promise((r) => setTimeout(r, 6000));") });
+    release('v2 builds too slowly');
+
+    const started = Date.now();
+    const result = await updates.applyUpdate();
+    const elapsed = Date.now() - started;
+    await new Promise((r) => setTimeout(r, 6500)); // past the moment the build would have written dist
+
+    expect(result.status).toBe(500);
+    expect(elapsed).toBeLessThan(5000); // did not wait for the build to end by itself
+    expect(servedBuild()).toBe('v1');
+  }, 60_000);
+
+  it('marks an update as on trial, with the commit to return to, until the new server has started', async () => {
+    const previousSha = git(host, 'rev-parse', 'HEAD');
+    writeApp({ 'build.mjs': `import fs from 'node:fs';\nfs.copyFileSync('.git/bits-update', 'dist/marker-during-build');\n${buildScript('v2').replace("import fs from 'node:fs';", '').replace(/fs\.rmSync.*\n/, '').replace(/fs\.mkdirSync.*\n/, '')}` });
+    release('v2');
+
+    await updates.applyUpdate();
+
+    // What docker/entrypoint.sh reads if the container dies at either point.
+    expect(fs.readFileSync(path.join(host, 'dist', 'marker-during-build'), 'utf8').trim()).toBe(`applying ${previousSha}`);
+    expect(updateMarker()).toBe(`trial ${previousSha}`);
+
+    updates.confirmStarted();
+
+    expect(updateMarker()).toBeNull();
   }, 60_000);
 });
