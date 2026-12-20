@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { applyBitsThemeToRoot, DEFAULT_PALETTE_ID, getPaletteById } from '../../src/theme.ts';
-import { isGifSearchConfigured, searchOfficialGifs } from '../../src/utils/gifClient.ts';
+import { GifBusyError, gifProvider, searchOfficialGifs } from '../../src/utils/gifClient.ts';
 import { FeedMediaCacheManager, getMountWindow } from '../../src/utils/mediaCache.ts';
 
 describe('120Hz Virtualization Window & Strategic Media Cache Manager', () => {
@@ -86,8 +86,8 @@ describe('Official Mobile GIF Client', () => {
   it('is switched off, and shows no GIFs of its own, until a provider key is set', async () => {
     const fetchFn = vi.fn();
 
-    expect(isGifSearchConfigured()).toBe(false);
-    expect((await searchOfficialGifs('way', fetchFn)).items).toEqual([]);
+    expect(gifProvider()).toBeNull();
+    expect(await searchOfficialGifs('way', fetchFn)).toEqual([]);
     expect(fetchFn).not.toHaveBeenCalled();
   });
 
@@ -100,11 +100,25 @@ describe('Official Mobile GIF Client', () => {
       images: { fixed_width: { mp4: 'https://media.giphy.com/media/abc/200w.mp4', width: '200', height: '150' } },
     };
 
-    expect(isGifSearchConfigured()).toBe(true);
+    expect(gifProvider()).toEqual({ name: 'GIPHY', attribution: 'Powered By GIPHY' });
     const found = await searchOfficialGifs('way', giphy([hit]));
-    expect(found.items).toEqual([expect.objectContaining({ provider: 'giphy', id: 'abc', title: 'On my way' })]);
-    expect(found.attribution).toContain('GIPHY');
-    expect((await searchOfficialGifs('zzz', giphy([]))).items).toEqual([]);
+    expect(found).toEqual([expect.objectContaining({ provider: 'giphy', id: 'abc', title: 'On my way' })]);
+    expect(await searchOfficialGifs('zzz', giphy([]))).toEqual([]);
     await expect(searchOfficialGifs('way', vi.fn().mockRejectedValue(new Error('offline')))).rejects.toThrow();
+  });
+
+  it('asks KLIPY when it is the chosen provider, and tells a used-up hourly limit apart from other failures', async () => {
+    vi.stubEnv('VITE_GIPHY_API_KEY', 'giphy-key');
+    vi.stubEnv('VITE_KLIPY_API_KEY', 'klipy-key');
+    vi.stubEnv('VITE_GIF_PROVIDER', 'klipy');
+    const fetchFn = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: { data: [] } }) });
+
+    expect(gifProvider()).toEqual({ name: 'KLIPY', attribution: 'Powered by KLIPY' });
+    await searchOfficialGifs('way', fetchFn);
+    expect(String(fetchFn.mock.calls[0][0])).toMatch(/^https:\/\/api\.klipy\.com\//);
+
+    const answering = (status: number) => vi.fn().mockResolvedValue({ ok: false, status });
+    await expect(searchOfficialGifs('way', answering(429))).rejects.toBeInstanceOf(GifBusyError);
+    await expect(searchOfficialGifs('way', answering(500))).rejects.not.toBeInstanceOf(GifBusyError);
   });
 });
