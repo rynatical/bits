@@ -27,6 +27,7 @@ import { DragMode, TrackRow, TrimBar } from '../studio/TrackRow';
 import { startVoiceover, VoiceError, VoiceTake } from '../studio/voiceover';
 import { verifyMediaAuthenticity } from '../utils/mediaAuth';
 import { playSoftTap } from '../utils/sound';
+import { useAskBeforeLeaving } from './DiscardDialog';
 
 export interface StudioPublishPayload {
   /** blob: URL of the finished video, with every edit in it. Valid until onPublish settles. */
@@ -55,8 +56,7 @@ type Panel =
   | { kind: 'making'; done: number }
   | { kind: 'posting' }
   | { kind: 'ready'; video: FinishedVideo }
-  | { kind: 'problem'; title: string; detail: string; action: string; next: Purpose }
-  | { kind: 'leaving' };
+  | { kind: 'problem'; title: string; detail: string; action: string; next: Purpose };
 
 interface VoiceState {
   phase: 'starting' | 'recording' | 'keeping';
@@ -396,16 +396,9 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
       if (result === 'saved') onShowToast('Saved to your phone');
     })();
 
-  const leave = () => {
-    playSoftTap();
-    const touched = project !== untouchedRef.current || caption !== initialCaption || voice !== null;
-    if (!project || !touched) {
-      onBack();
-      return;
-    }
-    engineRef.current?.pause();
-    setPanel({ kind: 'leaving' });
-  };
+  const edited =
+    project !== null && (project !== untouchedRef.current || caption !== initialCaption || voice !== null);
+  const { leave, question } = useAskBeforeLeaving(edited, 'Your clip is kept, but the changes you made here are not.');
 
   const main = project && mainTrack(project);
   const recording = voice?.phase === 'recording';
@@ -435,7 +428,11 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
         <motion.button
           type="button"
           whileTap={{ scale: 0.92 }}
-          onClick={leave}
+          onClick={() => {
+            playSoftTap();
+            engineRef.current?.pause();
+            leave(onBack);
+          }}
           className={`${TALL_TAP} h-8 px-2.5 rounded-full bg-white/10 text-white text-[13px] font-semibold flex items-center gap-0.5 cursor-pointer shrink-0`}
         >
           <ChevronLeft className="w-4 h-4 -ml-0.5" />
@@ -743,18 +740,8 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
             ]}
           />
         )}
-        {panel?.kind === 'leaving' && (
-          <StudioPanel
-            key="leaving"
-            title="Leave the studio?"
-            detail="Your clip is kept, but the changes you made here are not."
-            buttons={[
-              { label: 'Leave', onClick: onBack },
-              { label: 'Keep editing', onClick: () => setPanel(null), primary: true },
-            ]}
-          />
-        )}
       </AnimatePresence>
+      {question}
     </motion.div>
   );
 };

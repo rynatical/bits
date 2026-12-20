@@ -102,18 +102,19 @@ describe('Daily Prompt: ten minutes to answer, no late answers', () => {
         onCaptureComplete={vi.fn()}
       />
     );
+    const camera = () => screen.queryByRole('button', { name: /open phone camera/i }); // there is none in this browser
     const { unmount } = render(sheet('answer'));
-    expect(screen.getByRole('button', { name: /snap live photo/i })).toBeInTheDocument();
+    expect(camera()).toBeInTheDocument();
 
     act(() => void vi.advanceTimersByTime(3000));
-    expect(screen.queryByRole('button', { name: /snap live photo/i })).toBeNull();
+    expect(camera()).toBeNull();
     expect(screen.getByText(/the 10 minutes are up/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /see answers/i })).toBeInTheDocument();
     unmount();
 
     render(sheet('visual-reply'));
     act(() => void vi.advanceTimersByTime(3000));
-    expect(screen.getByRole('button', { name: /snap live photo/i })).toBeInTheDocument();
+    expect(camera()).toBeInTheDocument();
   });
 
   it('offers no pretend capture', () => {

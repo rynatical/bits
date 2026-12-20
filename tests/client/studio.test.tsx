@@ -350,7 +350,7 @@ describe('VideoStudioPage', () => {
     slide('Brightness', 5);
     click('Back');
     expect(second.onBack).not.toHaveBeenCalled();
-    click('Leave');
+    click('Discard');
     expect(second.onBack).toHaveBeenCalledTimes(1);
   });
 

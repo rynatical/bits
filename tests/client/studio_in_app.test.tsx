@@ -16,6 +16,7 @@ vi.mock('../../src/components/VideoStudioPage.tsx', () => ({
   },
 }));
 
+const playing = new Set<HTMLMediaElement>();
 const CLIP = 'blob:http://localhost/my-clip';
 const me = { id: 'sam', handle: 'sam', displayName: 'Sam', firstName: 'Sam', initials: 'SA', bio: '', avatarGradient: '#333', role: 'member' };
 let sent: { path: string; body: Record<string, unknown> }[];
@@ -36,6 +37,14 @@ beforeEach(() => {
     disconnect() {}
   };
   Element.prototype.scrollTo = vi.fn() as never;
+  playing.clear();
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(async function (this: HTMLMediaElement) {
+    playing.add(this);
+  });
+  vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(function (this: HTMLMediaElement) {
+    playing.delete(this);
+  });
+  vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
   URL.createObjectURL = vi.fn(() => CLIP);
   URL.revokeObjectURL = vi.fn();
   vi.spyOn(mediaAuth, 'verifyMediaAuthenticity').mockResolvedValue({ ok: true, source: 'bits-camera' });
@@ -90,8 +99,10 @@ describe('the studio in the app', () => {
   });
 
   it('does not keep the clip playing underneath the studio', async () => {
-    const container = await openStudioFromCompose();
-    expect(container.querySelector('video')).toBeNull();
+    await openStudioFromCompose();
+    expect(playing.size).toBe(0);
+    act(() => studio.onBack());
+    await waitFor(() => expect(playing.size).toBe(1));
   });
 
   it('posts the finished video without edits, and closes both', async () => {
@@ -110,7 +121,7 @@ describe('the studio in the app', () => {
       caption: 'Evening',
     });
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Studio' })).toBeNull());
-    expect(screen.queryByText('New Bit')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Edit in Video Studio' })).toBeNull();
     expect(URL.revokeObjectURL).toHaveBeenCalledWith(CLIP);
   });
 });
