@@ -8,6 +8,8 @@ export const MAX_FINISHED_SEC = 30;
 export const MIN_TRACK_SEC = 0.5;
 export const PHOTO_SEC = 5;
 export const MAX_OVERLAYS = 3;
+/** The lanes never show more than this: beyond it, dragging gets too coarse for a finger. */
+const VIEW_SEC = 36;
 
 export type TrackKind = 'main' | 'overlay' | 'text' | 'sound';
 
@@ -80,6 +82,15 @@ export function mainTrack(project: StudioProject): StudioTrack {
 export function laneSec(project: StudioProject): number {
   const { sourceSec } = mainTrack(project);
   return Number.isFinite(sourceSec) ? sourceSec : MAX_FINISHED_SEC;
+}
+
+/** The stretch of the timeline the lanes show: all of it, or in a long clip the chosen part and some room around it. */
+export function laneView(project: StudioProject): { start: number; end: number } {
+  const whole = laneSec(project);
+  if (whole <= VIEW_SEC) return { start: 0, end: whole };
+  const main = mainTrack(project);
+  const start = clamp((main.start + main.end - VIEW_SEC) / 2, 0, whole - VIEW_SEC);
+  return { start, end: start + VIEW_SEC };
 }
 
 export function finishedSec(project: StudioProject): number {
@@ -165,14 +176,32 @@ export function trimTrack(project: StudioProject, id: string, edge: 'start' | 'e
   return replace(project, { ...track, start, end, offset });
 }
 
+/**
+ * Picks another part of the clip. What was placed on the video comes along, so it stays at the same
+ * moment of the finished video. The clip's own sound stays in step with the picture; only where it was
+ * cut moves.
+ */
+function moveMain(project: StudioProject, main: StudioTrack, start: number): StudioProject {
+  const by = start - main.start;
+  const tracks = project.tracks.map((track) => {
+    if (track.id === main.id) return { ...track, start, end: track.end + by, offset: start };
+    const inStep = track.kind === 'sound' && track.sourceId === main.sourceId && Math.abs(track.offset - track.start) < 0.001;
+    if (!inStep) return { ...track, start: track.start + by, end: track.end + by };
+    const from = track.start === 0 ? 0 : Math.max(0, track.start + by);
+    const to = track.end >= track.sourceSec ? track.end : Math.min(track.sourceSec, track.end + by);
+    return { ...track, start: from, end: to, offset: from };
+  });
+  return { ...project, tracks };
+}
+
 /** Slides a track along the timeline. For the main clip this picks a different part of it. */
 export function moveTrack(project: StudioProject, id: string, toStart: number): StudioProject {
   const track = project.tracks.find((t) => t.id === id);
   if (!track) return project;
   const length = track.end - track.start;
   const start = clamp(toTenths(toStart), 0, laneSec(project) - length);
-  const followsClip = track.kind === 'main' && Number.isFinite(track.sourceSec);
-  return replace(project, { ...track, start, end: start + length, offset: followsClip ? start : track.offset });
+  if (track.kind === 'main' && Number.isFinite(track.sourceSec)) return moveMain(project, track, start);
+  return replace(project, { ...track, start, end: start + length });
 }
 
 const ORDER: TrackKind[] = ['main', 'overlay', 'text', 'sound'];

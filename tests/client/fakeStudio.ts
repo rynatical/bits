@@ -1,4 +1,5 @@
 import { vi } from 'vitest';
+import { box } from './hugeFile.ts';
 
 /** Stand-ins for what the studio's engine needs and jsdom lacks, on a clock the test moves by hand. */
 
@@ -115,7 +116,7 @@ export class FakeRecorder {
   }
   stop() {
     this.state = 'inactive';
-    this.ondataavailable?.({ data: new Blob(['recorded'], { type: this.mimeType }) });
+    this.ondataavailable?.({ data: new Blob([box('ftyp', 'isom', 4) as BlobPart, 'recorded'], { type: this.mimeType }) });
     this.onstop?.();
   }
 }

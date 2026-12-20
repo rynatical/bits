@@ -7,6 +7,7 @@ import {
   finishedSec,
   formatClock,
   laneSec,
+  laneView,
   mainTrack,
   moveTrack,
   overlayAt,
@@ -146,6 +147,31 @@ describe('moving, copying and removing', () => {
     expect(mainTrack(moveTrack(p, mainTrack(p).id, 12))).toMatchObject({ start: 12, end: 42, offset: 12 });
   });
 
+  it('takes everything placed on the video along to the other part, so nothing is cut off unseen', () => {
+    let p = addTrack(addTrack(addTrack(clip(80), overlay({ start: 2, end: 5 })), text({ start: 0, end: 4 })), voice({ start: 6, end: 8.8 }));
+    const id = mainTrack(p).id;
+    p = moveTrack(p, id, 40);
+    expect(track(p, 'V2')).toMatchObject({ start: 42, end: 45 });
+    expect(track(p, 'T1')).toMatchObject({ start: 40, end: 44 });
+    expect(track(p, 'A2')).toMatchObject({ start: 46, offset: 0.2 });
+    // Back again, and everything is where it was.
+    p = moveTrack(p, id, 0);
+    expect(track(p, 'V2')).toMatchObject({ start: 2, end: 5 });
+    expect(track(p, 'T1')).toMatchObject({ start: 0, end: 4 });
+  });
+
+  it("keeps the clip's own sound in step with the picture, with the cuts made to it", () => {
+    const p = clip(80);
+    const id = mainTrack(p).id;
+    expect(track(moveTrack(p, id, 40), 'A1')).toMatchObject({ start: 0, end: 80, offset: 0 });
+    // The first 2 seconds and everything after 20 were cut from the sound.
+    const cut = trimTrack(trimTrack(p, track(p, 'A1').id, 'start', 2), track(p, 'A1').id, 'end', 20);
+    expect(track(moveTrack(cut, id, 40), 'A1')).toMatchObject({ start: 42, end: 60, offset: 42 });
+    // Cut only at the front: it still runs to the end of the clip.
+    const front = trimTrack(p, track(p, 'A1').id, 'start', 2);
+    expect(track(moveTrack(front, id, 40), 'A1')).toMatchObject({ start: 42, end: 80, offset: 42 });
+  });
+
   it('puts a copy after the original, or as late as fits', () => {
     const p = duplicateTrack(addTrack(clip(), voice()), 'voice');
     expect(p.tracks.map((t) => trackCode(p, t))).toEqual(['V1', 'A1', 'A2', 'A3']);
@@ -169,6 +195,21 @@ describe('moving, copying and removing', () => {
     p = addTrack(p, voice({ start: 11, end: 13.8 }));
     expect(p.tracks.map((t) => trackCode(p, t))).toEqual(['V1', 'V2', 'T1', 'A1', 'A2']);
     expect(track(p, 'A2').end).toBe(12);
+  });
+});
+
+describe('the part of a long clip the lanes show', () => {
+  it('is the whole clip while that is short enough to work on', () => {
+    expect(laneView(clip(12))).toEqual({ start: 0, end: 12 });
+    expect(laneView(clip(36))).toEqual({ start: 0, end: 36 });
+  });
+
+  it('is the chosen part with some room around it in a long clip', () => {
+    const p = clip(300);
+    const id = mainTrack(p).id;
+    expect(laneView(p)).toEqual({ start: 0, end: 36 });
+    expect(laneView(moveTrack(p, id, 100))).toEqual({ start: 97, end: 133 });
+    expect(laneView(moveTrack(p, id, 270))).toEqual({ start: 264, end: 300 });
   });
 });
 

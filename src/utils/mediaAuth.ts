@@ -14,6 +14,20 @@ export interface MediaVerificationResult {
 
 const BITS_MARKER_PREFIX = 'BITS_VERIFIED_V1|';
 
+export const MAX_VIDEO_SEC = 30;
+/** The server refuses anything larger (MAX_VIDEO_BYTES in server/storage.ts). */
+export const MAX_VIDEO_BYTES = 14 * 1024 * 1024;
+/**
+ * What may be chosen to cut down to 30 seconds. A phone plays such a file from its storage without
+ * loading it, so this is about waiting: five minutes of ordinary phone video, or over a minute of the
+ * largest kind (4K at 60 pictures a second).
+ */
+const MAX_CHOSEN_SEC = 5 * 60;
+const MAX_CHOSEN_BYTES = 500 * 1024 * 1024;
+
+/** The same kinds of video the server takes. */
+const VIDEO_TYPES = new Set(['video/mp4', 'video/quicktime', 'video/webm']);
+
 function asciiFromBuffer(buf: ArrayBuffer): string {
   const bytes = new Uint8Array(buf);
   let out = '';
@@ -24,11 +38,55 @@ function asciiFromBuffer(buf: ArrayBuffer): string {
   return out;
 }
 
+const nameAt = (bytes: Uint8Array, at: number) => String.fromCharCode(...bytes.subarray(at, at + 4));
+
+const isVideoContainer = (head: Uint8Array) =>
+  nameAt(head, 4) === 'ftyp' || (head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3);
+
+/** Walks the boxes of an MP4 or MOV file, reading only their headers. Stops at anything damaged. */
+async function boxesIn(file: Blob, from: number, to: number): Promise<{ name: string; start: number; end: number }[]> {
+  const boxes = [];
+  for (let at = from; at + 8 <= to && boxes.length < 200; ) {
+    const header = new Uint8Array(await file.slice(at, at + 16).arrayBuffer());
+    if (header.length < 8) break;
+    const view = new DataView(header.buffer);
+    let size = view.getUint32(0);
+    let start = at + 8;
+    if (size === 1 && header.length === 16) {
+      size = Number(view.getBigUint64(8));
+      start = at + 16;
+    } else if (size === 0) {
+      size = to - at;
+    }
+    if (at + size < start || at + size > to) break;
+    boxes.push({ name: nameAt(header, 4), start, end: at + size });
+    at += size;
+  }
+  return boxes;
+}
+
+/**
+ * The descriptive part of a long video's index. The camera's mark stands there, but the tables of every
+ * frame can push it far from both ends of the file.
+ */
+async function describingText(file: Blob): Promise<string> {
+  const index = (await boxesIn(file, 0, file.size)).find((b) => b.name === 'moov');
+  if (!index) return '';
+  let text = '';
+  for (const part of await boxesIn(file, index.start, index.end)) {
+    if (part.name === 'trak') continue;
+    text += asciiFromBuffer(await file.slice(part.start, Math.min(part.end, part.start + 65536)).arrayBuffer());
+  }
+  return text;
+}
+
 /**
  * Verifies a real uploaded File by inspecting binary header + tail metadata:
  * 1. Embedded Bits signature (`BITS_VERIFIED_V1|`) from Bits Video Studio Export
  * 2. Authentic phone camera EXIF (JPEG/HEIC Make/Model/Lens) or QuickTime camera atoms (MOV/MP4)
  * Rejects screenshots (PNG / stripped metadata), saved memes, and downloaded web files.
+ * The studio signs what it makes from a file, so a video must pass here exactly when the server
+ * (verifyUploadedBufferAuthenticity) would take it.
  */
 export async function verifyMediaAuthenticity(file: File): Promise<MediaVerificationResult> {
   const headSlice = file.slice(0, Math.min(file.size, 196608));
@@ -38,14 +96,12 @@ export async function verifyMediaAuthenticity(file: File): Promise<MediaVerifica
   const headBuf = await headSlice.arrayBuffer();
   const headText = asciiFromBuffer(headBuf);
   const tailText = tailSlice ? asciiFromBuffer(await tailSlice.arrayBuffer()) : '';
-  const combined = headText + ' ' + tailText;
+  let combined = headText + ' ' + tailText;
+  const isVideo = file.type.startsWith('video/') || /\.(mov|mp4|m4v)$/i.test(file.name);
+  // Only for files the server never sees as they are: for the others both look at the same bytes.
+  if (isVideo && file.size > MAX_VIDEO_BYTES) combined += ' ' + (await describingText(file));
 
-  // 1. Check for embedded Bits export signature
-  if (combined.includes(BITS_MARKER_PREFIX)) {
-    return { ok: true, source: 'bits-draft' };
-  }
-
-  // 2. Reject PNG screenshots outright (iOS screenshots are PNG with no camera EXIF)
+  // 1. Reject PNG screenshots outright (iOS screenshots are PNG with no camera EXIF)
   const headBytes = new Uint8Array(headBuf);
   const isPng =
     headBytes.length > 4 &&
@@ -60,17 +116,26 @@ export async function verifyMediaAuthenticity(file: File): Promise<MediaVerifica
     };
   }
 
+  if (isVideo && !(VIDEO_TYPES.has(file.type.toLowerCase()) && isVideoContainer(headBytes))) {
+    return {
+      ok: false,
+      reason: "This kind of file can't be shared. Choose a video from a phone camera or from bits.",
+    };
+  }
+
+  // 2. Check for embedded Bits export signature
+  if (combined.includes(BITS_MARKER_PREFIX)) {
+    return { ok: true, source: 'bits-draft' };
+  }
+
   // 3. Video check (MOV / MP4 from iPhone or Android camera)
-  if (file.type.startsWith('video/') || /\.(mov|mp4|m4v)$/i.test(file.name)) {
+  if (isVideo) {
     const hasAppleQtCamera =
       combined.includes('com.apple.quicktime.make') ||
       combined.includes('com.apple.quicktime.model') ||
       (combined.includes('Apple') && combined.includes('iPhone'));
     const hasAndroidCamera =
-      combined.includes('com.android.capture') ||
-      combined.includes('Google') ||
-      combined.includes('Pixel') ||
-      combined.includes('Samsung');
+      combined.includes('com.android.capture') || /\b(Google|Pixel|Samsung)\b/.test(combined);
 
     if (hasAppleQtCamera || hasAndroidCamera) {
       return { ok: true, source: 'phone-camera' };
@@ -204,9 +269,11 @@ export function stampBitsSignatureOnVideoBlob(blob: Blob): Blob {
 
 /**
  * Reads a captured video File on-device: a signed JPEG poster frame and how long it runs.
- * Either is undefined when this browser cannot tell.
+ * Either is undefined when this browser cannot tell; `unreadable` when it cannot play the picture at all.
  */
-export async function readCapturedVideo(file: File): Promise<{ posterUrl?: string; durationSec?: number }> {
+export async function readCapturedVideo(
+  file: File
+): Promise<{ posterUrl?: string; durationSec?: number; unreadable?: boolean }> {
   if (typeof document === 'undefined') return {};
   return new Promise((resolve) => {
     const video = document.createElement('video');
@@ -216,18 +283,25 @@ export async function readCapturedVideo(file: File): Promise<{ posterUrl?: strin
       if (settled) return;
       settled = true;
       window.clearTimeout(timer);
+      const unreadable = video.videoWidth === 0;
       const durationSec = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : undefined;
       video.pause();
       video.removeAttribute('src');
       video.load();
       URL.revokeObjectURL(objUrl);
-      resolve({ posterUrl, durationSec });
+      resolve({ posterUrl, durationSec, unreadable });
     };
-    const timer = window.setTimeout(() => finish(undefined), 3500);
+    // A large file takes a moment to open; once it is open, the poster is worth only a short wait.
+    let timer = window.setTimeout(() => finish(undefined), 10_000);
 
     video.muted = true;
     video.playsInline = true;
     video.preload = 'metadata';
+    video.onloadedmetadata = () => {
+      window.clearTimeout(timer);
+      if (video.videoWidth === 0) finish(undefined); // only its sound can be played here
+      else timer = window.setTimeout(() => finish(undefined), 3500);
+    };
     video.onloadeddata = () => {
       try {
         const { width: w, height: h } = savedPictureSize({
@@ -254,17 +328,33 @@ export async function readCapturedVideo(file: File): Promise<{ posterUrl?: strin
   });
 }
 
-export const MAX_VIDEO_SEC = 30;
-/** The server refuses anything larger (MAX_VIDEO_BYTES in server/storage.ts). */
-const MAX_VIDEO_BYTES = 14 * 1024 * 1024;
+const tooLong = (durationSec: number | undefined, limit: number) => durationSec !== undefined && durationSec > limit;
 
-/** Why a camera video cannot be shared, in plain words, or null when it can. */
-export function videoLimitReason(file: File, durationSec?: number): string | null {
-  if (durationSec !== undefined && durationSec > MAX_VIDEO_SEC + 1) {
+/** Why a video cannot even be opened to choose a part of it, in plain words, or null when it can. */
+export function chosenVideoProblem(file: Blob, durationSec?: number): string | null {
+  if (tooLong(durationSec, MAX_CHOSEN_SEC + 1)) return 'Videos can be up to 5 minutes long here. Choose a shorter one.';
+  if (file.size > MAX_CHOSEN_BYTES) return 'This video is too big for bits to open. Shorten it in your photos app first.';
+  return null;
+}
+
+/** Why a camera video cannot be shared as it is, in plain words, or null when it can. */
+export function videoLimitReason(file: Blob, durationSec?: number): string | null {
+  if (tooLong(durationSec, MAX_VIDEO_SEC + 1)) {
     return `Videos can be up to ${MAX_VIDEO_SEC} seconds. Choose or record a shorter one.`;
   }
   if (file.size > MAX_VIDEO_BYTES) {
     return 'This video is too big to send. Record it inside bits, or make it shorter.';
   }
   return null;
+}
+
+/**
+ * What a chosen video still needs before it can be posted: the person picks 30 seconds of it, or bits
+ * makes it smaller by itself. A small one may run a moment over, as recordings do; making one smaller
+ * would cut that moment off, so then the person picks.
+ */
+export function stillNeeds(file: Blob, durationSec?: number): 'choose' | 'smaller' | undefined {
+  const large = file.size > MAX_VIDEO_BYTES;
+  if (tooLong(durationSec, MAX_VIDEO_SEC + (large ? 0.1 : 1))) return 'choose';
+  return large ? 'smaller' : undefined;
 }
