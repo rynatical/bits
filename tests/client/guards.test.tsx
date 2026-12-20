@@ -102,7 +102,6 @@ describe('when one thing cannot be drawn', () => {
     await openComments();
     fireEvent.change(screen.getByPlaceholderText(/Add a comment/i), { target: { value: 'Half a thought' } });
     server.comments.p3 = [{ id: 'c1', authorId: 'kim', type: 'text', text: { not: 'words' }, timestamp: 'now' }];
-    server.posts[0] = { ...server.posts[0], commentCount: 1 };
     happens('post.comments', { postId: 'p3', authorId: 'kim' });
     await wait(6000);
     expect(screen.getByText("This can't be shown right now. Everything else still works.")).toBeInTheDocument();

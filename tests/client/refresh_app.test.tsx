@@ -75,7 +75,7 @@ const pages: Page[] = [
   },
   {
     page: 'your own profile', open: async () => (await tap('Profile'), await tap(/^Talk/)), grab: () => screen.getByText('Activity'),
-    change: () => (server.posts = [talk('p8', 'From my other phone', { authorId: 'sam', isOwnPost: true }), ...server.posts]),
+    change: () => (server.posts = [talk('p8', 'From my other phone', { authorId: 'sam' }), ...server.posts]),
     shows: 'From my other phone', stays: 'Activity', without: 'Sam, refresh',
   },
   {
@@ -176,7 +176,7 @@ describe('a friend who is gone', () => {
     server.circle = [...server.circle, person('lea', 'Lea')];
     server.posts = [
       talk('p9', 'From Lea', { authorId: 'lea' }),
-      talk('p8', 'Lea again', { authorId: 'lea', commentCount: 2 }),
+      talk('p8', 'Lea again', { authorId: 'lea' }),
       ...server.posts,
     ];
     server.comments.p8 = [

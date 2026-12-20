@@ -65,7 +65,6 @@ describe('the open app follows what friends do', () => {
     fireEvent.click(screen.getAllByRole('button', { name: /comment/i })[0]);
     await wait(500);
     expect(screen.queryByText('Hello from Kim')).toBeNull();
-    server.posts = server.posts.map((p) => (p.id === 'p3' ? { ...p, commentCount: 1 } : p));
     server.comments.p3 = [hello];
     happens('post.comments', { postId: 'p3', authorId: 'kim' });
     await wait(6000);

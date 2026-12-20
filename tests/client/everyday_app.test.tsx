@@ -17,7 +17,7 @@ afterAll(() => {
   MotionGlobalConfig.skipAnimations = false;
 });
 
-const mine = () => talk('p5', 'My own words', { authorId: 'sam', isOwnPost: true, commentCount: 2 });
+const mine = () => talk('p5', 'My own words', { authorId: 'sam' });
 let link: ReturnType<typeof vi.spyOn>;
 let remember: ReturnType<typeof vi.spyOn>;
 
@@ -61,6 +61,7 @@ describe('your own posts', () => {
   });
 
   it('go away everywhere once deleted, after a question', async () => {
+    server.comments.p5 = ['c1', 'c2'].map((id) => ({ id, authorId: 'kim', type: 'text', text: 'Nice' }));
     await start();
     await tap('Post options');
     await tap('Delete Talk');
@@ -214,10 +215,11 @@ describe('friends', () => {
     await tap('Circle');
     await tap(/Add a Friend/);
     expect(server.sent['/api/nfc/invites']).toMatchObject({ reuse: true });
-    expect(screen.getByText(/It works until January 3/)).toBeInTheDocument();
+    const lastDay = new Date(server.invites[0].expiresAt).toLocaleDateString('en-US', { month: 'long', day: 'numeric' });
+    expect(screen.getByText(new RegExp(`It works until ${lastDay}`))).toBeInTheDocument();
     await tap('Close');
     await tap('Open invites');
-    expect(screen.getByText('No open invites')).toBeInTheDocument();
+    expect(screen.getAllByText(/Not used yet/)).toHaveLength(1);
   });
 });
 

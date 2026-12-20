@@ -4,28 +4,29 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { MotionGlobalConfig } from 'framer-motion';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../../src/App.tsx';
-import { FeedPost } from '../../src/types.ts';
-import { happens, installServer, server, talk, wait as waitFor } from './appServer.ts';
+import { happens, installServer, post as seed, server, wait as waitFor } from './appServer.ts';
 
-/** As the server sends it: without `replies`, because comments load when they are opened. */
-const post = (id: string, over: Partial<FeedPost>) =>
-  ({ id, authorId: 'kim', type: 'photo', timestamp: 'now', createdAt: 1000, commentCount: 0, ...over }) as FeedPost;
+/** Each one defined here is a minute older than the one before it. */
+let age = 60;
+const post = (id: string, over: Parameters<typeof seed>[1]) => seed(id, { createdAt: Date.now() - ++age * 60_000, ...over });
 
-const PHOTO = post('photo', { mediaUrl: '/media/photo.jpg', caption: 'Lighthouse at dusk', commentCount: 1 });
+const PHOTO = post('photo', { mediaUrl: '/media/photo.jpg', caption: 'Lighthouse at dusk' });
 const CLIP = post('clip', { type: 'video', mediaUrl: '/media/clip.jpg', videoUrl: '/media/clip.mp4', caption: 'Waves' });
-const THOUGHT = talk('p1', 'Who is in for Friday?');
+const THOUGHT = post('thought', { type: 'discussion', text: 'Who is in for Friday?' });
 const MEMO = post('memo', {
   type: 'discussion',
   voiceMemo: { audioUrl: '/media/memo.m4a', durationSec: 5, bars: [20, 40, 60, 40] },
 });
-const MINE = post('mine', { authorId: 'sam', type: 'video', mediaUrl: '/media/mine.jpg', videoUrl: '/media/mine.mp4', caption: 'My street' });
 const REPLY = post('reply', {
   type: 'video-reply',
   mediaUrl: '/media/reply.jpg',
   videoUrl: '/media/reply.mp4',
   caption: 'Same here',
-  replyingTo: { postId: 'mine', authorId: 'sam', authorName: 'Your', snippet: 'My street', originalInCircle: true } as never,
+  replyingTo: { postId: 'mine' },
 });
+const MINE = post('mine', { authorId: 'sam', type: 'video', mediaUrl: '/media/mine.jpg', videoUrl: '/media/mine.mp4', caption: 'My street' });
+/** So many that the app does not load the next page of the feed right away, where the older ones are. */
+const MORE = ['One', 'Two', 'Three'].map((text) => post(text, { type: 'discussion', text, authorId: 'sam' }));
 
 const wait = (ms = 400) => waitFor(ms);
 const tap = async (el: HTMLElement) => {
@@ -58,9 +59,9 @@ afterAll(() => {
 beforeEach(async () => {
   window.localStorage.clear();
   installServer();
-  server.posts = [REPLY, MINE];
+  server.posts = [REPLY, MINE, ...MORE];
   server.elsewhere = [PHOTO, CLIP, THOUGHT, MEMO];
-  server.comments = { photo: [{ id: 'c1', authorId: 'kim', type: 'text', text: 'Taken from the pier', timestamp: 'now' }] };
+  server.comments = { photo: [{ id: 'c1', authorId: 'kim', type: 'text', text: 'Taken from the pier' }] };
   playing.clear();
   Object.defineProperty(HTMLMediaElement.prototype, 'paused', {
     configurable: true,
@@ -248,7 +249,7 @@ describe('tapping a picture in a profile', () => {
   it('follows what friends do while the post is open', async () => {
     await openKim();
     await tap(button(/Lighthouse at dusk/, top()));
-    server.elsewhere = [{ ...PHOTO, commentCount: 2 }];
+    server.comments.photo.push({ id: 'c2', authorId: 'kim', type: 'text', text: 'At six' });
     happens('post.comments', { postId: 'photo', authorId: 'kim' });
     await wait(6000);
     expect(button('2 comments', top())).toBeInTheDocument();
@@ -320,7 +321,7 @@ describe('the original behind a video reply', () => {
 
   it('is not called private when only the connection failed', async () => {
     cleanup();
-    [server.posts, server.elsewhere] = [[REPLY], [MINE]];
+    [server.posts, server.elsewhere] = [[REPLY, ...MORE], [MINE]];
     render(<App />);
     await wait(3000);
     server.offline = true;
@@ -331,7 +332,7 @@ describe('the original behind a video reply', () => {
 
   it('does not jump in when you have gone elsewhere while it loaded', async () => {
     cleanup();
-    [server.posts, server.elsewhere] = [[REPLY], [MINE]];
+    [server.posts, server.elsewhere] = [[REPLY, ...MORE], [MINE]];
     render(<App />);
     await wait(3000);
     fireEvent.click(button(/View original/));

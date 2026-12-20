@@ -37,7 +37,7 @@ function tinyClip(brand: string): Buffer {
   return Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from(`ftyp${brand}00000000 BITS_VERIFIED_V1|`, 'ascii')]);
 }
 
-const FILES = {
+export const FILES = {
   photo: { mimeType: 'image/jpeg', bytes: tinyPhoto },
   video: { mimeType: 'video/mp4', bytes: () => tinyClip('isom') },
   audio: { mimeType: 'audio/mp4', bytes: () => tinyClip('M4A ') },
