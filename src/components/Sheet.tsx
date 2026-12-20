@@ -63,7 +63,7 @@ export const Sheet: React.FC<SheetProps> = ({ title, onClose, onBack, tall, scro
                 <ChevronLeft className="w-4.5 h-4.5" />
               </button>
             )}
-            <h3 className="flex-1 min-w-0 truncate font-display text-[18px] font-bold text-[var(--label-primary)]">
+            <h3 className="flex-1 min-w-0 line-clamp-2 leading-snug break-words font-display text-[18px] font-bold text-[var(--label-primary)]">
               {title}
             </h3>
             {onClose && (

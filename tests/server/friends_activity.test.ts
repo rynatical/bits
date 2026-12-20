@@ -39,6 +39,16 @@ describe('Friends, invites, activity and live news', () => {
       expect(w.count('notifications', 'user_id = ?', w.ben.id)).toBe(1); // Cleo's comment on his post
     });
 
+    it('keeps no notification of one about the other, on either side', async () => {
+      await w.comment(w.ben, await w.post(w.ana, { type: 'discussion', text: 'Hi' }), 'Hello');
+      await w.comment(w.ana, await w.post(w.ben, { type: 'discussion', text: 'Hi' }), 'Hello');
+      const between = () =>
+        w.count('notifications', '(user_id = ? AND actor_id = ?) OR (actor_id = ? AND user_id = ?)', w.ana.id, w.ben.id, w.ana.id, w.ben.id);
+      expect(between()).toBe(2);
+      await w.call(w.ana, 'delete', `/api/circle/${w.ben.id}`).expect(200);
+      expect(between()).toBe(0);
+    });
+
     it('answers the same for somebody who is no friend and somebody who does not exist', async () => {
       const stranger = await w.call(w.ana, 'delete', `/api/circle/${w.dan.id}`).expect(404);
       const missing = await w.call(w.ana, 'delete', '/api/circle/u_nobody').expect(404);
@@ -209,6 +219,26 @@ describe('Friends, invites, activity and live news', () => {
       });
       expect(notifications[5]).toMatchObject({ actorId: w.ben.id, targetPostId: postId, targetCommentId: comment });
       expect(unread).toBe(5); // answering the prompt counts as having seen it
+    });
+
+    it('never shows or counts an entry about somebody outside the circle, wherever it came from', async () => {
+      const post = await w.post(w.ana, { type: 'discussion', text: 'Hi' });
+      const add = w.srv.db.prepare(
+        "INSERT INTO notifications (id, user_id, kind, actor_id, target_post_id, title, body, created_at) VALUES (?, ?, ?, ?, ?, 'bits', 'x', 1)"
+      );
+      add.run('ntf_stranger', w.ana.id, 'mention', w.dan.id, post);
+      add.run('ntf_joined', w.ana.id, 'nfc_connect', w.dan.id, null);
+      expect(await w.activity(w.ana)).toEqual({ unread: 0, notifications: [] });
+      add.run('ntf_friend', w.ana.id, 'mention', w.ben.id, post);
+      expect((await w.activity(w.ana)).unread).toBe(1);
+    });
+
+    it('reads an old entry the way the circle is today', async () => {
+      await w.comment(w.cleo, await w.post(w.ana, { type: 'discussion', text: 'Hi' }), 'Ask @ben');
+      const body = async () => (await w.activity(w.ana)).notifications[0].body;
+      expect(await body()).toBe('Cleo Friend commented: "Ask @ben"');
+      await w.call(w.ana, 'delete', `/api/circle/${w.ben.id}`).expect(200);
+      expect(await body()).toBe('Cleo Friend commented: "Ask @someone"');
     });
 
     it('marks as read by entry, by post, or everything, only for yourself', async () => {

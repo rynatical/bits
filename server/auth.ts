@@ -155,7 +155,7 @@ export function getAuthenticatedUser(db: DatabaseSync, req: Request): SessionUse
 
   if (!row) return null;
   if (row.session_expires_at < now) {
-    db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+    endExpiredSessions(db);
     return null;
   }
 
@@ -174,20 +174,77 @@ export function renewSession(db: DatabaseSync, req: Request, res: Response, expi
   if (parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME] === token) setSessionCookie(res, token, secure);
 }
 
+const NOTE_KEPT_MS = 90 * 24 * 60 * 60 * 1000;
+
+/** Ends notifications that nobody turned off, and leaves a note so that they come back with the next sign-in there. */
+function dropPush(db: DatabaseSync, where: string, ...params: string[]) {
+  db.prepare(
+    `INSERT OR REPLACE INTO push_dropped (endpoint_key, user_id, label, dropped_at)
+     SELECT endpoint_key, user_id, label, ? FROM push_subscriptions WHERE ${where}`
+  ).run(Date.now(), ...params);
+  db.prepare(`DELETE FROM push_subscriptions WHERE ${where}`).run(...params);
+}
+
+/**
+ * Notifications turned on before bits kept track of the device. Any of them could be on the phone
+ * that was just signed out, so they all end. The other phones get theirs back when the app is opened.
+ */
+const dropPushOfUnknownDevices = (db: DatabaseSync, userId: string) =>
+  dropPush(db, 'user_id = ? AND session_hash IS NULL', userId);
+
 /** Signs one device out. Its notifications stop too: they would show names and words to whoever holds it. */
-export function endSession(db: DatabaseSync, tokenHash: string) {
+export function endSession(db: DatabaseSync, userId: string, tokenHash: string) {
   db.prepare('DELETE FROM push_subscriptions WHERE session_hash = ?').run(tokenHash);
+  dropPushOfUnknownDevices(db, userId);
+  db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+}
+
+/** Somebody signs out on the device in their hand. */
+export function logOut(db: DatabaseSync, tokenHash: string) {
+  const session = db.prepare('SELECT user_id FROM sessions WHERE token_hash = ?').get(tokenHash) as
+    | { user_id: string }
+    | undefined;
+  const ended = db.prepare('DELETE FROM push_subscriptions WHERE session_hash = ?').run(tokenHash);
+  if (session && Number(ended.changes) === 0) dropPushOfUnknownDevices(db, session.user_id);
   db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
 }
 
 /** Signs out every device but `keepHash`, or all of them when it is null. Returns how many. */
 export function endOtherSessions(db: DatabaseSync, userId: string, keepHash: string | null): number {
-  // Without a session_hash, notifications were turned on before bits kept track of the device
   db.prepare(
-    'DELETE FROM push_subscriptions WHERE user_id = ? AND (session_hash IS NULL OR session_hash IS NOT ?)'
+    'DELETE FROM push_subscriptions WHERE user_id = ? AND session_hash IS NOT NULL AND session_hash IS NOT ?'
   ).run(userId, keepHash);
+  dropPushOfUnknownDevices(db, userId);
   const info = db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash IS NOT ?').run(userId, keepHash);
   return Number(info.changes);
+}
+
+/**
+ * For when the password was changed or the recovery code used, because somebody else may have had
+ * the account: signs out every device but `keepHash` and ends every open invite, so that nobody
+ * gets into this circle with one from before.
+ */
+export function lockOthersOut(db: DatabaseSync, userId: string, keepHash: string | null) {
+  const signedOut = endOtherSessions(db, userId, keepHash);
+  const invites = db
+    .prepare('SELECT COUNT(*) AS c FROM nfc_invites WHERE creator_user_id = ? AND expires_at >= ? AND uses < max_uses')
+    .get(userId, Date.now()) as { c: number };
+  db.prepare('DELETE FROM nfc_invites WHERE creator_user_id = ?').run(userId);
+  // Whoever waits for an invitation was let in by such an invite as well
+  db.prepare('UPDATE waitlist_referrals SET claim_token_hash = NULL WHERE inviter_user_id = ?').run(userId);
+  return { signedOut, invitesCancelled: invites.c };
+}
+
+/** Sign-ins whose time is over, and notifications on phones where nobody is signed in any more. */
+export function endExpiredSessions(db: DatabaseSync) {
+  const now = Date.now();
+  db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(now);
+  dropPush(
+    db,
+    `(session_hash IS NOT NULL AND session_hash NOT IN (SELECT token_hash FROM sessions))
+     OR (session_hash IS NULL AND user_id NOT IN (SELECT user_id FROM sessions))`
+  );
+  db.prepare('DELETE FROM push_dropped WHERE dropped_at < ?').run(now - NOTE_KEPT_MS);
 }
 
 /** A name people recognise their device by, from what its browser says about itself. */

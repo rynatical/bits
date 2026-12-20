@@ -4,8 +4,9 @@ import https from 'node:https';
 import net from 'node:net';
 import { createRequire } from 'node:module';
 import type { DatabaseSync } from 'node:sqlite';
-import { notificationPath } from './activity.ts';
+import { isStillVisible, notificationPath } from './activity.ts';
 import { DEFAULT_NOTIF_PREFS, NotificationPrefs, parseNotifPrefs } from './db.ts';
+import { circleWithSelf, readerFor } from './handles.ts';
 
 const require = createRequire(import.meta.url);
 const webpush = require('web-push') as typeof import('web-push');
@@ -495,15 +496,20 @@ export class WebPushManager {
           testOkAt: mine ? match.test_ok_at : null,
         };
       } else {
+        const dropped = this.db
+          .prepare('SELECT label FROM push_dropped WHERE endpoint_key = ? AND user_id = ?')
+          .get(hereEndpointKey, userId) as { label: string } | undefined;
         here = {
           on: false,
           mine: false,
           id: null,
-          label: null,
+          label: dropped?.label ?? null,
           lastOkAt: null,
           lastError: null,
           lastErrorAt: null,
           testOkAt: null,
+          // Nobody turned them off here, so the app may turn them on again
+          ...(dropped && { droppedAtSignOut: true }),
         };
       }
     }
@@ -560,6 +566,9 @@ export class WebPushManager {
    */
   unsubscribe(userId: string, params: { id?: string; endpoint?: string }): boolean {
     if (params.endpoint) {
+      this.db
+        .prepare('DELETE FROM push_dropped WHERE endpoint_key = ? AND user_id = ?')
+        .run(computeEndpointKey(params.endpoint), userId);
       const info = this.db
         .prepare('DELETE FROM push_subscriptions WHERE endpoint = ? AND user_id = ?')
         .run(params.endpoint, userId);
@@ -714,23 +723,35 @@ export class WebPushManager {
         now
       );
 
-    await this.sendToPhones(params.userId, {
-      title: params.title,
-      body: params.body,
-      tag: `bits-${params.kind}-${params.targetPostId ?? notifId}`,
-      url: safeUrl,
-      urgent: params.urgent,
-    });
+    await this.sendToPhones(
+      params.userId,
+      {
+        title: params.title,
+        body: params.body,
+        tag: `bits-${params.kind}-${params.targetPostId ?? notifId}`,
+        url: safeUrl,
+        urgent: params.urgent,
+      },
+      () => this.isOn(params.userId, params.kind) && isStillVisible(this.db, params.userId, notifId)
+    );
     return true;
   }
 
-  /** Sends to every phone of this person, at most four at a time. */
-  async sendToPhones(userId: string, payload: Parameters<WebPushManager['sendToDevice']>[1]) {
+  /**
+   * Sends to every phone of this person, at most four at a time, in words this person may read.
+   * `stillWanted` is asked before each round, because what it is about can be gone by then.
+   */
+  async sendToPhones(
+    userId: string,
+    payload: Parameters<WebPushManager['sendToDevice']>[1],
+    stillWanted: () => boolean
+  ) {
     const phones = this.db.prepare('SELECT id FROM push_subscriptions WHERE user_id = ?').all(userId) as Array<{
       id: string;
     }>;
-    for (let i = 0; i < phones.length; i += 4) {
-      await Promise.allSettled(phones.slice(i, i + 4).map((p) => this.sendToDevice(p.id, payload)));
+    for (let i = 0; i < phones.length && stillWanted(); i += 4) {
+      const body = readerFor(this.db, circleWithSelf(this.db, userId))(payload.body);
+      await Promise.allSettled(phones.slice(i, i + 4).map((p) => this.sendToDevice(p.id, { ...payload, body })));
     }
   }
 

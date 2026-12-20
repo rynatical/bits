@@ -9,14 +9,15 @@ import {
   clearSessionCookie,
   createSession,
   describeDevice,
-  endOtherSessions,
-  endSession,
+  endExpiredSessions,
   extractSessionToken,
   generateRecoveryCode,
   getAuthenticatedUser,
   hashSecretAsync,
   hashSessionToken,
   isValidHandle,
+  lockOthersOut,
+  logOut,
   normalizeHandle,
   normalizeRecoveryCode,
   renewSession,
@@ -25,7 +26,7 @@ import {
   SlidingWindowLimiter,
   verifySecretAsync,
 } from './auth.ts';
-import { circleWithSelf, countVisibleComments, findReplyTarget, listComments, wordsFor } from './comments.ts';
+import { countVisibleComments, findReplyTarget, listComments } from './comments.ts';
 import {
   decryptPayloadAead,
   deserializeHybridKeyPair,
@@ -41,14 +42,16 @@ import {
   checkpointAndCloseDatabase,
   DEFAULT_NOTIF_PREFS,
   getCircleIds,
+  inTransaction,
   openBitsDatabase,
   orderedPair,
   parseNotifPrefs,
 } from './db.ts';
-import { mountDeletionRoutes } from './deletion.ts';
+import { mountDeletionRoutes, queueRemoval, removeQueuedFiles } from './deletion.ts';
 import { inviteIsFromBeforeRemoval, mountFriendRoutes } from './friends.ts';
 import { announcePost, mountNewPostRoutes, postsOffFor } from './newPosts.ts';
 import { validateOfficialGifPayload } from './gifValidator.ts';
+import { asTyped, circleWithSelf, isHandleTaken, readerFor, readJson, type Reader } from './handles.ts';
 import { currentPrompt, DailyPromptScheduler, isOnlyInPrompt, isPromptLockedFor } from './promptScheduler.ts';
 import { CaptionWriter } from './captions.ts';
 import { computeEndpointKey, WebPushManager } from './push.ts';
@@ -140,30 +143,35 @@ function readPackageVersion(repoDir: string): string {
   }
 }
 
-function formatUserPublic(row: {
-  id: string;
-  handle: string;
-  display_name: string;
-  bio: string;
-  current_vibe: string;
-  avatar_gradient: string;
-  role?: string;
-  notif_prefs_json?: string;
-  created_at?: number;
-}) {
-  const parts = row.display_name.trim().split(/\s+/);
+/** `read` is how the person who gets this may read it. Leave it out only for themselves. */
+function formatUserPublic(
+  row: {
+    id: string;
+    handle: string;
+    display_name: string;
+    bio: string;
+    current_vibe: string;
+    avatar_gradient: string;
+    role?: string;
+    notif_prefs_json?: string;
+    created_at?: number;
+  },
+  read: Reader = asTyped
+) {
+  const displayName = read(row.display_name);
+  const parts = displayName.trim().split(/\s+/);
   const initials =
     parts.length >= 2
       ? `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase()
-      : row.display_name.slice(0, 2).toUpperCase();
+      : displayName.slice(0, 2).toUpperCase();
   return {
     id: row.id,
     handle: row.handle,
-    displayName: row.display_name,
-    firstName: parts[0] || row.display_name,
+    displayName,
+    firstName: parts[0] || displayName,
     initials,
-    bio: row.bio,
-    currentVibe: row.current_vibe || undefined,
+    bio: read(row.bio),
+    currentVibe: read(row.current_vibe) || undefined,
     avatarGradient: row.avatar_gradient,
     role: row.role ?? 'member',
     notifPrefs: row.notif_prefs_json ? parseNotifPrefs(row.notif_prefs_json) : undefined,
@@ -304,13 +312,19 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   healthTimer.unref();
 
   // Periodic cleanup of expired sessions & expired PQ sessions (fixes M5!)
+  endExpiredSessions(db);
+  // What is left over when bits stopped in the middle of a deletion, or when the disk was busy
+  const tidyUpFiles = () =>
+    removeQueuedFiles(db, storage).catch((err) => console.error('[bits] Could not remove deleted files:', err));
+  let removingFiles = tidyUpFiles();
   const cleanupTimer = setInterval(() => {
     const now = Date.now();
     try {
-      db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(now);
-    } catch {
-      // ignore if db closing
+      endExpiredSessions(db);
+    } catch (err) {
+      console.error('[bits] Could not end old sign-ins:', err);
     }
+    removingFiles = removingFiles.then(tidyUpFiles);
     for (const [k, v] of pqcSessions) {
       if (v.expiresAt < now) {
         v.key.fill(0);
@@ -633,6 +647,8 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   // =========================================================================
   // 3. AUTHENTICATION, NOTES RECOVERY CODE & FORGOT PASSWORD
   // =========================================================================
+  const readerOf = (userId: string) => readerFor(db, circleWithSelf(db, userId));
+
   const INVITE_DOES_NOT_WORK = "This invite doesn't work. Check the link, or ask your friend for a new one.";
 
   /** Why this invite lets nobody in, in words for the person who opened it. Null while it works. */
@@ -698,7 +714,9 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     const creator = db
       .prepare('SELECT id, handle, display_name FROM users WHERE id = ?')
       .get(inv.creator_user_id) as { id: string; handle: string; display_name: string } | undefined;
-    return creator ? { id: creator.id, handle: creator.handle, displayName: creator.display_name } : null;
+    return creator
+      ? { id: creator.id, handle: creator.handle, displayName: readerOf(joiningUserId)(creator.display_name) }
+      : null;
   }
 
   /** Signup is invite-only: a live invite, or a waitlist claim token that still has referrals to claim. */
@@ -763,7 +781,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
         connectedFriends.push({
           id: inviter.id,
           handle: inviter.handle,
-          displayName: inviter.display_name,
+          displayName: readerOf(joiningUserId)(inviter.display_name),
         });
       }
     }
@@ -806,41 +824,40 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       res.status(400).json({ error: 'Password must be between 8 and 128 characters' });
       return;
     }
-    if (!mayRegister(inviteCode, waitlistClaimToken)) {
-      res.status(403).json({
-        error:
-          (inviteCode && whyInviteFails(inviteCode)) ||
-          'bits is invite-only. Ask a friend who is already here for an invite.',
-      });
-      return;
-    }
-
-    const exists = db.prepare('SELECT 1 FROM users WHERE handle = ?').get(handle);
-    if (exists || handle === 'someone') { // "@someone" stands for people you do not know
-      res.status(409).json({ error: 'That handle is already taken' });
-      return;
-    }
+    const refuse = () => {
+      if (!mayRegister(inviteCode, waitlistClaimToken)) {
+        res.status(403).json({
+          error:
+            (inviteCode && whyInviteFails(inviteCode)) ||
+            'bits is invite-only. Ask a friend who is already here for an invite.',
+        });
+        return true;
+      }
+      if (isHandleTaken(db, handle)) {
+        res.status(409).json({ error: 'That handle is already taken' });
+        return true;
+      }
+      return false;
+    };
+    if (refuse()) return;
 
     const recoveryCode = generateRecoveryCode();
     const [passwordHash, recoveryHash] = await Promise.all([
       hashSecretAsync(password),
       hashSecretAsync(recoveryCode),
     ]);
+    // Hashing takes a moment: the invite may have ended, and the handle been taken, in the meantime
+    if (refuse()) return;
 
     const userCount = (db.prepare('SELECT COUNT(*) AS c FROM users').get() as { c: number }).c;
     const role = userCount === 0 ? 'admin' : 'member';
     const id = `u_${crypto.randomBytes(8).toString('hex')}`;
     const now = Date.now();
 
-    try {
-      db.prepare(
-        `INSERT INTO users (id, handle, display_name, bio, current_vibe, password_hash, recovery_code_hash, role, notif_prefs_json, created_at)
-         VALUES (?, ?, ?, '', '', ?, ?, ?, ?, ?)`
-      ).run(id, handle, displayName, passwordHash, recoveryHash, role, JSON.stringify(DEFAULT_NOTIF_PREFS), now);
-    } catch {
-      res.status(409).json({ error: 'That handle is already taken' });
-      return;
-    }
+    db.prepare(
+      `INSERT INTO users (id, handle, display_name, bio, current_vibe, password_hash, recovery_code_hash, role, notif_prefs_json, created_at)
+       VALUES (?, ?, ?, '', '', ?, ?, ?, ?, ?)`
+    ).run(id, handle, displayName, passwordHash, recoveryHash, role, JSON.stringify(DEFAULT_NOTIF_PREFS), now);
 
     hasAccounts = true;
 
@@ -883,7 +900,11 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
 
     // Constant-time non-blocking verification even when user does not exist (fixes H7!)
     const valid = await verifySecretAsync(password, row?.password_hash);
-    if (!row || !valid) {
+    // Checking takes a moment, and the password may have been changed meanwhile to keep somebody out
+    const now = db.prepare('SELECT password_hash FROM users WHERE handle = ?').get(handle) as
+      | { password_hash: string }
+      | undefined;
+    if (!row || !valid || now?.password_hash !== row.password_hash) {
       res.status(401).json({ error: 'Invalid handle or password' });
       return;
     }
@@ -932,12 +953,19 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       hashSecretAsync(nextRecoveryCode),
     ]);
 
-    db.prepare('UPDATE users SET password_hash = ?, recovery_code_hash = ? WHERE id = ?').run(
-      newPassHash,
-      nextRecHash,
-      row.id
-    );
-    endOtherSessions(db, row.id, null);
+    const changed = inTransaction(db, () => {
+      // A code works once: whoever sent the same one a moment earlier has used it up
+      const info = db
+        .prepare('UPDATE users SET password_hash = ?, recovery_code_hash = ? WHERE id = ? AND recovery_code_hash = ?')
+        .run(newPassHash, nextRecHash, row.id, row.recovery_code_hash);
+      if (Number(info.changes) === 0) return false;
+      lockOthersOut(db, row.id, null);
+      return true;
+    });
+    if (!changed) {
+      res.status(401).json({ error: 'Invalid handle or recovery code' });
+      return;
+    }
 
     const session = createSession(db, row.id, describeDevice(String(req.headers['user-agent'] ?? '')));
     setSessionCookie(res, session.token, isSecureReq(req));
@@ -951,7 +979,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   app.post('/api/auth/logout', (req, res) => {
     const token = extractSessionToken(req);
     if (token) {
-      endSession(db, hashSessionToken(token));
+      logOut(db, hashSessionToken(token));
     }
     clearSessionCookie(res, isSecureReq(req));
     res.json({ ok: true });
@@ -997,6 +1025,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     const myId = req.user!.id;
     const friendIds = getCircleIds(db, myId);
     const mySet = new Set(friendIds);
+    const read = readerOf(myId);
 
     const friends = friendIds.map((fid) => {
       const u = db
@@ -1011,8 +1040,8 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       const theirCircle = getCircleIds(db, fid);
       const mutualFriendIds = theirCircle.filter((x) => x !== myId && mySet.has(x));
       return {
-        ...formatUserPublic(u),
-        metContext: conn?.met_context ?? 'Connected in person via NFC',
+        ...formatUserPublic(u, read),
+        metContext: read(conn?.met_context ?? 'Connected in person via NFC'),
         metViaNfcDate: new Date(conn?.created_at ?? Date.now()).toLocaleDateString('en-US', {
           month: 'short',
           day: 'numeric',
@@ -1095,10 +1124,13 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     const creator = db
       .prepare('SELECT id, handle, display_name, bio, current_vibe, avatar_gradient FROM users WHERE id = ?')
       .get(inv.creator_user_id) as unknown as SessionUserRow;
-    const pub = formatUserPublic(creator);
+    // Whoever holds the link may know who made it, and nobody else they are not friends with
+    const viewer = getAuthenticatedUser(db, req);
+    const read = readerFor(db, new Set([creator.id, ...(viewer ? circleWithSelf(db, viewer.id) : [])]));
+    const pub = formatUserPublic(creator, read);
     res.json({
       code: inv.code,
-      label: inv.label,
+      label: read(inv.label),
       inviter: {
         id: pub.id,
         handle: pub.handle,
@@ -1216,14 +1248,19 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       claimToken,
       appleIdEmail,
       tappedInBy: inviter
-        ? { id: inviter.id, handle: inviter.handle, displayName: inviter.display_name }
+        ? {
+            id: inviter.id,
+            handle: inviter.handle,
+            displayName: readerFor(db, new Set([inviter.id]))(inviter.display_name),
+          }
         : null,
     });
   });
 
   // Admin-only TestFlight waitlist management + App Store Connect CSV export
-  app.get('/api/admin/waitlist', requireAuth, requireAdmin, (_req, res) => {
+  app.get('/api/admin/waitlist', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
     res.setHeader('Cache-Control', 'no-store');
+    const read = readerOf(req.user!.id);
     const rows = db
       .prepare('SELECT id, apple_id_email, display_name, device_type, status, joined_user_id, created_at FROM waitlist_signups ORDER BY created_at DESC')
       .all() as Array<{
@@ -1255,7 +1292,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       return {
         id: r.id,
         appleIdEmail: r.apple_id_email,
-        displayName: r.display_name,
+        displayName: read(r.display_name),
         deviceType: r.device_type,
         status: r.status,
         joinedUserId: r.joined_user_id,
@@ -1263,8 +1300,8 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
         tappedInBy: refs.map((rf) => ({
           id: rf.inviter_user_id,
           handle: rf.handle,
-          displayName: rf.display_name,
-          metContext: rf.met_context,
+          displayName: read(rf.display_name),
+          metContext: read(rf.met_context),
           tappedAt: rf.created_at,
         })),
       };
@@ -1340,6 +1377,13 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
 
     try {
       const saved = await storage.saveVerifiedMedia(raw, mimeType, kind);
+      // Saving takes a moment, in which the account can be deleted or this device signed out
+      if (!getAuthenticatedUser(db, req)) {
+        queueRemoval(db, saved.mediaKey);
+        await removeQueuedFiles(db, storage, [saved.mediaKey]);
+        res.status(401).json({ error: 'Authentication required' });
+        return;
+      }
       db.prepare(
         `INSERT INTO media_objects (media_key, owner_id, kind, mime_type, auth_source, size_bytes, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)`
@@ -1361,11 +1405,9 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
         authSource: authCheck.source,
       });
     } catch (err: unknown) {
-      const status =
-        typeof err === 'object' && err !== null && 'statusCode' in err
-          ? Number((err as { statusCode?: number }).statusCode)
-          : 500;
-      res.status(status).json({ error: err instanceof Error ? err.message : 'Upload failed' });
+      const { statusCode, message } = err as { statusCode?: number; message?: string };
+      if (!statusCode) console.error('[bits] Upload failed:', err);
+      res.status(statusCode ?? 500).json({ error: statusCode ? message : 'The upload did not work. Please try again.' });
     }
   });
 
@@ -1406,9 +1448,9 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     // Fixes H-P2-4: count ONLY comments from people in viewer's mutual circle (plus viewer)
     const visible = new Set([viewerId, ...circleSet]);
     const commentCount = countVisibleComments(db, row.id as string, visible);
-    /** What somebody wrote, without the handles of people the viewer does not know. */
-    const readable = (words: string | null, authorId: unknown) =>
-      words && authorId !== viewerId ? wordsFor(db, visible, words).text : (words ?? undefined);
+    /** How the viewer may read what this person wrote: without the handles of people they do not know. */
+    const readerFrom = (authorId: unknown) => (authorId === viewerId ? asTyped : readerFor(db, visible));
+    const read = readerFrom(row.author_id);
 
     let replyingTo = undefined;
     if (row.replying_to_post_id) {
@@ -1426,19 +1468,15 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
         replyingTo = {
           postId: row.replying_to_post_id as string,
           authorId: origAuthorId,
-          authorName: origAuthorId === viewerId ? 'Your' : origAuthor?.display_name.split(' ')[0] ?? 'Friend',
-          snippet: origPost
-            ? startOf(readable(origPost.text ?? origPost.caption, origAuthorId) ?? 'Bit', 62)
-            : undefined,
+          authorName:
+            origAuthorId === viewerId ? 'Your' : origAuthor ? readerFrom(origAuthorId)(origAuthor.display_name).split(' ')[0] : 'Friend',
+          snippet: origPost ? startOf(readerFrom(origAuthorId)(origPost.text ?? origPost.caption ?? 'Bit'), 62) : undefined,
           originalInCircle: true,
           originalDeleted: origPost ? undefined : true,
         };
       } else {
-        replyingTo = {
-          originalInCircle: false,
-          // No author is left only when that person deleted their account
-          originalDeleted: origAuthorId ? undefined : true,
-        };
+        // Also when that account is gone: to say so would tell people something about a stranger
+        replyingTo = { originalInCircle: false };
       }
     }
 
@@ -1453,14 +1491,14 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       createdAt,
       editedAt: (row.edited_at as number | null) ?? undefined,
       isOlder,
-      text: readable(row.text as string | null, row.author_id),
-      caption: readable(row.caption as string | null, row.author_id),
+      text: row.text === null ? undefined : read(row.text as string),
+      caption: row.caption === null ? undefined : read(row.caption as string),
       mediaUrl: (row.media_url as string | null) ?? (row.media_key ? `/media/${row.media_key}` : undefined),
       proxyDataUrl: (row.proxy_data_url as string | null) ?? undefined,
       videoUrl: (row.video_url as string | null) ?? (row.video_key ? `/media/${row.video_key}` : undefined),
       durationSec: (row.duration_sec as number | null) ?? undefined,
-      voiceMemo: row.voice_memo_json ? readVoiceMemo(row.voice_memo_json as string, row.text) : undefined,
-      videoEdit: row.video_edit_json ? JSON.parse(row.video_edit_json as string) : undefined,
+      voiceMemo: row.voice_memo_json ? readVoiceMemo(row.voice_memo_json as string, row.text, read) : undefined,
+      videoEdit: row.video_edit_json ? readJson(row.video_edit_json as string, read) : undefined,
       replyingTo,
       commentCount,
       isOwnPost: row.author_id === viewerId,
@@ -1471,15 +1509,17 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
    * `caption` is what the caption writer heard. Older versions stored words nobody said as
    * `autoCaption`; those never leave the server.
    */
-  function readVoiceMemo(json: string, text: unknown) {
-    const { autoCaption: _invented, caption, ...memo } = JSON.parse(json);
+  function readVoiceMemo(json: string, text: unknown, read: Reader) {
+    const { autoCaption: _invented, caption, ...memo } = readJson(json, read);
     return caption && !text ? { ...memo, autoCaption: caption } : memo; // next to words of their own it says nothing new
   }
 
   /** The id a phone made up for this send. It repeats the id when it got no answer and sends again. */
+  /** Made up by the phone for one send. The same one under another post or prompt answer is another send. */
   function clientIdOf(req: Request): string | null {
     const id = req.body?.clientId;
-    return typeof id === 'string' && /^[\w-]{8,64}$/.test(id) ? id : null;
+    if (typeof id !== 'string' || !/^[\w-]{8,64}$/.test(id)) return null;
+    return [...Object.values(req.params), id].join(':');
   }
 
   /** What this same send already created, so that sending again never posts twice. */
@@ -1752,7 +1792,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     }
 
     const sentBefore = findSentBefore('comments', req);
-    if (sentBefore && sentBefore.post_id === post.id) {
+    if (sentBefore) {
       res.json({ comment: commentsForViewer(post.id, req.user!.id, sentBefore.id as string)[0] });
       return;
     }
@@ -1798,14 +1838,21 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     }
 
     // Who is being answered comes from the comment itself, never from a name the phone sends along
-    const target = findReplyTarget(db, post.id, req.user!.id, req.body?.replyToCommentId);
+    const olderAppsName = typeof req.body?.replyToName === 'string' ? req.body.replyToName.slice(0, 40) : '';
+    const target = findReplyTarget(
+      db,
+      post.id,
+      req.user!.id,
+      req.body?.replyToCommentId,
+      olderAppsName ? { name: olderAppsName, text } : undefined
+    );
 
     const id = `cmt_${crypto.randomBytes(8).toString('hex')}`;
     const now = Date.now();
 
     db.prepare(
-      `INSERT INTO comments (id, post_id, author_id, type, text, reply_to_comment_id, reply_to_target_id, audio_json, gif_json, created_at, client_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO comments (id, post_id, author_id, type, text, reply_to_comment_id, reply_to_target_id, reply_to_name, audio_json, gif_json, created_at, client_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       id,
       post.id,
@@ -1814,6 +1861,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       text,
       target?.topId ?? null,
       target?.id ?? null,
+      target && !target.id ? olderAppsName : null,
       audioJson,
       gifJson,
       now,
@@ -1849,10 +1897,10 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
 
     /** What was said, as this person may read it. */
     const quoteFor = (userId: string) =>
-      `: "${startOf(wordsFor(db, circleWithSelf(db, userId), text ?? '').text, 60)}"`;
+      `: "${startOf(readerOf(userId)(text ?? ''), 60)}"`;
 
     if (
-      target &&
+      target?.authorId &&
       target.authorId !== req.user!.id &&
       !notifiedUserIds.has(target.authorId) &&
       areConnected(db, post.author_id, target.authorId)
@@ -2374,12 +2422,31 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     });
   }
 
+  // Without this, a mistake would answer with a page that shows the inside of the server
+  app.use((err: { status?: number }, req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    const status = err.status && err.status >= 400 && err.status < 500 ? err.status : 500;
+    if (status === 500) console.error(`[bits] ${req.method} ${req.path}:`, err);
+    res.status(status).json({
+      error:
+        status === 500
+          ? 'Something went wrong. Please try again.'
+          : status === 413
+            ? 'That is too much to send at once.'
+            : 'bits could not read that. Please try again.',
+    });
+  });
+
   const close = async () => {
     clearInterval(healthTimer);
     clearInterval(cleanupTimer);
     promptScheduler.stop();
     await clearingEarlierAnswers;
     await captions.stop();
+    await removingFiles;
     for (const v of pqcSessions.values()) {
       v.key.fill(0);
     }

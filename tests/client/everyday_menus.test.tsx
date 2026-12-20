@@ -318,14 +318,15 @@ describe('FriendMenu', () => {
 });
 
 describe('OpenInvitesSheet', () => {
-  const invite = (code: string, label: string, uses: number) => ({
+  // The server gives every link the same label, so the day is what tells them apart
+  const invite = (code: string, day: string, uses: number) => ({
     code,
-    label,
+    label: 'Connected in person via NFC',
     url: `https://bits.example/connect/${code}`,
     path: `/connect/${code}`,
     uses,
     maxUses: 25,
-    createdAt: Date.now() - 2 * 3600_000,
+    createdAt: new Date(`${day} 2026 12:00`).getTime(),
     expiresAt: Date.now() + 5 * 24 * 3600_000,
   });
   const open = async (...invites: ReturnType<typeof invite>[]) => {
@@ -335,28 +336,29 @@ describe('OpenInvitesSheet', () => {
   };
 
   it('lists open invites with what is left of them', async () => {
-    await open(invite('a', 'Picnic', 0), invite('b', 'Work', 3));
-    expect(screen.getByText('Picnic')).toBeInTheDocument();
+    await open(invite('a', 'March 2', 0), invite('b', 'March 9', 3));
+    expect(screen.getByText('Made March 2')).toBeInTheDocument();
+    expect(screen.queryByText(/NFC/)).toBeNull(); // nobody used this one, in person or otherwise
     expect(screen.getByText('Not used yet · ends in 5 days')).toBeInTheDocument();
     expect(screen.getByText('Used by 3 people · ends in 5 days')).toBeInTheDocument();
   });
 
   it('cancels one after asking, and removes only that one', async () => {
     const cancel = vi.spyOn(bitsApi, 'cancelInvite').mockResolvedValue({ ok: true });
-    await open(invite('a', 'Picnic', 0), invite('b', 'Work', 3));
-    tap('Cancel invite Picnic');
+    await open(invite('a', 'March 2', 0), invite('b', 'March 9', 3));
+    tap('Cancel the invite made March 2');
     expect(screen.getByRole('alertdialog', { name: 'Cancel this invite?' })).toHaveTextContent(
       'The link stops working. People who already used it stay your friends.'
     );
     tap('Cancel invite');
-    await waitFor(() => expect(screen.queryByText('Picnic')).toBeNull());
+    await waitFor(() => expect(screen.queryByText('Made March 2')).toBeNull());
     expect(cancel).toHaveBeenCalledWith('a');
-    expect(screen.getByText('Work')).toBeInTheDocument();
+    expect(screen.getByText('Made March 9')).toBeInTheDocument();
   });
 
   it('cancels all at once', async () => {
     const all = vi.spyOn(bitsApi, 'cancelAllInvites').mockResolvedValue({ ok: true, cancelled: 2 });
-    await open(invite('a', 'Picnic', 0), invite('b', 'Work', 3));
+    await open(invite('a', 'March 2', 0), invite('b', 'March 9', 3));
     tap('Cancel all');
     tap('Cancel 2 invites');
     expect(await screen.findByText('No open invites')).toBeInTheDocument();
