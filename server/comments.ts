@@ -102,7 +102,9 @@ export function rememberWhoWasAnswered(db: DatabaseSync, commentId: string, keep
   db.prepare('UPDATE comments SET reply_to_author_id = ? WHERE reply_to_target_id = ?').run(author, commentId);
 
   const all = commentsOf(db, gone.post_id);
-  const save = db.prepare('UPDATE comments SET reply_to_target_id = ?, reply_to_author_id = ? WHERE id = ?');
+  const save = db.prepare(
+    `UPDATE comments SET reply_to_target_id = ?, reply_to_author_id = ?${keepAuthor ? '' : ', reply_to_name = NULL'} WHERE id = ?`
+  );
   all.forEach((reply, i) => {
     if (!reply.reply_to_comment_id || reply.reply_to_target_id) return;
     const fits = couldAnswer(reply, all.slice(0, i));

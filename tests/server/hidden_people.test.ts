@@ -321,6 +321,13 @@ describe('People outside your circle', () => {
       });
       const talk = await w.post(w.ben, { type: 'discussion', text: 'Ask hey@quillon' });
       await w.comment(w.ben, talk, '@ana @quillon');
+      const his = await w.comment(quill, talk, 'Here');
+      w.srv.db // a reply as the version before stored it
+        .prepare(
+          `INSERT INTO comments (id, post_id, author_id, type, text, mentions_json, reply_to_comment_id, reply_to_name, created_at)
+           VALUES ('cmt_old', ?, ?, 'text', 'Yes', '["quillon"]', ?, 'Quillon', ?)`
+        )
+        .run(talk, w.ben.id, his, Date.now() + 1);
       const label = await w.invite(w.ben, 'Party with @quillon');
       await w.call(w.dan, 'post', `/api/nfc/invites/${await w.invite(w.cleo, 'Via @quillon')}/accept`).expect(200);
 

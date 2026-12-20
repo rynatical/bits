@@ -1,6 +1,9 @@
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createBitsServer } from '../../server/app.ts';
 import { computeEndpointKey } from '../../server/push.ts';
+import { linkPushToSignIn } from '../../src/utils/pushLink.ts';
 import { PASSWORD, Person, Push, World } from './world.ts';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -25,6 +28,7 @@ describe('A phone that is signed out gets no notifications any more', () => {
   });
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
     return w.close();
   });
@@ -45,10 +49,24 @@ describe('A phone that is signed out gets no notifications any more', () => {
   const stateOf = async (who: Person, phone: string) =>
     (await w.call(who, 'get', `/api/push/devices?here=${computeEndpointKey(addressOf(phone))}`).expect(200)).body.here;
 
-  /** What the app does at every start and after every sign-in. */
+  /** What the app does at every start and after every sign-in, with its own code, on this phone. */
   const openApp = async (who: Person, phone: string) => {
-    const here = await stateOf(who, phone);
-    if (here.mine || here.droppedAtSignOut) await turnOn(who, phone, { label: here.label ?? undefined });
+    const server: Server = w.srv.app.listen(0, '127.0.0.1');
+    await new Promise((ready) => server.once('listening', ready));
+    const subscription = { endpoint: addressOf(phone), toJSON: () => ({ keys }) };
+    const registration = { pushManager: { getSubscription: async () => subscription } };
+    vi.stubGlobal('navigator', { serviceWorker: { getRegistration: async () => registration } });
+    vi.stubGlobal('localStorage', { getItem: () => null, removeItem: () => {}, setItem: () => {} });
+    const send = globalThis.fetch;
+    vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
+      const headers = new Headers(init.headers);
+      headers.set('Cookie', who.cookies[0].split(';')[0]);
+      return send(`http://127.0.0.1:${(server.address() as AddressInfo).port}${url}`, { ...init, headers });
+    });
+    await linkPushToSignIn(who.id);
+    vi.unstubAllGlobals();
+    server.closeAllConnections();
+    await new Promise((closed) => server.close(closed));
   };
 
   /** Ben comments on what Ana posted: which phones hear of it? */

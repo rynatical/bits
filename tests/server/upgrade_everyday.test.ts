@@ -134,6 +134,91 @@ describe('Upgrading a database people already use', () => {
     db.close();
   });
 
+  it('leaves a database that the version before can write to, and reads what that wrote', async () => {
+    // Everything this version keeps in tables and columns of its own
+    let db = openBitsDatabase(dir);
+    db.exec(`
+      INSERT INTO push_dropped VALUES ('k2', 'u_a', 'tablet', ${Date.now()});
+      INSERT INTO media_removals VALUES ('${'0'.repeat(32)}.jpg', 1);
+      INSERT INTO retired_handles VALUES ('x', 1);
+      UPDATE comments SET client_id = 'c', reply_to_target_id = 'cmt_gone', reply_to_author_id = 'u_b' WHERE id = 'cmt_3';
+    `);
+    db.close();
+
+    // The statements of the version before, word for word
+    const before = new DatabaseSync(path.join(dir, 'bits.db'));
+    before.exec('PRAGMA foreign_keys = ON');
+    const run = (sql: string, ...values: Array<string | number | null>) =>
+      expect(Number(before.prepare(sql).run(...values).changes)).toBe(1);
+    run(
+      `INSERT INTO users (id, handle, display_name, bio, current_vibe, password_hash, recovery_code_hash, role, notif_prefs_json, created_at)
+         VALUES (?, ?, ?, '', '', ?, ?, ?, ?, ?)`,
+      'u_c', 'cleo', 'Cleo', 'x', 'x', 'member', '{}', 50
+    );
+    run(
+      `INSERT INTO connections (user_a, user_b, met_via, met_context, created_at)
+         VALUES (?, ?, 'nfc', ?, ?)
+         ON CONFLICT(user_a, user_b) DO NOTHING`,
+      'u_a', 'u_c', 'Here', 51
+    );
+    run(
+      `INSERT INTO nfc_invites (code, creator_user_id, label, uses, max_uses, expires_at, created_at)
+       VALUES (?, ?, ?, 0, 25, ?, ?)`,
+      'code', 'u_a', 'Picnic', Date.now() + 60_000, 52
+    );
+    run(
+      `INSERT INTO posts
+       (id, author_id, type, text, caption, media_key, media_url, proxy_data_url, video_key, video_url, duration_sec, voice_memo_json, video_edit_json, replying_to_post_id, replying_to_author_id, auth_source, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      'post_2', 'u_c', 'discussion', 'Back on the old one', null, null, null, null, null, null, null, null, null, null, null, null, 53
+    );
+    run(
+      `INSERT INTO comments (id, post_id, author_id, type, text, mentions_json, reply_to_comment_id, reply_to_name, audio_json, gif_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      'cmt_5', 'post_1', 'u_c', 'text', '@ana Me too', '["ana"]', 'cmt_2', 'Ana', null, null, 54
+    );
+    run(
+      `INSERT INTO push_subscriptions
+         (id, endpoint, endpoint_key, p256dh, auth, user_id, label, user_agent, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      'dev_2', 'https://web.push.apple.com/two', 'k2', 'p', 'a', 'u_a', 'tablet', '', 55, 55
+    );
+    run(
+      `INSERT INTO prompt_visual_replies (id, response_id, author_id, media_type, media_url, video_url, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      'pvr_2', 'pr_1', 'u_c', 'photo', '/media/z.jpg', null, 56
+    );
+    run(
+      `INSERT INTO notifications (id, user_id, kind, actor_id, target_post_id, title, body, url, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      'ntf_5', 'u_a', 'comment_reply', 'u_c', 'post_1', 'bits', 'Cleo commented: "@ana Me too"', '/', 54
+    );
+    run(
+      `INSERT INTO media_objects (media_key, owner_id, kind, mime_type, auth_source, size_bytes, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      'z.jpg', 'u_c', 'photo', 'image/jpeg', 'bits-camera', 1, 56
+    );
+    before.close();
+
+    const srv = createBitsServer({ dataDir: dir, pushOffline: true });
+    try {
+      const get = async (url: string) => (await request(srv.app).get(url).set('Cookie', 'bits_session=token-a').expect(200)).body;
+      const { comments } = await get('/api/posts/post_1/comments');
+      expect(comments.slice(2).map((c: { replyTo: unknown }) => c.replyTo)).toEqual([
+        { kind: 'deleted' },
+        { kind: 'visible', commentId: 'cmt_3', authorId: 'u_a' },
+        { kind: 'visible', commentId: 'cmt_3', authorId: 'u_a' },
+      ]);
+      expect((await get('/api/notifications')).notifications[0]).toMatchObject({ id: 'ntf_5', targetCommentId: 'cmt_5' });
+      expect((await get('/api/feed')).posts.map((p: { id: string }) => p.id)).toEqual(['post_2', 'post_1']);
+      expect((await get('/api/push/devices')).devices.map((d: { label: string }) => d.label).sort()).toEqual(['phone', 'tablet']);
+      expect(srv.db.prepare('SELECT COUNT(*) AS c FROM push_dropped').get()).toEqual({ c: 0 }); // it is back
+      expect(srv.db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    } finally {
+      await srv.close();
+    }
+  });
+
   it('works for a person who was signed in all along', async () => {
     const srv = createBitsServer({ dataDir: dir, pushOffline: true });
     try {

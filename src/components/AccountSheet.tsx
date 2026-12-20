@@ -367,7 +367,8 @@ const DeletePage: React.FC<PageProps> = ({ user, onClose, onBack, onAccountDelet
       <div className="pb-4 space-y-4">
         <Note>
           This deletes your account and everything you shared: all your photos, videos, Talks, comments and answers,
-          and what others wrote under them. Your friends stop seeing you. Nobody can bring it back.
+          and what others wrote under them. Your friends stop seeing you. Nobody can bring it back, and your
+          handle cannot be used again.
         </Note>
         <Note>
           The nightly backup keeps deleted things for up to 14 days. After that they are gone there too.
