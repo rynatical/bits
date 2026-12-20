@@ -5,16 +5,19 @@ import type { DatabaseSync } from 'node:sqlite';
 import express, { Express, NextFunction, Request, Response } from 'express';
 import { cleanDisplayName, mountAccountRoutes } from './account.ts';
 import { countUnread, markPromptSeen, mountActivityRoutes } from './activity.ts';
+import { Attempts, attemptIdOf } from './attempts.ts';
 import {
   clearSessionCookie,
   createSession,
   describeDevice,
   endExpiredSessions,
+  endSession,
   extractSessionToken,
   generateRecoveryCode,
   getAuthenticatedUser,
   hashSecretAsync,
   hashSessionToken,
+  isBetweenTokens,
   isStillSignedIn,
   isValidHandle,
   lockOthersOut,
@@ -26,7 +29,6 @@ import {
   SessionUserRow,
   setSessionCookie,
   SlidingWindowLimiter,
-  tokenWasJustReplaced,
   verifySecretAsync,
 } from './auth.ts';
 import { countVisibleComments, findReplyTarget, listComments } from './comments.ts';
@@ -59,6 +61,7 @@ import { asTyped, circleWithSelf, isHandleTaken, readerFor, readJson, type Reade
 import { currentPrompt, DailyPromptScheduler, isOnlyInPrompt, isPromptLockedFor } from './promptScheduler.ts';
 import { CaptionWriter } from './captions.ts';
 import { computeEndpointKey, WebPushManager } from './push.ts';
+import { latestOf, stillOpens } from './replacedTokens.ts';
 import { MediaStorageManager, verifyUploadedBufferAuthenticity } from './storage.ts';
 import { refuseTooLong, startOf } from './textLimits.ts';
 import { GitUpdateManager, LiveEventBus } from './updates.ts';
@@ -450,7 +453,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
 
   const requireAuth = (req: AuthedRequest, res: Response, next: NextFunction) => {
     const user = getAuthenticatedUser(db, req);
-    if (!user && tokenWasJustReplaced(req)) {
+    if (!user && isBetweenTokens(db, req)) {
       res.status(409).json({ error: 'One moment. Please try again.' });
       return;
     }
@@ -458,6 +461,14 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       res.status(401).json({ error: 'Authentication required' });
       return;
     }
+    req.user = user;
+    next();
+  };
+
+  /** Also with the token from before a password change whose answer may have got lost. */
+  const requireAuthOrRetry = (req: AuthedRequest, res: Response, next: NextFunction) => {
+    const user = getAuthenticatedUser(db, req, true);
+    if (!user) return requireAuth(req, res, next);
     req.user = user;
     next();
   };
@@ -797,7 +808,15 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     return connectedFriends;
   }
 
-  app.post('/api/auth/register', async (req, res) => {
+  const signUps = new Attempts<{
+    userId: string;
+    tokenHash: string;
+    passwordHash: string;
+    connections: { connectedWith: unknown; retroactiveConnections: unknown };
+  }>();
+  app.post('/api/auth/register', (req, res) => signUps.inTurn(attemptIdOf(req), () => register(req, res)));
+
+  async function register(req: Request, res: Response) {
     const rl = limiter.check(`reg:${req.ip}`, 20, 60_000);
     if (!rl.allowed) {
       res.status(429).setHeader('Retry-After', String(rl.retryAfterSec)).json({ error: 'Too many attempts. Wait a minute and try again.' });
@@ -824,6 +843,34 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       res.status(400).json({ error: 'Password must be between 8 and 128 characters' });
       return;
     }
+    const id = attemptIdOf(req);
+    const attempt = id && `${handle}:${id}`;
+    const recoveryCode = generateRecoveryCode();
+    const welcome = (userId: string, token: string, connections: object) => {
+      setSessionCookie(res, token, isSecureReq(req));
+      const userRow = db
+        .prepare(
+          'SELECT id, handle, display_name, bio, current_vibe, avatar_gradient, role, notif_prefs_json, created_at FROM users WHERE id = ?'
+        )
+        .get(userId) as unknown as SessionUserRow;
+      res.status(201).json({ user: formatUserPublic(userRow), recoveryCode, ...connections });
+    };
+
+    const done = signUps.get(attempt);
+    if (done && (await verifySecretAsync(password, done.passwordHash))) {
+      const codeHash = await hashSecretAsync(recoveryCode);
+      const renewed = db // nobody saw the last one
+        .prepare('UPDATE users SET recovery_code_hash = ? WHERE id = ? AND password_hash = ?')
+        .run(codeHash, done.userId, done.passwordHash);
+      if (Number(renewed.changes) > 0) {
+        endSession(db, done.userId, latestOf(done.tokenHash)); // nobody got that one either
+        const { token } = createSession(db, done.userId, describeDevice(String(req.headers['user-agent'] ?? '')));
+        done.tokenHash = hashSessionToken(token);
+        welcome(done.userId, token, done.connections);
+        return;
+      }
+    }
+
     const refuse = () => {
       if (!mayRegister(inviteCode, waitlistClaimToken)) {
         res.status(403).json({
@@ -841,7 +888,6 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     };
     if (refuse()) return;
 
-    const recoveryCode = generateRecoveryCode();
     const [passwordHash, recoveryHash] = await Promise.all([
       hashSecretAsync(password),
       hashSecretAsync(recoveryCode),
@@ -851,35 +897,23 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
 
     const userCount = (db.prepare('SELECT COUNT(*) AS c FROM users').get() as { c: number }).c;
     const role = userCount === 0 ? 'admin' : 'member';
-    const id = `u_${crypto.randomBytes(8).toString('hex')}`;
+    const userId = `u_${crypto.randomBytes(8).toString('hex')}`;
     const now = Date.now();
 
     db.prepare(
       `INSERT INTO users (id, handle, display_name, bio, current_vibe, password_hash, recovery_code_hash, role, notif_prefs_json, created_at)
        VALUES (?, ?, ?, '', '', ?, ?, ?, ?, ?)`
-    ).run(id, handle, displayName, passwordHash, recoveryHash, role, JSON.stringify(DEFAULT_NOTIF_PREFS), now);
+    ).run(userId, handle, displayName, passwordHash, recoveryHash, role, JSON.stringify(DEFAULT_NOTIF_PREFS), now);
 
     hasAccounts = true;
 
-    const retroactiveConnections = claimWaitlistReferrals(id, displayName, waitlistClaimToken);
-    const directConnected = inviteCode ? connectViaInviteCode(inviteCode, id, displayName) : null;
-    const connectedWith = directConnected ?? retroactiveConnections[0] ?? null;
-    const session = createSession(db, id, describeDevice(String(req.headers['user-agent'] ?? '')));
-    setSessionCookie(res, session.token, isSecureReq(req));
-
-    const userRow = db
-      .prepare(
-        'SELECT id, handle, display_name, bio, current_vibe, avatar_gradient, role, notif_prefs_json, created_at FROM users WHERE id = ?'
-      )
-      .get(id) as unknown as SessionUserRow;
-
-    res.status(201).json({
-      user: formatUserPublic(userRow),
-      recoveryCode,
-      connectedWith,
-      retroactiveConnections,
-    });
-  });
+    const retroactiveConnections = claimWaitlistReferrals(userId, displayName, waitlistClaimToken);
+    const directConnected = inviteCode ? connectViaInviteCode(inviteCode, userId, displayName) : null;
+    const connections = { connectedWith: directConnected ?? retroactiveConnections[0] ?? null, retroactiveConnections };
+    const { token } = createSession(db, userId, describeDevice(String(req.headers['user-agent'] ?? '')));
+    signUps.set(attempt, { userId, tokenHash: hashSessionToken(token), passwordHash, connections });
+    welcome(userId, token, connections);
+  }
 
   app.post('/api/auth/login', async (req, res) => {
     const rl = limiter.check(`login:${req.ip}`, 30, 60_000);
@@ -977,14 +1011,14 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
 
   app.post('/api/auth/logout', (req, res) => {
     const token = extractSessionToken(req);
-    if (token) {
-      logOut(db, hashSessionToken(token));
+    if (token && stillOpens(hashSessionToken(token)) === 'everything') {
+      logOut(db, sessionHashOf(req));
     }
     clearSessionCookie(res, isSecureReq(req));
     res.json({ ok: true });
   });
 
-  app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res) => {
+  app.get('/api/auth/me', requireAuthOrRetry, (req: AuthedRequest, res) => {
     res.setHeader('Cache-Control', 'no-store');
     renewSession(db, req, res, req.user!.session_expires_at!, isSecureReq(req));
     res.json({ user: formatUserPublic(req.user!) });
@@ -2292,7 +2326,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   });
   mountFriendRoutes(app, { db, bus, requireAuth, publicOrigin });
   mountNewPostRoutes(app, { db, requireAuth, limitChanges });
-  mountAccountRoutes(app, { db, storage, bus, limiter, requireAuth, isSecureReq });
+  mountAccountRoutes(app, { db, storage, bus, limiter, requireAuth, requireAuthOrRetry, isSecureReq });
   mountActivityRoutes(app, { db, requireAuth });
 
   // =========================================================================
