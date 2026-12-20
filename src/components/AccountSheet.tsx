@@ -4,10 +4,11 @@ import { ApiUser, bitsApi } from '../api/client';
 import { SignedInDevice } from '../types';
 import { plainError } from '../utils/plainError';
 import { playSoftTap } from '../utils/sound';
+import { isTooLong, TEXT_LIMITS } from '../utils/textLimits';
 import { timeAgo } from '../utils/timeLabels';
 import { useList } from '../utils/useList';
 import { ConfirmDialog, ErrorNote } from './ConfirmDialog';
-import { LoadFailed, Loading, PrimaryButton, TextField } from './FormParts';
+import { CharactersLeft, LoadFailed, Loading, PrimaryButton, TextField } from './FormParts';
 import { HoldButton } from './HoldButton';
 import { alreadyGoneIsFine } from './ItemMenu';
 import { PullToRefresh } from './PullToRefresh';
@@ -148,7 +149,7 @@ const PasswordField: React.FC<{
 const NamePage: React.FC<PageProps> = ({ user, onClose, onBack, onRenamed, onShowToast }) => {
   const [name, setName] = useState(user.name);
   const { busy, error, run } = useRequest();
-  const changed = Boolean(name.trim()) && name.trim() !== user.name;
+  const canSave = Boolean(name.trim()) && name.trim() !== user.name && !isTooLong(name, TEXT_LIMITS.name);
   const save = () =>
     void run(async () => {
       const res = await bitsApi.updateProfile({ displayName: name.trim() });
@@ -161,13 +162,14 @@ const NamePage: React.FC<PageProps> = ({ user, onClose, onBack, onRenamed, onSho
       <TextField
         label="Name"
         autoComplete="name"
-        maxLength={40}
+        readOnly={busy}
         value={name}
         onChange={(e) => setName(e.target.value)}
         hint={`Your friends see this name. You still sign in as @${user.handle}.`}
       />
+      <CharactersLeft text={name} max={TEXT_LIMITS.name} />
       {error && <ErrorNote>{error}</ErrorNote>}
-      <PrimaryButton type="submit" busy={busy} disabled={!changed}>
+      <PrimaryButton type="submit" busy={busy} disabled={!canSave}>
         Save
       </PrimaryButton>
     </FormPage>

@@ -260,6 +260,55 @@ describe('writing a comment', () => {
 });
 
 describe('the list itself', () => {
+  it('takes only what was sent out of the field, not what was typed meanwhile', async () => {
+    let arrived = () => {};
+    const onAddReply = vi.fn(() => new Promise<boolean>((done) => (arrived = () => done(true))));
+    open([comment('c1'), comment('c2', { authorId: 'ben' })], { onAddReply });
+    const type = (value: string) => fireEvent.change(box(), { target: { value } });
+
+    type('See you at 8');
+    tap('Post comment');
+    type('See you at 8, and bring a jacket');
+    await act(async () => arrived());
+    expect(onAddReply).toHaveBeenCalledWith(expect.objectContaining({ text: 'See you at 8' }));
+    expect(box()).toHaveValue(', and bring a jacket');
+
+    type('Yes');
+    tap('Post comment');
+    type('Something else entirely');
+    await act(async () => arrived());
+    expect(box()).toHaveValue('Something else entirely');
+  });
+
+  it('keeps the comment you chose to answer while the one before is still being sent', async () => {
+    let arrived = () => {};
+    const onAddReply = vi.fn(() => new Promise<boolean>((done) => (arrived = () => done(true))));
+    open([comment('c1'), comment('c2', { authorId: 'ben' })], { onAddReply });
+    fireEvent.click(within(row('c1')).getByRole('button', { name: 'Reply' }));
+    fireEvent.change(box(), { target: { value: 'Yes' } });
+    tap('Post comment');
+    fireEvent.click(within(row('c2')).getByRole('button', { name: 'Reply' }));
+    await act(async () => arrived());
+    expect(box()).toHaveValue('');
+    expect(box()).toHaveAttribute('placeholder', 'Reply to Benjamin-Alexander-the-Third…');
+  });
+
+  it('never cuts anything off: it says how much still fits, and waits while it is too long', () => {
+    const { props } = open([]);
+    const type = (length: number) => fireEvent.change(box(), { target: { value: 'a'.repeat(length) } });
+    type(400);
+    expect(screen.queryByText(/character/)).toBeNull();
+    type(590);
+    expect(screen.getByText('10 characters left')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Post comment' })).toBeEnabled();
+    type(601);
+    expect(screen.getByText('1 character too many')).toBeInTheDocument();
+    expect(box()).toHaveValue('a'.repeat(601));
+    tap('Post comment');
+    fireEvent.submit(screen.getByTestId('composer-row'));
+    expect(props.onAddReply).not.toHaveBeenCalled();
+  });
+
   it('lets you delete your own comment, after a question', async () => {
     const remove = vi.spyOn(bitsApi, 'deleteComment').mockResolvedValue({ commentCount: 1 } as never);
     const { props } = open([comment('c1'), comment('c2', { authorId: 'me' })]);

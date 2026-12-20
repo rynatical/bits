@@ -115,7 +115,7 @@ export const NfcConnectSheet: React.FC<NfcConnectSheetProps> = ({ onClose, onSho
           <div className="w-10 h-1 rounded-full bg-[var(--label-tertiary)]/45" />
         </div>
 
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-3">
           <div>
             <h3 className="font-display text-[19px] font-bold text-[var(--label-primary)]">
               Add a Friend
@@ -129,7 +129,7 @@ export const NfcConnectSheet: React.FC<NfcConnectSheetProps> = ({ onClose, onSho
             whileTap={{ scale: 0.9 }}
             onClick={onClose}
             aria-label="Close"
-            className="tap-area w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer"
+            className="tap-area shrink-0 w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer"
           >
             <X className="w-4 h-4" />
           </motion.button>

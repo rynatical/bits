@@ -265,6 +265,21 @@ describe('editing your profile', () => {
     );
   const about = () => screen.queryByRole('textbox', { name: 'About you' });
 
+  it('never cuts your words off, and waits with saving while they are too long', async () => {
+    vi.spyOn(bitsApi, 'getPostsBy').mockResolvedValue({ posts: [], nextCursor: null, hasMore: false, counts: { bits: 0, talk: 0 } });
+    profile();
+    tap('Edit profile');
+    fireEvent.change(about()!, { target: { value: 'a'.repeat(225) } });
+    expect(about()).toHaveValue('a'.repeat(225));
+    expect(screen.getByText('5 characters too many')).toBeInTheDocument();
+    expect(button('Save')).toBeDisabled();
+    fireEvent.change(about()!, { target: { value: 'Short' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Right now' }), { target: { value: 'a'.repeat(41) } });
+    expect(screen.getByText('1 character too many')).toBeInTheDocument();
+    expect(button('Save')).toBeDisabled();
+    await act(async () => {});
+  });
+
   it('keeps unsaved words while the person looks at another page, and asks before dropping them', async () => {
     vi.spyOn(bitsApi, 'getPostsBy').mockResolvedValue({ posts: [], nextCursor: null, hasMore: false, counts: { bits: 0, talk: 0 } });
     const first = profile();
