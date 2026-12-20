@@ -109,14 +109,15 @@ describe('going back', () => {
     await goBack();
     expect(screen.getByText('A draft')).toBeInTheDocument();
     expect(screen.getByText('Not sent yet.')).toBeInTheDocument();
+    await depthIs(2);
     await goBack();
     expect(screen.queryByText('Not sent yet.')).toBeNull();
     expect(screen.getByText('A draft')).toBeInTheDocument();
-    expect(depth()).toBe(1);
+    await depthIs(1);
     await goBack();
     await tap('Discard');
     expect(screen.queryByText('A draft')).toBeNull();
-    expect(depth()).toBe(0);
+    await depthIs(0);
   });
 
   it('closes the sheet for your profile picture, and asks before a photo that is being placed is lost', async () => {
