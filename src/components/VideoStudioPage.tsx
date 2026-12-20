@@ -119,6 +119,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
   const takeRef = useRef<VoiceTake | null>(null);
   const finishTakeRef = useRef<() => void>(() => {});
   const makingRef = useRef<AbortController | null>(null);
+  const handingOverRef = useRef(false);
   const finishedRef = useRef<{ project: StudioProject; video: FinishedVideo } | null>(null);
 
   const apply = (next: StudioProject) => {
@@ -299,6 +300,17 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
 
   // --- the finished video ------------------------------------------------------------------------
 
+  /** Publish, Export and Save run one at a time, so a double tap never posts or saves twice. */
+  const once = (work: () => Promise<void>) => async () => {
+    if (handingOverRef.current) return;
+    handingOverRef.current = true;
+    try {
+      await work();
+    } finally {
+      handingOverRef.current = false;
+    }
+  };
+
   /** Makes the video, or takes the one already made from exactly this edit. */
   const makeVideo = async (purpose: Purpose): Promise<FinishedVideo | null> => {
     const engine = engineRef.current;
@@ -334,7 +346,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
     }
   };
 
-  const publish = async () => {
+  const publish = once(async () => {
     playSoftTap();
     const video = await makeVideo('publish');
     if (!video) return;
@@ -366,20 +378,21 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
         next: 'publish',
       });
     }
-  };
+  });
 
-  const exportVideo = async () => {
+  const exportVideo = once(async () => {
     playSoftTap();
     const video = await makeVideo('save');
     if (video) setPanel({ kind: 'ready', video });
-  };
+  });
 
-  const saveToPhone = async (video: FinishedVideo) => {
-    const result = await saveVideo(video.file);
-    if (result === 'cancelled') return;
-    setPanel(null);
-    if (result === 'saved') onShowToast('Saved to your phone');
-  };
+  const saveToPhone = (video: FinishedVideo) =>
+    once(async () => {
+      const result = await saveVideo(video.file);
+      if (result === 'cancelled') return;
+      setPanel(null);
+      if (result === 'saved') onShowToast('Saved to your phone');
+    })();
 
   const leave = () => {
     playSoftTap();

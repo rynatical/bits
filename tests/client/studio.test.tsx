@@ -6,6 +6,7 @@ import { VideoStudioPage } from '../../src/components/VideoStudioPage.tsx';
 import { MakeError } from '../../src/studio/engine.ts';
 import { createProject, StudioProject } from '../../src/studio/timeline.ts';
 import { startVoiceover, VoiceError } from '../../src/studio/voiceover.ts';
+import { saveVideo } from '../../src/studio/saveVideo.ts';
 import * as mediaAuth from '../../src/utils/mediaAuth.ts';
 
 // jsdom has no canvas, video or sound, so the page runs on a stand-in for the engine. What the real
@@ -52,6 +53,8 @@ vi.mock('../../src/studio/voiceover.ts', () => ({
     }
   },
 }));
+
+vi.mock('../../src/studio/saveVideo.ts', () => ({ saveVideo: vi.fn(), usesShareSheet: () => false }));
 
 const CLIP = 'blob:http://localhost/my-clip';
 const FINISHED = {
@@ -190,6 +193,40 @@ describe('VideoStudioPage', () => {
     click('Try again');
     await waitFor(() => expect(onPublish).toHaveBeenCalledTimes(2));
     expect(engine.make).toHaveBeenCalledTimes(1);
+  });
+
+  it('posts once, however often Publish or Try again is tapped', async () => {
+    let answer!: (posted: boolean) => void;
+    const onPublish = vi.fn(() => new Promise<boolean>((r) => (answer = r)));
+    await openStudio(onPublish);
+    const publish = screen.getByRole('button', { name: 'Publish' });
+    fireEvent.click(publish);
+    fireEvent.click(publish);
+    await waitFor(() => expect(onPublish).toHaveBeenCalled());
+    fireEvent.click(publish);
+    await act(async () => answer(false));
+    expect(onPublish).toHaveBeenCalledTimes(1);
+
+    const again = await screen.findByRole('button', { name: 'Try again' });
+    fireEvent.click(again);
+    await act(async () => {});
+    fireEvent.click(again);
+    await act(async () => {});
+    expect(onPublish).toHaveBeenCalledTimes(2);
+    await act(async () => answer(true));
+  });
+
+  it('saves once, however often Save is tapped', async () => {
+    let close!: (result: 'saved') => void;
+    vi.mocked(saveVideo).mockImplementation(() => new Promise((r) => (close = r)));
+    const { onShowToast } = await openStudio();
+    click('Export');
+    const save = await screen.findByRole('button', { name: 'Save' });
+    fireEvent.click(save);
+    fireEvent.click(save);
+    expect(saveVideo).toHaveBeenCalledTimes(1);
+    await act(async () => close('saved'));
+    expect(onShowToast).toHaveBeenCalledWith('Saved to your phone');
   });
 
   it('makes the video again after the edit changed', async () => {
