@@ -97,6 +97,8 @@ function formatCountdown(totalSec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+const secondsUntil = (time: number) => Math.max(0, Math.floor((time - Date.now()) / 1000));
+
 /**
  * Isolated leaf 1Hz countdown pill so <App> NEVER re-renders every second during 120Hz scrolling (fixes F8!).
  */
@@ -106,10 +108,10 @@ const PromptCountdownPill: React.FC<{
   currentSlideIsDarkMedia: boolean;
   onOpen: () => void;
 }> = React.memo(({ expiresAt, hasUserAnswered, currentSlideIsDarkMedia, onOpen }) => {
-  const [secLeft, setSecLeft] = useState(() => Math.max(0, Math.floor((expiresAt - Date.now()) / 1000)));
+  const [secLeft, setSecLeft] = useState(() => secondsUntil(expiresAt));
 
   useEffect(() => {
-    const sync = () => setSecLeft(Math.max(0, Math.floor((expiresAt - Date.now()) / 1000)));
+    const sync = () => setSecLeft(secondsUntil(expiresAt));
     sync();
     if (expiresAt <= Date.now()) return;
     const id = window.setInterval(sync, 1000);
@@ -376,7 +378,9 @@ export function App() {
   }, [dropStrangers]);
 
   const loadPrompt = useCallback(async () => {
+    const askedAt = Date.now(); // not when the answer came: on a slow line that would show more time than there is
     const { prompt } = await bitsApi.getTodayPrompt();
+    const expiresAt = prompt ? askedAt + prompt.secondsRemaining * 1000 : 0;
     setDailyPrompt(
       prompt && {
         id: prompt.id,
@@ -386,8 +390,8 @@ export function App() {
         responses: prompt.responses,
       }
     );
-    setPromptExpiresAt(prompt ? Date.now() + prompt.secondsRemaining * 1000 : 0);
-    return prompt;
+    setPromptExpiresAt(expiresAt);
+    return prompt && { ...prompt, expiresAt };
   }, []);
 
   /** Puts the newest page on top of what is loaded, keeping comments that were already opened. */
@@ -668,8 +672,9 @@ export function App() {
             await checkForNewBits();
           }
           if (happened.has('prompt.triggered')) {
-            await loadPrompt();
-            showToast('Daily Prompt · 10 minutes to answer');
+            const prompt = await loadPrompt();
+            const left = prompt?.locked ? secondsUntil(prompt.expiresAt) : 0; // it can be over, or answered elsewhere
+            if (left > 0) showToast(`Daily Prompt · ${formatCountdown(left)} to answer`);
           } else if (happened.has('prompt.answers')) await loadPrompt();
         }
         if (outbox.hasQuestions()) void outbox.check();

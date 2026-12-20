@@ -6,7 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { bitsApi } from '../../src/api/client.ts';
 import { App } from '../../src/App.tsx';
 import type { InlineCameraViewfinder } from '../../src/components/InlineCameraViewfinder.tsx';
-import { happens, installServer, person, server, wait } from './appServer.ts';
+import { after, happens, installServer, person, server, wait } from './appServer.ts';
 
 const PICTURE = 'data:image/jpeg;base64,/9j/real';
 
@@ -112,14 +112,51 @@ describe('before you have answered', () => {
 });
 
 describe('the notice that a prompt has started', () => {
-  it('appears while the app is open, with the time that is left', async () => {
+  const NOTICE = /Daily Prompt · .* to answer/;
+  /** The line is bad while the prompt starts, and good again some time later. */
+  const hearOfIt = async (prompt: unknown) => {
     await start(null);
     expect(screen.queryByRole('button', { name: 'Open Daily Prompt' })).toBeNull();
-    server.prompt = locked(600);
+    server.offline = true;
+    happens('prompt.triggered', { promptId: 'q1' });
+    await wait(6000);
+    server.prompt = prompt;
+    server.offline = false;
+    await wait(5200);
+  };
+
+  it('appears while the app is open, with the time that is left', async () => {
+    await start(null);
+    server.prompt = locked(597);
     happens('prompt.triggered', { promptId: 'q1' });
     await wait(5200);
-    expect(screen.getByText('Daily Prompt · 10 minutes to answer')).toBeInTheDocument();
+    expect(screen.getByText('Daily Prompt · 09:57 to answer')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Open Daily Prompt' })).toHaveTextContent(/^0?9:5\d$/);
+  });
+
+  it('counts from the clock of the server, also when the app hears of it late', async () => {
+    await hearOfIt(locked(87));
+    expect(screen.getByText('Daily Prompt · 01:27 to answer')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['the time is up', open(0, answer('a1', 'kim'))],
+    ['you have answered on another phone', open(300, answer('a9', 'sam'))],
+  ])('does not appear when %s by then', async (_when, prompt) => {
+    await hearOfIt(prompt);
+    expect(screen.getByRole('button', { name: 'Open Daily Prompt' })).toHaveTextContent('See answers');
+    expect(screen.queryByText(NOTICE)).toBeNull();
+  });
+
+  it('never promises time that went by while the answer was on its way', async () => {
+    await start(null);
+    server.prompt = locked(100);
+    server.onTheWay = (call) => (call === 'GET /api/prompt/today' ? { back: after(40_000) } : undefined);
+    happens('prompt.triggered', { promptId: 'q1' });
+    await wait(45_500);
+    const left = screen.getByRole('button', { name: 'Open Daily Prompt' }).textContent!;
+    expect(left).toMatch(/^(00:5\d|01:00)$/);
+    expect(screen.getByText(NOTICE)).toHaveTextContent(/· (00:5\d|01:00) to answer/);
   });
 });
 
