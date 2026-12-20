@@ -970,7 +970,7 @@ export function App() {
   const handleStudioPublish = async (finished: StudioPublishPayload): Promise<boolean> => {
     if (!studioSession) return false;
     const { videoUrl, posterUrl, durationSec, caption } = finished;
-    const { videoUrl: originalUrl, replyingTo } = studioSession;
+    const { replyingTo } = studioSession;
     const posted = await send({ videoUrl, caption, replyingTo: replyingTo?.postId }, async (job) => {
       const [posterUp, videoUp] = await Promise.all([
         uploadOnce(job, posterUrl, 'photo'),
@@ -990,7 +990,6 @@ export function App() {
     if (posted) {
       setStudioSession(null);
       setComposeContext(null);
-      if (originalUrl.startsWith('blob:')) URL.revokeObjectURL(originalUrl);
     }
     return posted;
   };

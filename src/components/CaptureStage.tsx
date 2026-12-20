@@ -82,6 +82,8 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
         onVideo(result.video);
         // Too long to post: the person chooses a part of it there.
         if (result.video.fit === 'choose') onOpenStudio(result.video);
+      } else {
+        URL.revokeObjectURL(result.video.videoUrl);
       }
       setAuthModal(kind === 'video' ? null : { phase: 'failed', title: 'This is a video', reason: 'Switch to Video to share it.' });
     }

@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { MessageSquareText, Mic, Square, Trash2 } from 'lucide-react';
 import { ComposeContext, ComposeMode } from '../types';
@@ -67,6 +67,9 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
   // Captures start empty: only the camera, or a file that passes the authenticity check, fills them.
   const [photo, setPhoto] = useState<CapturedPhoto | null>(null);
   const [video, setVideo] = useState<CapturedVideo | null>(null);
+  // The phone keeps a clip in its memory for as long as it has an address.
+  const clipUrl = video?.videoUrl;
+  useEffect(() => () => void (clipUrl && URL.revokeObjectURL(clipUrl)), [clipUrl]);
   const [posting, setPosting] = useState(false);
   const postingRef = useRef(false); // known at once, so two quick taps never post twice
   const { getSmaller, progress } = useSmallerVideo();

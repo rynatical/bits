@@ -238,3 +238,26 @@ describe('a video from somewhere else', () => {
     expect(button(/^Post|Choose/)).toBeNull();
   });
 });
+
+describe('a chosen clip', () => {
+  it('is let go of when it is replaced, and when the sheet closes', async () => {
+    const { upload, unmount } = compose();
+    choose(upload, video(5, 12));
+    await caption();
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+    tap('Retake');
+    tap('Discard');
+    await waitFor(() => expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:clip-1'));
+    choose(document.querySelector<HTMLInputElement>('input[type="file"]:not([capture])')!, video(5, 12));
+    await caption();
+    unmount();
+    expect(URL.revokeObjectURL).toHaveBeenLastCalledWith('blob:clip-2');
+  });
+
+  it('is let go of when it was chosen for a photo', async () => {
+    const { upload } = compose({ mode: 'photo' });
+    choose(upload, video(5, 12));
+    await screen.findByText('This is a video');
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:clip-1');
+  });
+});
