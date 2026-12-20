@@ -37,16 +37,16 @@ export const AccountSheet: React.FC<AccountSheetProps> = (props) => {
   const [page, setPage] = useState<AccountPage>(firstPage);
   const back = () => setPage('home');
 
-  // Known before the password page opens, so that its words do not change under somebody's eyes
+  // Known before the password or devices page opens, so that its words do not change under somebody's eyes
   const [invites, setInvites] = useState<OpenInvite[] | null>(null);
-  const asksForInvites = page === 'home' || page === 'password';
+  const asksForInvites = page === 'home' || page === 'password' || page === 'devices';
   useEffect(() => {
     if (asksForInvites) bitsApi.getOpenInvites().then((res) => setInvites(res.invites), () => {});
   }, [asksForInvites]);
 
   if (page === 'name') return <NamePage {...props} onBack={back} />;
-  if (page === 'password') return <PasswordPage {...props} invites={invites} onBack={back} />;
-  if (page === 'devices') return <DevicesPage onClose={onClose} onBack={back} />;
+  if (page === 'password') return <PasswordPage {...props} invites={invites} onBack={back} onMakeNewCode={() => setPage('code')} />;
+  if (page === 'devices') return <DevicesPage invites={invites} onInvitesCleared={() => setInvites([])} onClose={onClose} onBack={back} />;
   if (page === 'code') return <RecoveryCodePage {...props} onBack={back} />;
   if (page === 'delete') return <DeletePage {...props} onBack={back} />;
 
@@ -211,11 +211,12 @@ const NamePage: React.FC<PageProps> = ({ user, onClose, onBack, onRenamed, onSho
 };
 
 /** `invites` is null while it is not known which are open. */
-const PasswordPage: React.FC<PageProps & { invites: OpenInvite[] | null }> = ({
+const PasswordPage: React.FC<PageProps & { invites: OpenInvite[] | null; onMakeNewCode: () => void }> = ({
   user,
   invites,
   onClose,
   onBack,
+  onMakeNewCode,
   onShowToast,
 }) => {
   const [current, setCurrent] = useState('');
@@ -242,7 +243,7 @@ const PasswordPage: React.FC<PageProps & { invites: OpenInvite[] | null }> = ({
 
   if (made) {
     return (
-      <NewCodeSheet code={made.code} handle={user.handle} onSaved={onBack}>
+      <NewCodeSheet code={made.code} handle={user.handle} replacesOldAtOnce onSaved={onBack} onMakeNew={onMakeNewCode}>
         Your password is changed{made.signedOut && `, and ${made.signedOut}`}. The recovery code you had does not work
         any more. If you forget your password, this new one is the only way back into your account. You won&apos;t see
         it again.
@@ -302,9 +303,20 @@ function whatInvitesEnd(invites: OpenInvite[] | null): string {
   return `, and ${which} working. ${losePlace(invites)}`;
 }
 
+function othersSignOutText(invites: OpenInvite[] | null): string {
+  const base = 'It takes your password to sign in there again. Notifications stop there too, and all open invites end.';
+  const waiting = invites ? losePlace(invites).trim() : '';
+  return waiting ? `${base} ${waiting}` : base;
+}
+
 const loadDevices = async () => (await bitsApi.getDevices()).sessions;
 
-const DevicesPage: React.FC<{ onClose: () => void; onBack: () => void }> = ({ onClose, onBack }) => {
+const DevicesPage: React.FC<{
+  invites: OpenInvite[] | null;
+  onInvitesCleared: () => void;
+  onClose: () => void;
+  onBack: () => void;
+}> = ({ invites, onInvitesCleared, onClose, onBack }) => {
   const { items, setItems, error, retry, refresh } = useList<SignedInDevice>(loadDevices);
   const [leaving, setLeaving] = useState<SignedInDevice | 'others' | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -363,11 +375,19 @@ const DevicesPage: React.FC<{ onClose: () => void; onBack: () => void }> = ({ on
       {leaving && (
         <ConfirmDialog
           title={leaving === 'others' ? 'Sign out all other devices?' : `Sign out ${leaving.name}?`}
-          text="It takes your password to sign in there again. Notifications stop there too."
+          text={
+            leaving === 'others'
+              ? othersSignOutText(invites)
+              : 'It takes your password to sign in there again. Notifications stop there too.'
+          }
           confirmLabel="Sign out"
           onConfirm={async () => {
-            if (leaving === 'others') await bitsApi.signOutOtherDevices();
-            else await alreadyGoneIsFine(bitsApi.signOutDevice(leaving.id));
+            if (leaving === 'others') {
+              await bitsApi.signOutOtherDevices();
+              onInvitesCleared();
+            } else {
+              await alreadyGoneIsFine(bitsApi.signOutDevice(leaving.id));
+            }
             setItems((list) => list?.filter((d) => d.current || (leaving !== 'others' && d.id !== leaving.id)) ?? null);
           }}
           onClose={() => setLeaving(null)}
@@ -381,17 +401,37 @@ const DevicesPage: React.FC<{ onClose: () => void; onBack: () => void }> = ({ on
 const NewCodeSheet: React.FC<{
   code: string;
   handle: string;
+  /** True when the previous code already ended at once (such as a password change). */
+  replacesOldAtOnce?: boolean;
   onSaved: () => void;
+  onMakeNew: () => void;
   children: React.ReactNode;
-}> = ({ code, handle, onSaved, children }) => {
-  useEffect(() => noteCodeTrouble(handle, 'missing'), [handle]); // in case the app is closed now
+}> = ({ code, handle, replacesOldAtOnce = false, onSaved, onMakeNew, children }) => {
+  useEffect(() => {
+    if (replacesOldAtOnce) noteCodeTrouble(handle, 'missing'); // in case the app is closed now
+  }, [handle, replacesOldAtOnce]);
   const [saved, setSaved] = useState(false);
+  const [codeEnded, setCodeEnded] = useState(false);
   const [copied, setCopied] = useState<boolean | null>(null);
+  const { busy, error, run } = useRequest();
   const copy = () =>
     navigator.clipboard.writeText(code).then(
       () => setCopied(true),
       () => setCopied(false)
     );
+  const confirmSaved = () =>
+    void run(async () => {
+      try {
+        await bitsApi.recoveryCodeSaved(code);
+      } catch (err) {
+        if (err instanceof BitsApiError && err.status === 409 && err.code === 'CODE_ENDED') {
+          setCodeEnded(true);
+        }
+        throw err;
+      }
+      codeIsSaved();
+      onSaved();
+    });
   return (
     <Sheet tall title="Save your new code">
       <div className="pb-4 space-y-4">
@@ -414,24 +454,26 @@ const NewCodeSheet: React.FC<{
           </button>
           {copied === false && <Note>Copying does not work here. Press and hold the code, or write it down.</Note>}
         </div>
-        <label className="min-h-11 px-1 flex items-center gap-3 text-[14px] cursor-pointer select-none">
-          <input
-            type="checkbox"
-            checked={saved}
-            onChange={(e) => setSaved(e.target.checked)}
-            className="w-5 h-5 accent-[var(--warm-accent)]"
-          />
-          I saved this code
-        </label>
-        <PrimaryButton
-          disabled={!saved}
-          onClick={() => {
-            codeIsSaved();
-            onSaved();
-          }}
-        >
-          Done
-        </PrimaryButton>
+        {!codeEnded && (
+          <label className="min-h-11 px-1 flex items-center gap-3 text-[14px] cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={saved}
+              disabled={busy}
+              onChange={(e) => setSaved(e.target.checked)}
+              className="w-5 h-5 accent-[var(--warm-accent)]"
+            />
+            I saved this code
+          </label>
+        )}
+        {error && <ErrorNote>{error}</ErrorNote>}
+        {codeEnded ? (
+          <PrimaryButton onClick={onMakeNew}>Make a new code</PrimaryButton>
+        ) : (
+          <PrimaryButton busy={busy} disabled={!saved} onClick={confirmSaved}>
+            Done
+          </PrimaryButton>
+        )}
       </div>
     </Sheet>
   );
@@ -440,44 +482,37 @@ const NewCodeSheet: React.FC<{
 const RecoveryCodePage: React.FC<PageProps> = ({ user, onClose, onBack }) => {
   const [password, setPassword] = useState('');
   const [code, setCode] = useState<string | null>(null);
-  const { busy, error, unsure, run } = useRequest();
-  useCodeMayBeDead(unsure, user.handle);
+  const { busy, error, run, reset } = useRequest();
+  const attemptId = useAttemptId();
 
   if (code) {
     return (
-      <NewCodeSheet code={code} handle={user.handle} onSaved={onBack}>
-        If you forget your password, this code is the only way back into your account. You won&apos;t see it again.
+      <NewCodeSheet
+        code={code}
+        handle={user.handle}
+        onSaved={onBack}
+        onMakeNew={() => {
+          setCode(null);
+          setPassword('');
+          reset();
+        }}
+      >
+        If you forget your password, this code is the only way back into your account. Your old code keeps working until
+        you save this one. You won&apos;t see it again.
       </NewCodeSheet>
     );
   }
 
-  const make = () => void run(async () => setCode((await bitsApi.newRecoveryCode(password)).recoveryCode));
+  const make = () => void run(async () => setCode((await bitsApi.newRecoveryCode(password, attemptId(password))).recoveryCode));
   return (
-    <FormPage
-      title="New recovery code"
-      {...{ busy, onClose, onBack }}
-      question={
-        unsure && {
-          title: 'Leave without a new code?',
-          text: 'Your old code may not work any more. Without one nobody can let you back in if you forget your password.',
-          confirmLabel: 'Leave',
-          cancelLabel: 'Stay here',
-        }
-      }
-      onSubmit={make}
-    >
+    <FormPage title="New recovery code" {...{ busy, onClose, onBack }} onSubmit={make}>
       <Note>
-        The recovery code gets you back in when you forget your password. Your old code stops working as soon as you
-        make a new one.
+        The recovery code gets you back in when you forget your password. Your old code keeps working until you save the
+        new one.
       </Note>
       <input type="text" autoComplete="username" value={user.handle} readOnly hidden />
       <PasswordField label="Password" value={password} onChange={setPassword} />
-      {error && (
-        <ErrorNote>
-          {error}
-          {unsure && ' Your old code may not work any more. Make a new one before you go.'}
-        </ErrorNote>
-      )}
+      {error && <ErrorNote>{error}</ErrorNote>}
       <PrimaryButton type="submit" busy={busy} disabled={!password}>
         Make a new code
       </PrimaryButton>

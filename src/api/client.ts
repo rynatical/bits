@@ -64,7 +64,7 @@ async function readJson<T>(res: Response): Promise<T> {
 
 /** The password was changed, and this phone has not heard of it yet: it still has its old cookie. */
 export const isPasswordChanged = (err: unknown): boolean =>
-  err instanceof BitsApiError && err.status === 409 && err.message === 'One moment. Please try again.';
+  err instanceof BitsApiError && err.status === 409 && err.code === 'answer-outstanding';
 
 /** While true, the page that changed the password is sending that again. Then everything works as before. */
 let passwordIsSentAgain = false;
@@ -117,9 +117,16 @@ export const onOthersSignedOut = (then: () => void) => {
 };
 
 /** Says which phone this is, because every other one loses its notifications. */
-async function signingOutOthers<T>(url: string, init: RequestInit, body: object = {}): Promise<T> {
+async function signingOutOthers<T>(
+  url: string,
+  init: RequestInit,
+  body: { attemptId?: string; [key: string]: unknown } = {}
+): Promise<T> {
   const pushEndpoint = await getCurrentEndpoint();
-  const done = await apiFetch<T>(url, { ...init, body: JSON.stringify({ ...body, pushEndpoint }) });
+  if (init.signal?.aborted) throw new BitsApiError(NO_CONNECTION, 0);
+  const { attemptId, ...rest } = body;
+  const payload = { ...rest, ...(attemptId !== undefined && { attemptId }), pushEndpoint };
+  const done = await apiFetch<T>(url, { ...init, signal: init.signal, body: JSON.stringify(payload) });
   afterOthersSignedOut();
   return done;
 }
@@ -553,15 +560,22 @@ export const bitsApi = {
   getDevices: () => apiFetch<{ sessions: SignedInDevice[] }>('/api/auth/sessions', { cache: 'no-store' }),
   signOutDevice: (id: string) =>
     apiFetch<{ ok: true }>(`/api/auth/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  signOutOtherDevices: () =>
+  signOutOtherDevices: (attemptId?: string, signal?: AbortSignal) =>
     signingOutOthers<{ ok: true; signedOut: number; invitesCancelled: number; waitingCancelled: number }>(
       '/api/auth/sessions',
-      { method: 'DELETE' }
+      { method: 'DELETE', ...(signal && { signal }) },
+      attemptId !== undefined ? { attemptId } : {}
     ),
-  newRecoveryCode: (password: string) =>
+  newRecoveryCode: (password: string, attemptId?: string, signal?: AbortSignal) =>
     apiFetch<{ recoveryCode: string }>('/api/auth/recovery-code', {
       method: 'POST',
-      body: JSON.stringify({ password }),
+      body: JSON.stringify({ password, ...(attemptId !== undefined && { attemptId }) }),
+      ...(signal && { signal }),
+    }),
+  recoveryCodeSaved: (recoveryCode: string) =>
+    apiFetch<{ ok: true }>('/api/auth/recovery-code/saved', {
+      method: 'POST',
+      body: JSON.stringify({ recoveryCode }),
     }),
   deleteAccount: (password: string) =>
     apiFetch<{ ok: true }>('/api/account/delete', { method: 'POST', body: JSON.stringify({ password }) }),

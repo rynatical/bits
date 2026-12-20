@@ -16,6 +16,7 @@ import { CharactersLeft } from './FormParts';
 import { inTime, sendAgainIfUnclear, useAttemptId, useFindOut, useRequest } from '../utils/attempt';
 import { useBackLayer } from '../utils/backStack';
 import { plainError } from '../utils/plainError';
+import { cleanRecoveryCode } from '../utils/recoveryCode';
 import { playSoftTap } from '../utils/sound';
 import { isTooLong, TEXT_LIMITS } from '../utils/textLimits';
 import { codeIsSaved, noteCodeTrouble } from '../utils/unsavedCode';
@@ -132,7 +133,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
           noteCodeTrouble(res.user.handle, 'missing');
           setPendingRecovery({ code: res.recoveryCode, user: res.user, connectedWith: res.connectedWith });
         } else {
-          const form = { handle, recoveryCode: recoveryCodeInput, newPassword };
+          const form = { handle, recoveryCode: cleanRecoveryCode(recoveryCodeInput), newPassword };
           const res = await send((signal) => bitsApi.recover({ ...form, attemptId: attemptId(form) }, signal));
           noteCodeTrouble(res.user.handle, 'missing');
           setPendingRecovery({ code: res.recoveryCode, user: res.user, isRotated: true });
@@ -399,7 +400,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   required
                   readOnly={unsure || busy}
                   value={recoveryCodeInput}
-                  onChange={(e) => setRecoveryCodeInput(e.target.value)}
+                  onChange={(e) => setRecoveryCodeInput(cleanRecoveryCode(e.target.value))}
                   placeholder="BITS-XXXX-XXXX-XXXX-XXXX"
                   className="w-full h-11 px-3.5 rounded-[14px] bg-[var(--bg-secondary)] font-mono text-[16px] text-[var(--label-primary)] outline-none"
                 />

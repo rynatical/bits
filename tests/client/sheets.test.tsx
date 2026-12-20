@@ -14,6 +14,7 @@ import { FriendMenu } from '../../src/components/FriendMenu.tsx';
 import { NfcConnectSheet } from '../../src/components/NfcConnectSheet.tsx';
 import { SettingsSheet } from '../../src/components/SettingsSheet.tsx';
 import { Sheet } from '../../src/components/Sheet.tsx';
+import { CommentOutbox } from '../../src/utils/commentOutbox.ts';
 import { person } from './standIn.ts';
 
 const kim = { ...person('kim', 'Kim'), name: 'Kim', metViaNfcDate: '', metContext: '', mutualFriendIds: [] } as never;
@@ -28,8 +29,8 @@ const SHEETS: Record<string, [words: string | RegExp, (onClose: () => void) => R
     'No comments yet',
     (onClose) => (
       <CommentsSheet
-        postId="p1" authorFirstName="Kim" replies={[]} friendsMap={{}} currentUserId="sam" onClose={onClose}
-        onSelectFriend={nothing} onAddReply={never} onDeleted={nothing} onShowToast={nothing}
+        postId="p1" outbox={new CommentOutbox()} authorFirstName="Kim" replies={[]} friendsMap={{}} currentUserId="sam"
+        onClose={onClose} onSelectFriend={nothing} onDeleted={nothing} onShowToast={nothing}
       />
     ),
   ],
