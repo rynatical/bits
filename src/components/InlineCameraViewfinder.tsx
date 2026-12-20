@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import { Camera, Image as ImageIcon, Loader2, MicOff, RefreshCw, Video } from 'lucide-react';
 import { embedBitsSignatureInJpegDataUrl, stampBitsSignatureOnVideoBlob } from '../utils/mediaAuth';
@@ -154,7 +154,8 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
     }
   }, []);
 
-  useEffect(() => {
+  // A layout effect, so the camera is let go in the same moment the view leaves the screen
+  useLayoutEffect(() => {
     if (!cameraWanted) return;
     let cancelled = false;
     setReady(false);

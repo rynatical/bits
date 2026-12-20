@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MotionGlobalConfig } from 'framer-motion';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../../src/App.tsx';
@@ -50,6 +50,7 @@ function answer(url: URL, method: string): unknown {
   if (path === '/api/auth/login' || path === '/api/auth/me') return { user: person('sam', 'Sam') };
   if (path === '/healthz') return { version: '1', firstAccount: false };
   if (path === '/api/circle') return { friends: [{ ...person('kim', 'Kim'), metViaNfcDate: 'May 1', mutualFriendIds: [] }] };
+  if (path === '/api/posts/p2') return { post: talk('p2', 'kim', 2) };
   if (path === '/api/feed') return { posts: [talk('p2', 'kim', 2), talk('p1', 'sam', 1)], nextCursor: null, hasMore: false, counts: { bits: 0, talk: 1 } };
   if (path === '/api/prompt/today') return { prompt: null };
   if (path.endsWith('/prefs')) return { prefs: {} };
@@ -65,11 +66,15 @@ const wait = async (ms: number) => {
 const shown = (name: string) =>
   screen.getAllByRole('button', { name: `View ${name}` })[0].querySelector('img')?.getAttribute('src');
 
+/** Taps the last button of that name: the one on the screen that was opened last. */
+const tap = async (name: string | RegExp, inside: HTMLElement = document.body) => {
+  fireEvent.click(within(inside).getAllByRole('button', { name }).at(-1)!);
+  await wait(100);
+};
+const pushed = () => screen.getAllByTestId('pushed-screen').at(-1)!;
 const openSheet = async () => {
-  fireEvent.click(screen.getByRole('button', { name: 'Profile' }));
-  await wait(100);
-  fireEvent.click(screen.getByRole('button', { name: 'Change your profile picture' }));
-  await wait(100);
+  await tap('Profile');
+  await tap('Change your profile picture');
 };
 
 beforeAll(() => {
@@ -134,6 +139,27 @@ describe('a new profile picture in an app that is already open', () => {
     pictureChanged('sam');
     await wait(6000);
     expect(shown('Sam')).toBe('/media/sam-2.jpg');
+  });
+
+  it("replaces it on a friend's post that is open on its own", async () => {
+    await tap('Circle');
+    await tap(/Kim/);
+    await tap(/^Talk/, pushed());
+    await tap('Open: Words from kim', pushed());
+    await wait(500);
+    const author = () => within(pushed()).getByRole('button', { name: 'View Kim' }).querySelector('img');
+    expect(author()).toHaveAttribute('src', '/media/kim-1.jpg');
+
+    pictures.kim = '/media/kim-2.jpg';
+    pictureChanged('kim');
+    await wait(6000);
+    expect(author()).toHaveAttribute('src', '/media/kim-2.jpg');
+  });
+
+  it('can be changed from your own profile opened over the feed', async () => {
+    await tap('View Sam');
+    await tap('Change your profile picture', pushed());
+    expect(screen.getByRole('dialog', { name: 'Profile picture' })).toBeInTheDocument();
   });
 
   it('tries again when the connection drops at that moment', async () => {

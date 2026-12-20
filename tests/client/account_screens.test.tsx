@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bitsApi } from '../../src/api/client.ts';
 import { AuthView } from '../../src/components/AuthView.tsx';
@@ -11,7 +11,7 @@ import { SettingsSheet } from '../../src/components/SettingsSheet.tsx';
 import { FeedPost, Friend } from '../../src/types.ts';
 
 const FAKE = /demo|simulat|sample|720p|post-quantum|ML-KEM|preview prompt/i;
-const DEBUG = /Send Daily Prompt now|Server Updates|Server Status|Handshake/i;
+const DEBUG = /Send a Daily Prompt|test notification|Server Updates|Server Status|Handshake/i;
 
 beforeEach(() => window.localStorage.clear());
 afterEach(() => {
@@ -68,8 +68,8 @@ describe('signing up needs an invite', () => {
 });
 
 describe('settings keep testing tools for admins who ask for them', () => {
-  const settings = (isAdmin: boolean) => {
-    vi.spyOn(bitsApi, 'getPushDevices').mockResolvedValue({ devices: [], here: null });
+  const settings = (isAdmin: boolean, here: { id: string; mine: boolean } | null = null) => {
+    vi.spyOn(bitsApi, 'getPushDevices').mockResolvedValue({ devices: [], here });
     vi.spyOn(bitsApi, 'getAdminWaitlist').mockResolvedValue({ pendingCount: 0, entries: [], testFlightCsv: '' });
     vi.spyOn(bitsApi, 'getUpdateStatus').mockRejectedValue(new Error('offline'));
     vi.spyOn(bitsApi, 'getAdminStatus').mockRejectedValue(new Error('offline'));
@@ -101,24 +101,45 @@ describe('settings keep testing tools for admins who ask for them', () => {
     const { container } = settings(true);
     expect(container.textContent).not.toMatch(DEBUG);
     fireEvent.click(screen.getByRole('switch', { name: 'Debug' }));
-    expect(await screen.findByText(/Send Daily Prompt now/i)).toBeInTheDocument();
+    expect(await screen.findByText('Send a Daily Prompt to everyone now')).toBeInTheDocument();
     cleanup();
     settings(true);
-    expect(await screen.findByText(/Send Daily Prompt now/i)).toBeInTheDocument();
+    expect(await screen.findByText('Send a Daily Prompt to everyone now')).toBeInTheDocument();
   });
 
-  it('asks before notifying everyone', async () => {
+  it('says who gets a Daily Prompt, and asks before sending it', async () => {
     window.localStorage.setItem('bits_debug', '1');
     const trigger = vi.spyOn(bitsApi, 'triggerPrompt').mockResolvedValue({} as never);
     settings(true);
-    fireEvent.click(await screen.findByRole('button', { name: 'Send' }));
+    expect(await screen.findByText(/All members get a notification and 10 minutes to answer/i)).toBeInTheDocument();
+    const send = screen.getByRole('button', { name: 'Send a Daily Prompt to everyone now' });
+
+    fireEvent.click(send);
+    const question = screen.getByRole('alertdialog', { name: 'Send to everyone?' });
     expect(trigger).not.toHaveBeenCalled();
-    expect(screen.getByText(/notifies everyone/i)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(within(question).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(trigger).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-    fireEvent.click(screen.getByRole('button', { name: /Send to everyone/i }));
+
+    fireEvent.click(send);
+    fireEvent.click(screen.getByRole('button', { name: 'Send to everyone' }));
     await waitFor(() => expect(trigger).toHaveBeenCalledTimes(1));
+  });
+
+  it('tests notifications on this phone alone, without a prompt for anybody', async () => {
+    window.localStorage.setItem('bits_debug', '1');
+    const trigger = vi.spyOn(bitsApi, 'triggerPrompt');
+    const test = vi.spyOn(bitsApi, 'testPush').mockResolvedValue({ ok: true } as never);
+    const { unmount } = settings(true);
+    expect(await screen.findByRole('button', { name: 'Send a test notification to this phone' })).toBeDisabled();
+    unmount();
+
+    settings(true, { id: 'd1', mine: true });
+    const button = await screen.findByRole('button', { name: 'Send a test notification to this phone' });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    await waitFor(() => expect(test).toHaveBeenCalledWith('d1'));
+    expect(trigger).not.toHaveBeenCalled();
   });
 });
 

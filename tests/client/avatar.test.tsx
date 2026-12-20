@@ -4,9 +4,10 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { bitsApi } from '../../src/api/client.ts';
 import { Avatar } from '../../src/components/Avatar.tsx';
+import { FeedCard } from '../../src/components/FeedCard.tsx';
 import { NfcInviteView } from '../../src/components/NfcInviteView.tsx';
 import { ProfileView } from '../../src/components/ProfileView.tsx';
-import { Friend } from '../../src/types.ts';
+import { FeedPost, Friend } from '../../src/types.ts';
 
 const MAYA: Friend = {
   id: 'maya',
@@ -56,6 +57,22 @@ describe('Avatar', () => {
 });
 
 describe('Where the picture can be changed and seen', () => {
+  it.each(['discussion', 'photo'] as const)('only adds a picture to the author on a post (%s), and moves nothing', (type) => {
+    const post: FeedPost = { id: 'p', authorId: 'maya', type, text: 'Hi', mediaUrl: '/media/post.jpg', timestamp: 'now', replies: [] };
+    const header = (author: Friend) => {
+      const card = <FeedCard post={post} friendsMap={{ maya: author }} isActive dockVisible onSelectFriend={vi.fn()} onOpenComments={vi.fn()} onStartVideoReply={vi.fn()} onShowToast={vi.fn()} />;
+      const { unmount } = render(card);
+      const found = screen.getByTestId('card-header').cloneNode(true) as HTMLElement;
+      unmount();
+      return found;
+    };
+    const withPicture = header(WITH_PICTURE);
+    expect(picture(withPicture)).toHaveAttribute('src', '/media/one.jpg');
+    expect(picture(withPicture)).toHaveClass('absolute', 'inset-0'); // takes no room of its own
+    picture(withPicture)!.remove();
+    expect(withPicture.outerHTML).toBe(header(MAYA).outerHTML);
+  });
+
   const profile = (isOwnProfile: boolean, onEditAvatar = vi.fn()) => {
     vi.spyOn(bitsApi, 'getPostsBy').mockReturnValue(new Promise(() => {})); // their posts are not the point here
     render(
