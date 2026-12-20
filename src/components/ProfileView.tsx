@@ -6,20 +6,19 @@ import {
   Download,
   EyeOff,
   Loader2,
-  MessageSquareText,
   MoreHorizontal,
   Nfc,
   Pencil,
-  Play,
   Settings,
   Users,
 } from 'lucide-react';
 import { FeedPost, Friend } from '../types';
 import { ActivityRow } from './ActivitySheet';
-import { AudioBubble, formatAudioTime } from './AudioBubble';
 import { Avatar } from './Avatar';
 import { useAskBeforeLeaving } from './DiscardDialog';
 import { CharactersLeft } from './FormParts';
+import { PostGuard } from './Guard';
+import { PictureTile, TalkTile } from './ProfileTiles';
 import { PullToRefresh, RefreshTitle } from './PullToRefresh';
 import { useDraft } from '../utils/drafts';
 import { playSoftTap } from '../utils/sound';
@@ -403,55 +402,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </div>
           ) : (
             <div className="grid grid-cols-2 gap-2.5">
-              {mediaPosts.map((p) => {
-                const isVid = p.type === 'video' || p.type === 'video-reply';
-                const resolvedPhotoUrl = p.mediaUrl;
-                const resolvedVideoUrl = p.videoUrl;
-                return (
-                  <motion.button
-                    key={p.id}
-                    type="button"
-                    whileTap={{ scale: 0.96 }}
-                    onClick={() => {
-                      playSoftTap();
-                      onOpenPost?.(p);
-                    }}
-                    className="relative aspect-[4/5] rounded-[20px] overflow-hidden bg-[var(--bg-secondary)] border border-[var(--separator)] cursor-pointer protected-media text-left"
-                  >
-                    {resolvedPhotoUrl ? (
-                      <img
-                        src={resolvedPhotoUrl}
-                        alt={p.caption ?? 'Bit'}
-                        draggable={false}
-                        className="w-full h-full object-cover"
-                      />
-                    ) : resolvedVideoUrl ? (
-                      <video
-                        src={resolvedVideoUrl}
-                        muted
-                        playsInline
-                        preload="metadata"
-                        className="w-full h-full object-cover"
-                      />
-                    ) : null}
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent" />
-                    {isVid && (
-                      <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-black/55 backdrop-blur-md text-white text-[10px] font-semibold inline-flex items-center gap-0.5">
-                        <Play className="w-2.5 h-2.5 fill-current" />
-                        {p.durationSec !== undefined && formatAudioTime(p.durationSec)}
-                      </span>
-                    )}
-                    <div className="absolute bottom-2 left-2.5 right-2.5">
-                      <p className="text-[11px] font-medium text-white/80">{p.timestamp}</p>
-                      {p.caption && (
-                        <p className="text-[12px] text-white line-clamp-2 leading-snug mt-0.5">
-                          {p.caption}
-                        </p>
-                      )}
-                    </div>
-                  </motion.button>
-                );
-              })}
+              {mediaPosts.map((p) => (
+                <PostGuard key={p.id} post={p}>
+                  <PictureTile post={p} onOpen={onOpenPost} />
+                </PostGuard>
+              ))}
             </div>
           )
         )}
@@ -464,54 +419,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           ) : (
             <div className="space-y-2.5">
               {discussionPosts.map((p) => (
-                <div key={p.id} className="relative ios-card rounded-[22px] p-4 space-y-2">
-                  <button
-                    type="button"
-                    aria-label={`Open: ${p.text || 'Voice memo'}`}
-                    onClick={() => {
-                      playSoftTap();
-                      onOpenPost?.(p);
-                    }}
-                    className="absolute inset-0 rounded-[22px] cursor-pointer"
-                  />
-                  <div className="flex items-center justify-between text-[11.5px]">
-                    <span className="inline-flex items-center gap-1 font-semibold text-[var(--warm-accent)]">
-                      <MessageSquareText className="w-3.5 h-3.5" />
-                      {!p.text && p.voiceMemo ? 'Voice Memo' : 'Talk'}
-                    </span>
-                    <span className="text-[var(--label-tertiary)]">{p.timestamp}</span>
-                  </div>
-                  {p.text && (
-                    <p className="text-[15px] leading-snug text-[var(--label-primary)]">{p.text}</p>
-                  )}
-                  {p.voiceMemo?.audioUrl ? (
-                    <div className="relative pt-0.5">
-                      <AudioBubble
-                        audioUrl={p.voiceMemo.audioUrl}
-                        durationSec={p.voiceMemo.durationSec}
-                        bars={p.voiceMemo.bars.filter((_, i) => i % 2 === 0)}
-                        compact
-                      />
-                      {!p.text && p.voiceMemo.autoCaption && (
-                        <p className="text-[12.5px] leading-snug text-[var(--label-secondary)] line-clamp-2 mt-1.5">
-                          &ldquo;{p.voiceMemo.autoCaption}&rdquo;
-                        </p>
-                      )}
-                    </div>
-                  ) : (
-                    p.voiceMemo && (
-                      <p className="text-[13px] text-[var(--label-tertiary)]">This recording is not available.</p>
-                    )
-                  )}
-                  {(() => {
-                    const count = p.commentCount ?? p.replies.length;
-                    return (
-                      <p className="text-[12px] text-[var(--label-secondary)]">
-                        {count} {count === 1 ? 'reply' : 'replies'} in circle
-                      </p>
-                    );
-                  })()}
-                </div>
+                <PostGuard key={p.id} post={p}>
+                  <TalkTile post={p} onOpen={onOpenPost} />
+                </PostGuard>
               ))}
             </div>
           )

@@ -17,27 +17,32 @@ import {
   Users,
 } from 'lucide-react';
 import { ApiUser, apiUserToFriend, bitsApi, BitsApiError } from './api/client';
-import { AccountSheet } from './components/AccountSheet';
-import { ActivitySheet, UnreadDot } from './components/ActivitySheet';
+import { UnreadDot } from './components/ActivitySheet';
 import { AuthView } from './components/AuthView';
 import { BitsWordmark } from './components/BitsLogos';
-import { CircleTab } from './components/CircleTab';
-import { CommentsSheet, NewComment } from './components/CommentsSheet';
-import { ComposeSheet } from './components/ComposeSheet';
-import { DailyPromptViewer } from './components/DailyPromptViewer';
-import { FeedCard } from './components/FeedCard';
-import { FriendMenu } from './components/FriendMenu';
+import { NewComment } from './components/CommentsSheet';
+import {
+  AccountSheet,
+  ActivitySheet,
+  CircleTab,
+  CommentsSheet,
+  ComposeSheet,
+  DailyPromptViewer,
+  FeedCard,
+  FriendMenu,
+  NfcConnectSheet,
+  OpenInvitesSheet,
+  PostMenu,
+  ProfileView,
+  PromptAnswerSheet,
+  SettingsSheet,
+  VideoStudioPage,
+} from './components/guarded';
 import { LandingPage } from './components/LandingPage';
 import { MobileShell } from './components/MobileShell';
-import { NfcConnectSheet } from './components/NfcConnectSheet';
 import { NfcInviteView } from './components/NfcInviteView';
-import { OpenInvitesSheet } from './components/OpenInvitesSheet';
-import { PostMenu } from './components/PostMenu';
-import { ProfileView } from './components/ProfileView';
-import { PromptAnswerSheet } from './components/PromptAnswerSheet';
 import { PullToRefresh, RefreshTitle } from './components/PullToRefresh';
-import { SettingsSheet } from './components/SettingsSheet';
-import { StudioEdits, VideoStudioPage } from './components/VideoStudioPage';
+import { StudioEdits } from './components/VideoStudioPage';
 import {
   applyBitsThemeToRoot,
   DEFAULT_PALETTE_ID,
@@ -51,6 +56,7 @@ import {
   Friend,
   NotificationPrefs,
   Reply,
+  SentPost,
   TabId,
 } from './types';
 import { AppLink, parseAppLink } from './utils/appLink';
@@ -64,6 +70,7 @@ import { useAppearance } from './utils/useAppearance';
 import { readWaitlistClaim } from './utils/waitlistClaim';
 import { CapturedVideo } from './utils/captureFile';
 import { clearDrafts } from './utils/drafts';
+import { withoutComments } from './utils/sentPost';
 import { freshPosts, freshPrompt } from './utils/timeLabels';
 import { uploadLocalMediaIfNeeded } from './utils/uploadMedia';
 import { useRefresh } from './utils/useRefresh';
@@ -706,7 +713,7 @@ export function App() {
             const seen = new Set(prev.map((x) => x.id));
             const fresh = res.posts
               .filter((p) => !seen.has(p.id))
-              .map((p) => ({ ...p, replies: [], commentsLoaded: false }));
+              .map(withoutComments);
             return [...prev, ...fresh];
           });
           setFeedCursor(res.nextCursor);
@@ -835,7 +842,7 @@ export function App() {
   };
 
   // Lazy-load comments ONLY when user taps the comments button (supports pushed Original Bit too! Fixes F10)
-  const handleOpenComments = useCallback(async (post: FeedPost, commentId?: string) => {
+  const handleOpenComments = useCallback(async (post: SentPost & { commentsLoaded?: boolean }, commentId?: string) => {
     const key = ++screenKeyRef.current;
     const isOpen = () => commentsKeyRef.current === key;
     commentsKeyRef.current = key;
@@ -889,8 +896,8 @@ export function App() {
     });
 
   /** Puts a post that was just shared at the top of the feed and shows it. */
-  const showOwnNewPost = (post: FeedPost, message: string) => {
-    setPosts((prev) => [{ ...post, replies: [] }, ...prev.filter((p) => p.id !== post.id)]);
+  const showOwnNewPost = (post: SentPost, message: string) => {
+    setPosts((prev) => [withoutComments(post), ...prev.filter((p) => p.id !== post.id)]);
     setPushedScreens([]);
     setActiveTab('today');
     setDockVisible(true);
@@ -1010,7 +1017,7 @@ export function App() {
   const circleRefresh = useRefresh(async () => currentUser && loadCircle(currentUser));
   const circleRef = useRef<HTMLDivElement>(null);
 
-  const handlePostEdited = (post: FeedPost) =>
+  const handlePostEdited = (post: SentPost) =>
     changePost(post.id, (p) => ({ ...post, replies: p.replies, commentsLoaded: p.commentsLoaded }));
 
   /** You are no longer friends: straight back to the circle, with nothing of theirs left anywhere. */
@@ -1075,7 +1082,7 @@ export function App() {
     try {
       const res = await bitsApi.getPost(postId);
       if (pushedScreensRef.current !== screens) return; // they went somewhere else meanwhile
-      openPost({ ...res.post, replies: [], commentsLoaded: false }, true);
+      openPost(withoutComments(res.post), true);
     } catch (err) {
       showToast(noAccess(err) ? GONE : messageOf(err));
     }
@@ -1121,7 +1128,7 @@ export function App() {
           const { post } = await bitsApi.getPost(link.postId);
           if (!friendsMapRef.current[post.authorId]) await loadCircle(user); // a new friend
           if (!isLatest()) return;
-          openPost({ ...post, replies: [], commentsLoaded: false }, false, true);
+          openPost(withoutComments(post), false, true);
           if (link.commentId) void handleOpenComments(post, link.commentId);
         } else if (link.kind === 'friend') {
           const isKnown = friendsMapRef.current[link.friendId] || (await loadCircle(user)).has(link.friendId);
@@ -1263,7 +1270,7 @@ export function App() {
   const handleExportAllData = async () => {
     if (!currentUser) return;
     showToast('Collecting your data…');
-    const yourPosts: FeedPost[] = [];
+    const yourPosts: SentPost[] = [];
     try {
       let cursor: number | null = null;
       do {
