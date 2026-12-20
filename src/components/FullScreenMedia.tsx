@@ -207,17 +207,24 @@ export const VideoControls: React.FC<{ video: BitVideo }> = ({ video }) => {
           style={{ width: `${video.progress * 100}%` }}
         />
       </div>
-      <button
-        type="button"
-        onClick={() => {
-          playSoftTap();
-          video.toggleSound();
-        }}
-        aria-label={video.soundOn ? 'Turn sound off' : 'Turn sound on'}
-        className={round}
-      >
-        {video.soundOn ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-      </button>
+      {video.silent ? (
+        <span className="h-7 shrink-0 flex items-center gap-1 text-[11.5px] font-medium text-white/95 [text-shadow:0_1px_4px_rgb(0_0_0/0.6)]">
+          <VolumeX className="w-3.5 h-3.5" aria-hidden />
+          No sound
+        </span>
+      ) : (
+        <button
+          type="button"
+          onClick={() => {
+            playSoftTap();
+            video.toggleSound();
+          }}
+          aria-label={video.soundOn ? 'Turn sound off' : 'Turn sound on'}
+          className={round}
+        >
+          {video.soundOn ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+        </button>
+      )}
     </div>
   );
 };

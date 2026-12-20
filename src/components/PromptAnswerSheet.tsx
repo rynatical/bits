@@ -118,7 +118,7 @@ export const PromptAnswerSheet: React.FC<PromptAnswerSheetProps> = ({
 
   const handleInlineCapture = (res: InlineCameraCaptureResult) => {
     if (res.kind === 'photo') setPhoto({ url: res.mediaUrl, proxyUrl: res.proxyDataUrl });
-    else setVideo({ videoUrl: res.videoUrl, posterUrl: res.mediaUrl, durationSec: res.durationSec });
+    else setVideo({ ...res, posterUrl: res.mediaUrl });
   };
 
   const handleRetake = () => {
@@ -228,6 +228,8 @@ export const PromptAnswerSheet: React.FC<PromptAnswerSheetProps> = ({
           photoUrl={video ? video.posterUrl : photo?.url}
           videoUrl={video?.videoUrl}
           durationSec={video?.durationSec}
+          silent={video?.silent}
+          endedBecause={video?.endedBecause}
           covered={submitting}
         >
           <SendCard status={sendStatus} onRetry={() => void handleSend()} />

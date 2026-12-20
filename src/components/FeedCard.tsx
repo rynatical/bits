@@ -11,6 +11,7 @@ import {
 import { FeedPost, Friend } from '../types';
 import { formatAudioTime, HeroAudioPlayer } from './AudioBubble';
 import { Avatar } from './Avatar';
+import { Caption } from './Caption';
 import { isVideoFile, useFramedMedia } from './framedMedia';
 import { FullScreenMedia, StoppedVideoButton, VideoControls } from './FullScreenMedia';
 import { SaveButton } from './SaveButton';
@@ -353,9 +354,7 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
           );
         })()}
 
-        {post.caption && (
-          <p className="text-[15.5px] leading-[1.38] text-white [text-shadow:0_1px_4px_rgb(0_0_0/0.6)]">{post.caption}</p>
-        )}
+        {post.caption && <Caption text={post.caption} isActive={isActiveCard} />}
 
         {isVideo && <VideoControls video={video} />}
 

@@ -10,6 +10,10 @@ export interface CapturedVideo {
   videoUrl: string;
   posterUrl?: string;
   durationSec?: number;
+  /** Recorded without a microphone */
+  silent?: boolean;
+  /** Why the recording is over although nobody stopped it */
+  endedBecause?: string;
 }
 
 type Kind = 'photo' | 'video';

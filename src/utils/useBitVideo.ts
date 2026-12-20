@@ -23,6 +23,8 @@ interface BitVideoOptions {
   soundByDefault?: boolean;
   /** Used for the progress bar while the file itself does not say how long it is. */
   durationSec?: number;
+  /** Known to have no sound, such as a recording without a microphone. Otherwise the file is asked. */
+  silent?: boolean;
 }
 
 export interface BitVideo {
@@ -41,10 +43,18 @@ export interface BitVideo {
   failed: boolean;
   /** 0..1, where the video really is. */
   progress: number;
+  /** There is nothing to hear, so there is nothing to turn on. Only true when that is certain. */
+  silent: boolean;
   soundOn: boolean;
   togglePlay: () => void;
   toggleSound: () => void;
   tryAgain: () => Promise<unknown>;
+}
+
+/** Whether the browser knows for certain that a video has no sound. It does once the video moves; Chrome never says. */
+function hasNoSound(video: HTMLVideoElement): boolean {
+  const { audioTracks, mozHasAudio } = video as { audioTracks?: { length: number }; mozHasAudio?: boolean };
+  return video.currentTime > 0.3 && (audioTracks?.length === 0 || mozHasAudio === false);
 }
 
 /** Plays one video by the shared rules: only on screen, one at a time, one sound choice for all. */
@@ -55,6 +65,7 @@ export function useBitVideo({
   covered = false,
   soundByDefault = false,
   durationSec,
+  silent = false,
 }: BitVideoOptions): BitVideo {
   const [host, hostRef] = useState<HTMLElement | null>(null);
   const [el, setEl] = useState<HTMLVideoElement | null>(null);
@@ -64,6 +75,7 @@ export function useBitVideo({
   const [starved, setStarved] = useState(true);
   const [progress, setProgress] = useState(0);
   const [soundBlocked, setSoundBlocked] = useState(false);
+  const [foundSilent, setFoundSilent] = useState(false);
 
   const pageVisible = usePageVisible();
   const soundWanted = useSyncExternalStore(subscribeSoundChoice, getSoundChoice) ?? soundByDefault;
@@ -125,6 +137,7 @@ export function useBitVideo({
       ['progress', alive],
       ['resize', readSize],
       ['timeupdate', readProgress],
+      ['timeupdate', () => setFoundSilent(hasNoSound(video))],
       ['pause', onPause],
       ['play', onPlay],
       ['error', onError],
@@ -146,6 +159,7 @@ export function useBitVideo({
       setSize(null);
       setStopped(false);
       setStarved(true);
+      setFoundSilent(false);
       setProgress(0);
     };
   }, [src, host, loaded, reportFailure, alive]);
@@ -252,6 +266,7 @@ export function useBitVideo({
     trouble,
     failed,
     progress,
+    silent: silent || foundSilent,
     soundOn,
     togglePlay,
     toggleSound,

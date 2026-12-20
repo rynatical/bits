@@ -3,6 +3,7 @@ import React from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bitsApi } from '../../src/api/client.ts';
+import { AudioBubble } from '../../src/components/AudioBubble.tsx';
 import { CapturePreview } from '../../src/components/CapturePreview.tsx';
 import { DailyPromptViewer } from '../../src/components/DailyPromptViewer.tsx';
 import { FeedCard } from '../../src/components/FeedCard.tsx';
@@ -213,6 +214,18 @@ describe('FeedCard picture', () => {
     expect(imgs(container, '/media/photo.jpg')[0]).toHaveClass('blur-2xl');
   });
 
+  it('gives a video its own shape, whatever shape its first picture has', async () => {
+    const { container } = render(card(videoPost('a')));
+    arrive(screen.getByAltText('A photo') as HTMLImageElement, 720, 960);
+    expect(fitOf(container)).toBe('full-height');
+    const video = videoOf(container, '/media/a.mp4');
+    Object.defineProperty(video, 'videoWidth', { value: 1280, configurable: true });
+    Object.defineProperty(video, 'videoHeight', { value: 720, configurable: true });
+    fireEvent(video, new Event('loadedmetadata'));
+    expect(fitOf(container)).toBe('full-width');
+    expect(video.parentElement!.parentElement!.style.aspectRatio).toBe('1280 / 720');
+  });
+
   it('works for older posts that have no placeholder', () => {
     const { container } = render(card(photoPost()));
     arrive(screen.getByAltText('A photo') as HTMLImageElement, 720, 960);
@@ -229,6 +242,43 @@ describe('FeedCard picture', () => {
     arrive(screen.getByAltText('A photo') as HTMLImageElement, 1280, 960);
     expect(fitOf(container)).toBe('full-width');
     expect(host).not.toHaveClass('opacity-0');
+  });
+
+  describe('a long caption', () => {
+    const long = 'What a day that was. '.repeat(19);
+    /** jsdom lays nothing out: says how high the words are and how much of them has room. */
+    const measured = (words: number, room: number) => {
+      vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(words);
+      vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(room);
+    };
+
+    it('is shortened, and opens and closes with a tap', () => {
+      measured(300, 64);
+      render(card(photoPost({ caption: long })));
+      const caption = screen.getByText(long.trim());
+      expect(caption).toHaveClass('line-clamp-3');
+      fireEvent.click(screen.getByRole('button', { name: 'more' }));
+      expect(caption).not.toHaveClass('line-clamp-3');
+      expect(caption).toHaveClass('overflow-y-auto');
+      fireEvent.click(screen.getByRole('button', { name: 'less' }));
+      expect(caption).toHaveClass('line-clamp-3');
+    });
+
+    it('is short again when the person comes back to it', () => {
+      measured(300, 64);
+      const post = photoPost({ caption: long });
+      const { rerender } = render(card(post));
+      fireEvent.click(screen.getByRole('button', { name: 'more' }));
+      rerender(card(post, { isActive: false }));
+      rerender(card(post));
+      expect(screen.getByRole('button', { name: 'more' })).toBeInTheDocument();
+    });
+
+    it('needs no button when all of it has room', () => {
+      measured(64, 64);
+      render(card(photoPost({ caption: 'Low tide' })));
+      expect(screen.queryByRole('button', { name: 'more' })).toBeNull();
+    });
   });
 
   it('darkens the picture behind everything at its foot, however long the caption is', () => {
@@ -296,6 +346,78 @@ describe('video sound', () => {
     await settle();
     expect(playback.playing.has(videoOf(container, first.videoUrl!))).toBe(true);
     expect(playback.audible()).toEqual([]);
+  });
+
+  it('has it on every later video on an iPhone too, which only lets an element sound that a tap has touched', async () => {
+    const own = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'muted')!;
+    const [silenced, touched] = [new WeakSet<object>(), new WeakSet<object>()];
+    let inTap = false;
+    Object.defineProperty(HTMLMediaElement.prototype, 'muted', {
+      configurable: true,
+      get(this: HTMLMediaElement) {
+        return silenced.has(this);
+      },
+      set(this: HTMLMediaElement, on: boolean) {
+        if (on) silenced.add(this);
+        else silenced.delete(this);
+        if (!on && inTap) touched.add(this);
+      },
+    });
+    playback.refuse = (el) => !el.muted && !touched.has(el);
+    try {
+      const posts = ['a', 'b', 'c', 'd'].map((id) => videoPost(id));
+      const feed = (at: number) => <>{posts.map((post, i) => Math.abs(i - at) <= 1 && card(post, { isActive: i === at }))}</>;
+      const { container, rerender } = render(feed(0));
+      await settle();
+      inTap = true;
+      fireEvent.click(screen.getAllByRole('button', { name: 'Turn sound on' })[0]);
+      inTap = false;
+      for (const at of [1, 2, 3]) {
+        rerender(feed(at));
+        await settle();
+        expect(playback.audible()).toEqual([videoOf(container, posts[at].videoUrl!)]);
+      }
+    } finally {
+      Object.defineProperty(HTMLMediaElement.prototype, 'muted', own);
+    }
+  });
+
+  it('stops a recording that is being listened to when a video starts', async () => {
+    render(<AudioBubble audioUrl="/media/memo.m4a" durationSec={5} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Play voice recording' }));
+    await settle();
+    expect(playback.audible()).toHaveLength(1);
+
+    const post = videoPost('clip');
+    const { container } = render(card(post));
+    await settle();
+    expect([...playback.playing]).toEqual([videoOf(container, post.videoUrl!)]);
+    expect(screen.getByRole('button', { name: 'Play voice recording' })).toBeInTheDocument();
+  });
+
+  it.each([
+    ['it has no sound track', { audioTracks: { length: 0 } }, true],
+    ['it has one', { audioTracks: { length: 1 } }, false],
+    ['Firefox says it has none', { mozHasAudio: false }, true],
+    ['the browser does not say', {}, false],
+  ])('only offers sound where there can be some: %s', async (_, knows, silent) => {
+    const { container } = render(card(videoPost('clip')));
+    await settle();
+    const el = videoOf(container, '/media/clip.mp4');
+    // Safari lists the tracks a moment after it knows the size, so only a video that moves is asked
+    Object.defineProperty(el, 'audioTracks', { configurable: true, value: { length: 0 } });
+    fireEvent(el, new Event('loadedmetadata'));
+    expect(screen.getByRole('button', { name: 'Turn sound on' })).toBeInTheDocument();
+    Reflect.deleteProperty(el, 'audioTracks');
+    for (const [name, value] of Object.entries(knows)) Object.defineProperty(el, name, { configurable: true, value });
+    el.currentTime = 1;
+    fireEvent(el, new Event('timeupdate'));
+    try {
+      expect(screen.queryByText('No sound') !== null).toBe(silent);
+      expect(screen.queryByRole('button', { name: 'Turn sound on' }) === null).toBe(silent);
+    } finally {
+      for (const name of Object.keys(knows)) Reflect.deleteProperty(el, name);
+    }
   });
 
   it('lets only one video play, whichever started last', async () => {
@@ -397,6 +519,14 @@ describe('other full-screen places', () => {
     arrive(screen.getByAltText('Your photo') as HTMLImageElement, 1280, 720);
     expect(fitOf(container)).toBe('full-width');
     expect(screen.queryByRole('button', { name: /sound/i })).toBeNull();
+  });
+
+  it('says that a recording without a microphone has no sound, and why it ended early', async () => {
+    render(<CapturePreview photoUrl="data:image/jpeg;base64,a" videoUrl="blob:clip" silent endedBecause="The recording ended when the phone was turned." />);
+    await settle();
+    expect(screen.getByText('No sound')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /sound/i })).toBeNull();
+    expect(screen.getByText('The recording ended when the phone was turned.')).toBeInTheDocument();
   });
 
   it('plays a fresh recording with a sound button, and goes quiet while it is being posted', async () => {

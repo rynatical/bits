@@ -106,7 +106,7 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
 
   const handleInlineCapture = (res: InlineCameraCaptureResult) => {
     if (res.kind === 'photo') onPhoto({ url: res.mediaUrl, proxyUrl: res.proxyDataUrl });
-    else onVideo({ videoUrl: res.videoUrl, posterUrl: res.mediaUrl, durationSec: res.durationSec });
+    else onVideo({ ...res, posterUrl: res.mediaUrl });
   };
 
   const { leave: askFirst, question } = useAskBeforeLeaving(
@@ -144,6 +144,8 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
           photoUrl={kind === 'photo' ? photo?.url : video?.posterUrl}
           videoUrl={kind === 'video' ? video?.videoUrl : undefined}
           durationSec={kind === 'video' ? video?.durationSec : undefined}
+          silent={kind === 'video' && video?.silent}
+          endedBecause={kind === 'video' ? video?.endedBecause : undefined}
           covered={posting}
         >
           <SendCard status={sendStatus} onRetry={onPost} />

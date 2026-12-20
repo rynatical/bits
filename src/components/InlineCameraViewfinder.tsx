@@ -7,11 +7,21 @@ import { proxyPictureSize, savedPictureSize, verticalCrop } from '../utils/pictu
 import { playSoftTap, playVoiceNoteCue } from '../utils/sound';
 import { formatAudioTime } from './AudioBubble';
 import { canRedraw, openVerticalStream, VerticalStream } from '../utils/verticalStream';
+import { TryAgainButton } from './TryAgainButton';
 
 /** mediaUrl is a signed JPEG data URL: the photo itself, or the video's poster frame. */
 export type InlineCameraCaptureResult =
   | { kind: 'photo'; mediaUrl: string; proxyDataUrl: string }
-  | { kind: 'video'; mediaUrl: string; videoUrl: string; durationSec: number };
+  | {
+      kind: 'video';
+      mediaUrl: string;
+      videoUrl: string;
+      durationSec: number;
+      /** There was no microphone */
+      silent: boolean;
+      /** Why it is over although the person did not stop it */
+      endedBecause?: string;
+    };
 
 /** Why the camera is not there: the person said no, there is none (or it is busy), or this browser has no access. */
 export type CameraProblem = 'refused' | 'missing' | 'unsupported';
@@ -20,6 +30,11 @@ const CAMERA_PROBLEM_TEXT: Record<CameraProblem, string> = {
   refused: "bits can't use the camera. Allow it in your browser settings, or use your phone's camera.",
   missing: 'bits found no camera it can use. Another app may be using it.',
   unsupported: "The camera can't open inside bits here. Use your phone's camera instead.",
+};
+
+const problemOf = (err: unknown): CameraProblem => {
+  const name = err instanceof DOMException ? err.name : '';
+  return name === 'NotAllowedError' || name === 'SecurityError' ? 'refused' : 'missing';
 };
 
 interface InlineCameraViewfinderProps {
@@ -115,6 +130,10 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
   const [problem, setProblem] = useState<CameraProblem | null>(null);
   const [noSound, setNoSound] = useState(false);
   const [nothingRecorded, setNothingRecorded] = useState(false);
+  const endedBecauseRef = useRef<string | undefined>(undefined);
+  /** The camera that another try has opened, and how many of those there were */
+  const reopenedRef = useRef<MediaStream | null>(null);
+  const [reopened, setReopened] = useState(0);
 
   const onUnavailableRef = useRef(onUnavailable);
   onUnavailableRef.current = onUnavailable;
@@ -177,7 +196,9 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
       return;
     }
 
-    openCamera(facingMode, mode)
+    const opening = reopenedRef.current ? Promise.resolve(reopenedRef.current) : openCamera(facingMode, mode);
+    reopenedRef.current = null;
+    opening
       .then((stream) => {
         if (cancelled) {
           stream.getTracks().forEach((t) => t.stop());
@@ -187,8 +208,10 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
         setNoSound(mode === 'video' && stream.getAudioTracks().length === 0);
         // Only fires when something else ends it: access taken away, or another app took the camera
         stream.getVideoTracks()[0]?.addEventListener('ended', () => {
-          if (recorderRef.current?.state === 'recording') recorderRef.current.stop(); // keep what there is
-          else report('missing');
+          if (recorderRef.current?.state === 'recording') {
+            endedBecauseRef.current = 'The recording ended because the camera stopped.';
+            recorderRef.current.stop(); // keep what there is
+          } else report('missing');
         });
         const vid = videoRef.current;
         if (vid) {
@@ -196,16 +219,52 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
           vid.play().catch(() => {});
         }
       })
-      .catch((err: unknown) => {
-        const name = err instanceof DOMException ? err.name : '';
-        report(name === 'NotAllowedError' || name === 'SecurityError' ? 'refused' : 'missing');
-      });
+      .catch((err: unknown) => report(problemOf(err)));
 
     return () => {
       cancelled = true;
       stopStream();
     };
-  }, [facingMode, mode, stopStream, cameraWanted]);
+  }, [facingMode, mode, stopStream, cameraWanted, reopened]);
+
+  // Asked first, with the reason still on screen: without a permission the answer is no at once
+  const isOpenRef = useRef(true);
+  useEffect(() => {
+    isOpenRef.current = true;
+    return () => void (isOpenRef.current = false);
+  }, []);
+  const tryAgain = useCallback(async () => {
+    try {
+      const camera = await openCamera(facingMode, mode);
+      if (!isOpenRef.current) return camera.getTracks().forEach((t) => t.stop());
+      reopenedRef.current = camera;
+      setReopened((n) => n + 1);
+    } catch (err) {
+      setProblem(problemOf(err));
+    }
+  }, [facingMode, mode]);
+
+  // Allowed in the browser's settings: those can open above the page, without leaving it
+  const missingPermission = problem === 'refused' ? 'camera' : noSound && !recording ? 'microphone' : null;
+  useEffect(() => {
+    if (!missingPermission) return;
+    let permission: PermissionStatus | null = null;
+    let isOver = false;
+    navigator.permissions
+      ?.query({ name: missingPermission as PermissionName })
+      .then((found) => {
+        if (isOver) return;
+        permission = found;
+        found.onchange = () => {
+          if (found.state === 'granted') void tryAgain(); // "prompt" would ask the person out of nowhere
+        };
+      })
+      .catch(() => {}); // this browser does not tell; there is still the button
+    return () => {
+      isOver = true;
+      if (permission) permission.onchange = null;
+    };
+  }, [missingPermission, tryAgain]);
 
   const snapCanvasFrame = useCallback((): { photoUrl: string; proxyUrl: string } | null => {
     const vid = videoRef.current;
@@ -246,9 +305,10 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
     onCapture({ kind: 'photo', mediaUrl: frame.photoUrl, proxyDataUrl: frame.proxyUrl });
   };
 
-  const finishVideoRecording = useCallback(() => {
+  const finishVideoRecording = useCallback((because?: string) => {
     const rec = recorderRef.current;
     if (!rec || rec.state === 'inactive') return;
+    endedBecauseRef.current = because;
     setRecording(false);
     playVoiceNoteCue(false);
     rec.stop();
@@ -270,7 +330,7 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
 
   // Locking the phone or leaving the app ends the recording and keeps what there is
   useEffect(() => {
-    if (!pageVisible) finishVideoRecording();
+    if (!pageVisible) finishVideoRecording('The recording ended when you left bits.');
   }, [pageVisible, finishVideoRecording]);
 
   const handlePictureSize = () => {
@@ -278,7 +338,7 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
     if (!vid) return;
     if (recording) {
       // Turned while recording the camera directly: the rest would lie on its side
-      if (verticalRef.current?.direct) finishVideoRecording();
+      if (verticalRef.current?.direct) finishVideoRecording('The recording ended when the phone was turned.');
       return;
     }
     if (mode === 'video' && vid.videoWidth > vid.videoHeight) {
@@ -305,6 +365,7 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
     setNothingRecorded(false);
     posterDuringRecRef.current = snapCanvasFrame()?.photoUrl;
     recStartRef.current = Date.now();
+    endedBecauseRef.current = undefined;
 
     try {
       const vertical = openVerticalStream(vid, camera, mirrored);
@@ -336,6 +397,8 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
           mediaUrl: posterDuringRecRef.current ?? '',
           videoUrl,
           durationSec: elapsed,
+          silent: noSound,
+          endedBecause: endedBecauseRef.current,
         });
       };
 
@@ -385,6 +448,9 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
             </button>
             {uploadButton}
           </div>
+          {problem !== 'unsupported' && (
+            <TryAgainButton onTry={tryAgain} className="h-11 px-5 bg-white/15 text-white text-[14px]" />
+          )}
         </div>
       </div>
     );

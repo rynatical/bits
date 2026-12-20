@@ -50,6 +50,7 @@ describe('recording in the app', () => {
     return { getTracks: () => [...video, ...audio], getAudioTracks: () => audio, getVideoTracks: () => video };
   };
   const getUserMedia = vi.fn();
+  let camera = stream(true);
   let drawn: { src: unknown; box: number[]; canvas: number[]; mirrored: boolean }[] = [];
   let canvasTrack = track('video');
   class FakeRecorder {
@@ -432,6 +433,144 @@ describe('recording in the app', () => {
     turnPicture(container.querySelector('video')!, 1280, 720);
     fireEvent(container.querySelector('video')!, new Event('resize'));
     expect(onCapture).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'video' }));
+  });
+
+  it.each([
+    [
+      'the phone was turned',
+      'The recording ended when the phone was turned.',
+      (container: HTMLElement) => {
+        turnPicture(container.querySelector('video')!, 1280, 720);
+        fireEvent(container.querySelector('video')!, new Event('resize'));
+      },
+    ],
+    ['something else took the camera', 'The recording ended because the camera stopped.', () => void camera.getVideoTracks()[0].dispatchEvent(new Event('ended'))],
+    ['the person left bits', 'The recording ended when you left bits.', () => setHidden(true)],
+  ])('keeps what was recorded and says why it ended early: %s', async (_, reason, ends) => {
+    camera = stream(true);
+    getUserMedia.mockResolvedValue(camera);
+    const onCapture = vi.fn();
+    const { container } = render(viewfinder({ onCapture }));
+    await pictureArrives(container, 720, 1280);
+    tap('Record video');
+    laterBy(3000);
+    act(() => ends(container));
+    expect(onCapture).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ kind: 'video', videoUrl: 'blob:http://localhost/clip', durationSec: 3, endedBecause: reason })
+    );
+  });
+
+  it('gives no reason when the person ended it', async () => {
+    getUserMedia.mockResolvedValue(stream(true));
+    const onCapture = vi.fn();
+    const { container } = render(viewfinder({ onCapture }));
+    await pictureArrives(container);
+    tap('Record video');
+    laterBy(3000);
+    tap('Stop recording');
+    expect(onCapture.mock.calls[0][0].endedBecause).toBeUndefined();
+  });
+
+  it.each([
+    [true, false],
+    [false, true],
+  ])('knows whether the video has no sound: microphone %s', async (withSound, silent) => {
+    getUserMedia.mockImplementation(async (c: MediaStreamConstraints) => {
+      if (c.audio && !withSound) throw new DOMException('denied', 'NotAllowedError');
+      return stream(withSound);
+    });
+    const onCapture = vi.fn();
+    const { container } = render(viewfinder({ onCapture }));
+    await pictureArrives(container);
+    tap('Record video');
+    laterBy(3000);
+    tap('Stop recording');
+    expect(onCapture.mock.calls[0][0].silent).toBe(silent);
+  });
+
+  it('gives every photo and the first picture of every video the mark of bits, or the server takes neither', async () => {
+    getUserMedia.mockImplementation(async () => stream(true));
+    const onCapture = vi.fn();
+    const photo = render(viewfinder({ mode: 'photo', onCapture }));
+    await pictureArrives(photo.container);
+    tap('Snap photo');
+    photo.unmount();
+    const video = render(viewfinder({ onCapture }));
+    await pictureArrives(video.container);
+    tap('Record video');
+    laterBy(3000);
+    tap('Stop recording');
+
+    expect(onCapture).toHaveBeenCalledTimes(2);
+    for (const [{ mediaUrl }] of onCapture.mock.calls) {
+      expect(mediaUrl).toMatch(/^data:image\/jpeg;base64,/);
+      expect(atob(mediaUrl.split(',')[1])).toContain('source=bits_inline');
+    }
+  });
+
+  describe('a camera that was refused or is busy', () => {
+    const refused = () => new DOMException('denied', 'NotAllowedError');
+    const tryAgain = () => screen.getByRole('button', { name: 'Try again' });
+    afterEach(() => Reflect.deleteProperty(navigator, 'permissions'));
+
+    it.each([
+      ['refused', refused()],
+      ['busy', new DOMException('busy', 'NotReadableError')],
+    ])('can be tried again: %s', async (_, problem) => {
+      getUserMedia.mockRejectedValue(problem);
+      const { container } = render(viewfinder());
+      fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+      await act(async () => {});
+      expect(tryAgain()).toBeInTheDocument(); // still no
+
+      const camera = stream(true);
+      getUserMedia.mockReset().mockResolvedValue(camera);
+      await waitFor(() => expect(tryAgain()).toHaveAttribute('aria-busy', 'false'));
+      fireEvent.click(tryAgain());
+      await waitFor(() => expect(container.querySelector('video')).not.toBeNull());
+      await pictureArrives(container);
+      expect(getUserMedia).toHaveBeenCalledOnce(); // the person is asked once, not twice
+      expect(container.querySelector('video')!.srcObject).toBe(camera);
+      expect(screen.getByRole('button', { name: 'Record video' })).toBeEnabled();
+    });
+
+    it('opens by itself once the person has allowed it', async () => {
+      const permission = { state: 'denied', onchange: null as null | (() => void) };
+      Object.defineProperty(navigator, 'permissions', { value: { query: async () => permission }, configurable: true });
+      getUserMedia.mockRejectedValue(refused());
+      const { container } = render(viewfinder());
+      await screen.findByText(/Allow it in your browser settings/);
+      await waitFor(() => expect(permission.onchange).not.toBeNull());
+
+      getUserMedia.mockReset().mockResolvedValue(stream(true));
+      permission.state = 'prompt';
+      await act(async () => permission.onchange!());
+      expect(getUserMedia).not.toHaveBeenCalled(); // that would ask the person out of nowhere
+      permission.state = 'granted';
+      await act(async () => permission.onchange!());
+      await pictureArrives(container);
+      expect(screen.queryByText(/Allow it/)).toBeNull();
+    });
+
+    it('is let go when the person left while it was tried again', async () => {
+      getUserMedia.mockRejectedValue(refused());
+      const { unmount } = render(viewfinder());
+      const button = await screen.findByRole('button', { name: 'Try again' });
+      const late = stream(true);
+      let open = (_: unknown) => {};
+      getUserMedia.mockReset().mockReturnValue(new Promise((resolve) => (open = resolve)));
+      fireEvent.click(button);
+      unmount();
+      await act(async () => open(late));
+      late.getTracks().forEach((t) => expect(t.stop).toHaveBeenCalled());
+    });
+
+    it('is not offered again where there can be none', async () => {
+      Object.defineProperty(window, 'isSecureContext', { value: false, configurable: true });
+      render(viewfinder());
+      await screen.findByText(/can't open inside bits/);
+      expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    });
   });
 
   it('keeps the longest video well under the size the server takes', async () => {
