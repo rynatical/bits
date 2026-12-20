@@ -47,6 +47,7 @@ import {
 } from './db.ts';
 import { mountDeletionRoutes } from './deletion.ts';
 import { inviteIsFromBeforeRemoval, mountFriendRoutes } from './friends.ts';
+import { announcePost, mountNewPostRoutes, postsOffFor } from './newPosts.ts';
 import { validateOfficialGifPayload } from './gifValidator.ts';
 import { DailyPromptScheduler } from './promptScheduler.ts';
 import { computeEndpointKey, WebPushManager } from './push.ts';
@@ -1601,17 +1602,24 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       clientIdOf(req)
     );
 
-    // NEVER notify friends for plain post shares — ONLY notify if direct Video Reply to someone else!
+    // Nobody waits for these: the post is there, whatever becomes of them
+    const notSent = (err: unknown) => console.error('[push] new post:', err instanceof Error ? err.message : err);
+    let alreadyTold: string | null = null;
     if (replyingToAuthorId && replyingToAuthorId !== req.user!.id) {
-      await push.notifyUser({
-        userId: replyingToAuthorId,
-        kind: 'video_reply',
-        actorId: req.user!.id,
-        targetPostId: id,
-        title: 'bits',
-        body: `${req.user!.display_name} sent a video reply to your bit`,
-      });
+      if (push.isOn(replyingToAuthorId, 'video_reply')) alreadyTold = replyingToAuthorId;
+      push
+        .notifyUser({
+          userId: replyingToAuthorId,
+          kind: 'video_reply',
+          actorId: req.user!.id,
+          targetPostId: id,
+          title: 'bits',
+          body: `${req.user!.display_name} sent a video reply to your bit`,
+        })
+        .catch(notSent);
     }
+    const shared = { id, type, hasText: Boolean(text), hasVoice: Boolean(voiceMemoJson) };
+    announcePost(db, push, shared, req.user!, alreadyTold).catch(notSent);
 
     bus.publish('feed.new_post', { postId: id, authorId: req.user!.id });
 
@@ -2135,7 +2143,8 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   });
 
   app.get('/api/notifications/prefs', requireAuth, (req: AuthedRequest, res) => {
-    res.json({ prefs: parseNotifPrefs(req.user!.notif_prefs_json) });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ prefs: parseNotifPrefs(req.user!.notif_prefs_json), postsOffFor: postsOffFor(db, req.user!.id) });
   });
 
   app.patch('/api/notifications/prefs', requireAuth, (req: AuthedRequest, res) => {
@@ -2163,6 +2172,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     serializePost: (row, viewerId) => serializePostForViewer(row, viewerId, new Set(getCircleIds(db, viewerId))),
   });
   mountFriendRoutes(app, { db, bus, requireAuth, publicOrigin });
+  mountNewPostRoutes(app, { db, requireAuth, limitChanges });
   mountAccountRoutes(app, { db, storage, bus, limiter, requireAuth, isSecureReq });
   mountActivityRoutes(app, { db, requireAuth });
 

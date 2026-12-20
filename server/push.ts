@@ -669,6 +669,7 @@ export class WebPushManager {
 
   /**
    * Records an in-app notification AND dispatches Web Push strictly if the user's preferences allow it.
+   * New posts of friends do not come through here (see newPosts.ts): those never enter the activity list.
    */
   async notifyUser(params: {
     userId: string;
@@ -751,6 +752,7 @@ export class WebPushManager {
       videoReplies: typeof patch.videoReplies === 'boolean' ? patch.videoReplies : curr.videoReplies,
       nfcConnects: typeof patch.nfcConnects === 'boolean' ? patch.nfcConnects : curr.nfcConnects,
       dailyPrompt: typeof patch.dailyPrompt === 'boolean' ? patch.dailyPrompt : curr.dailyPrompt,
+      newPosts: typeof patch.newPosts === 'boolean' ? patch.newPosts : curr.newPosts,
     };
     this.db
       .prepare('UPDATE users SET notif_prefs_json = ? WHERE id = ?')

@@ -36,6 +36,9 @@ export function mountFriendRoutes(app: Express, { db, bus, requireAuth, publicOr
       db.prepare(
         'DELETE FROM notifications WHERE (user_id = ? AND actor_id = ?) OR (user_id = ? AND actor_id = ?)'
       ).run(me, friend, friend, me);
+      db.prepare('DELETE FROM muted_posters WHERE (user_id = ? AND friend_id = ?) OR (user_id = ? AND friend_id = ?)').run(
+        me, friend, friend, me
+      );
       return true;
     });
     if (!removed) {

@@ -144,6 +144,9 @@ describe('Upgrading a database people already use', () => {
         '/post/post_1?comment=cmt_1',
         '/friend/u_b',
       ]);
+      // New posts of friends are on without anybody having to switch them on
+      const prefs = await as(request(srv.app).get('/api/notifications/prefs')).expect(200);
+      expect(prefs.body).toMatchObject({ prefs: { newPosts: true }, postsOffFor: [] });
       // Replies from before know the top comment only, and that is who they answer
       const old = await as(request(srv.app).get('/api/posts/post_1/comments')).expect(200);
       expect(old.body.comments[2].replyTo).toEqual({ kind: 'visible', commentId: 'cmt_2', authorId: 'u_b' });

@@ -8,6 +8,7 @@ export interface NotificationPrefs {
   videoReplies: boolean;
   nfcConnects: boolean;
   dailyPrompt: boolean;
+  newPosts: boolean;
 }
 
 export const DEFAULT_NOTIF_PREFS: NotificationPrefs = {
@@ -16,6 +17,7 @@ export const DEFAULT_NOTIF_PREFS: NotificationPrefs = {
   videoReplies: true,
   nfcConnects: true,
   dailyPrompt: true,
+  newPosts: true,
 };
 
 export function parseNotifPrefs(raw: string | null | undefined): NotificationPrefs {
@@ -28,6 +30,7 @@ export function parseNotifPrefs(raw: string | null | undefined): NotificationPre
       videoReplies: parsed.videoReplies ?? true,
       nfcConnects: parsed.nfcConnects ?? true,
       dailyPrompt: parsed.dailyPrompt ?? true,
+      newPosts: parsed.newPosts ?? true,
     };
   } catch {
     return { ...DEFAULT_NOTIF_PREFS };
@@ -95,6 +98,13 @@ export function openBitsDatabase(dataDir: string): DatabaseSync {
       user_b TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       removed_at INTEGER NOT NULL,
       PRIMARY KEY (user_a, user_b)
+    );
+
+    -- Friends whose new posts somebody does not want to be notified about. No row means on.
+    CREATE TABLE IF NOT EXISTS muted_posters (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      friend_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      PRIMARY KEY (user_id, friend_id)
     );
 
     CREATE TABLE IF NOT EXISTS nfc_invites (
