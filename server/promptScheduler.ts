@@ -3,6 +3,13 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { WebPushManager } from './push.ts';
 import type { MediaStorageManager } from './storage.ts';
 import type { LiveEventBus } from './updates.ts';
+import { activeStartHour, pickPromptTime, type PromptTimingRules } from './promptTiming.ts';
+
+/** Questions that only make sense at one time of day: first hour, and the hour they stop. */
+const QUESTION_HOURS: Readonly<Record<string, readonly [number, number]>> = {
+  'What does your afternoon look like unfiltered?': [12, 17],
+  'What does your evening look like right this second?': [17, 24],
+};
 
 export const CURATED_DAILY_PROMPTS: readonly string[] = [
   "What's sitting right in front of you?",
@@ -42,6 +49,15 @@ export interface PromptSchedulerPublicStatus {
   todayState: 'scheduled' | 'triggered' | 'awaiting-tomorrow';
 }
 
+/** A prompt this late means the server was off when it was due. */
+const MISSED_AFTER_MS = 10 * 60_000;
+const SCHEDULE_KEY = 'daily_prompt_schedule_v2';
+
+function hourFrom(value: number | string | undefined, fallback: number, min: number, max: number): number {
+  const n = typeof value === 'number' ? value : Number.parseInt(value ?? '', 10);
+  return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
+}
+
 function localDateKey(ms: number): string {
   const d = new Date(ms);
   const y = d.getFullYear();
@@ -59,7 +75,9 @@ function formatHourLabel(hour24: number): string {
 
 /**
  * Automatic Random Awake-Hours Daily Prompt Scheduler:
- * - Picks one cryptographically random minute each day inside [startHour, endHour] (default 8 AM – 10 PM).
+ * - Picks one random minute each day inside the active hours, weighted so it rarely lands in work hours
+ *   or near the last two days' times (see promptTiming.ts).
+ * - If the server was off when the prompt was due, picks a new time, or skips the day once active hours are over.
  * - Persists the daily slot in SQLite `settings_kv` so Docker/host restarts NEVER double-fire or skip a day.
  * - Never exposes the scheduled timestamp or upcoming question in advance!
  * - On trigger: deletes previous ephemeral visual replies (+ disk files), creates a fresh 10-minute prompt,
@@ -71,8 +89,7 @@ export class DailyPromptScheduler {
   private storage: MediaStorageManager;
   private bus: LiveEventBus;
   private enabled: boolean;
-  private startHour: number;
-  private endHour: number;
+  private rules: PromptTimingRules;
   private timer: NodeJS.Timeout | null = null;
   private triggering = false;
 
@@ -91,10 +108,15 @@ export class DailyPromptScheduler {
     this.bus = opts.bus;
     this.enabled = opts.enabled ?? process.env.BITS_PROMPT_ENABLED !== '0';
 
-    const rawStart = opts.startHour ?? Number.parseInt(process.env.BITS_PROMPT_START_HOUR ?? '8', 10);
-    const rawEnd = opts.endHour ?? Number.parseInt(process.env.BITS_PROMPT_END_HOUR ?? '22', 10);
-    this.startHour = Number.isFinite(rawStart) ? Math.max(0, Math.min(22, rawStart)) : 8;
-    this.endHour = Number.isFinite(rawEnd) ? Math.max(this.startHour + 1, Math.min(23, rawEnd)) : 22;
+    const startHour = hourFrom(opts.startHour ?? process.env.BITS_PROMPT_START_HOUR, 8, 0, 22);
+    const endHour = hourFrom(opts.endHour ?? process.env.BITS_PROMPT_END_HOUR, 22, startHour + 1, 23);
+    this.rules = {
+      startHour,
+      endHour,
+      weekendStartHour: hourFrom(process.env.BITS_PROMPT_WEEKEND_START_HOUR, Math.max(10, startHour), 0, endHour - 1),
+      workStartHour: hourFrom(process.env.BITS_PROMPT_WORK_START_HOUR, 9, 0, 24),
+      workEndHour: hourFrom(process.env.BITS_PROMPT_WORK_END_HOUR, 17, 0, 24),
+    };
   }
 
   start() {
@@ -117,7 +139,7 @@ export class DailyPromptScheduler {
   private readSchedule(): PromptScheduleRecord | null {
     const row = this.db
       .prepare('SELECT value FROM settings_kv WHERE key = ?')
-      .get('daily_prompt_schedule_v1') as { value: string } | undefined;
+      .get(SCHEDULE_KEY) as { value: string } | undefined;
     if (!row?.value) return null;
     try {
       return JSON.parse(row.value) as PromptScheduleRecord;
@@ -132,17 +154,17 @@ export class DailyPromptScheduler {
         `INSERT INTO settings_kv (key, value, updated_at) VALUES (?, ?, ?)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
       )
-      .run('daily_prompt_schedule_v1', JSON.stringify(rec), Date.now());
+      .run(SCHEDULE_KEY, JSON.stringify(rec), Date.now());
   }
 
   /**
-   * Plans today's single random trigger minute inside [startHour, endHour] if not already planned.
+   * Plans today's single trigger minute if not already planned, or again if the server was off when it was due.
    * If a prompt was already created today (e.g. demo seed or manual admin trigger), marks today as triggered.
    */
   ensureScheduleForDate(nowMs = Date.now()): PromptScheduleRecord {
     const todayKey = localDateKey(nowMs);
     const existing = this.readSchedule();
-    if (existing && existing.dateKey === todayKey) {
+    if (existing?.dateKey === todayKey && (existing.triggered || nowMs - existing.scheduledAt < MISSED_AFTER_MS)) {
       return existing;
     }
 
@@ -164,39 +186,33 @@ export class DailyPromptScheduler {
       return rec;
     }
 
-    const windowStart = new Date(nowMs);
-    windowStart.setHours(this.startHour, 0, 0, 0);
-    const windowEnd = new Date(nowMs);
-    windowEnd.setHours(this.endHour, 0, 0, 0);
+    const recent = this.db
+      .prepare('SELECT triggered_at FROM daily_prompts WHERE triggered_at >= ?')
+      .all(dayStart.getTime() - 8 * 24 * 60 * 60_000) as { triggered_at: number }[];
+    const scheduledAt = pickPromptTime({ nowMs, rules: this.rules, recent: recent.map((r) => r.triggered_at) });
 
-    // If booted mid-window, pick a random time between now + 2min and windowEnd
-    const earliest = Math.max(windowStart.getTime(), nowMs + 2 * 60_000);
-    const latest = windowEnd.getTime();
-
-    let scheduledAt: number;
-    let triggered = false;
-    if (earliest >= latest) {
-      // Past today's awake hours -> mark done for today; tomorrow's slot will be picked after midnight
-      scheduledAt = latest;
-      triggered = true;
-    } else {
-      const spanMin = Math.max(1, Math.floor((latest - earliest) / 60_000));
-      const offsetMin = crypto.randomInt(0, spanMin);
-      scheduledAt = earliest + offsetMin * 60_000;
-    }
-
-    const rec: PromptScheduleRecord = { dateKey: todayKey, scheduledAt, triggered };
+    // Active hours are over: done for today, tomorrow's time is picked after midnight
+    const rec: PromptScheduleRecord = {
+      dateKey: todayKey,
+      scheduledAt: scheduledAt ?? nowMs,
+      triggered: scheduledAt === null,
+    };
     this.saveSchedule(rec);
     return rec;
   }
 
-  private pickNextQuestion(): string {
+  private pickNextQuestion(nowMs: number): string {
     const recentRows = this.db
       .prepare('SELECT question FROM daily_prompts ORDER BY triggered_at DESC LIMIT 10')
       .all() as { question: string }[];
     const recentSet = new Set(recentRows.map((r) => r.question));
-    const candidates = CURATED_DAILY_PROMPTS.filter((q) => !recentSet.has(q));
-    const pool = candidates.length > 0 ? candidates : CURATED_DAILY_PROMPTS;
+    const hour = new Date(nowMs).getHours();
+    const fitting = CURATED_DAILY_PROMPTS.filter((q) => {
+      const [from, until] = QUESTION_HOURS[q] ?? [0, 24];
+      return hour >= from && hour < until;
+    });
+    const fresh = fitting.filter((q) => !recentSet.has(q));
+    const pool = fresh.length > 0 ? fresh : fitting;
     return pool[crypto.randomInt(0, pool.length)];
   }
 
@@ -220,7 +236,7 @@ export class DailyPromptScheduler {
       }
     }
 
-    const question = this.pickNextQuestion();
+    const question = this.pickNextQuestion(nowMs);
     const id = `prompt_${crypto.randomBytes(6).toString('hex')}`;
     const expiresAt = nowMs + 10 * 60_000;
 
@@ -283,11 +299,13 @@ export class DailyPromptScheduler {
       : rec.promptId
         ? 'triggered'
         : 'awaiting-tomorrow';
+    const startHour = activeStartHour(nowMs, this.rules);
+    const { endHour } = this.rules;
     return {
       enabled: this.enabled,
-      startHour: this.startHour,
-      endHour: this.endHour,
-      awakeHoursLabel: `${formatHourLabel(this.startHour)} – ${formatHourLabel(this.endHour)}`,
+      startHour,
+      endHour,
+      awakeHoursLabel: `${formatHourLabel(startHour)} – ${formatHourLabel(endHour)}`,
       todayState,
     };
   }
