@@ -303,12 +303,13 @@ export function App() {
     const withoutThem = (post: FeedPost): FeedPost => {
       const originalBy = post.replyingTo?.authorId;
       const hideOriginal = originalBy !== undefined && !circle.has(originalBy);
-      const hideComments = !post.replies.every(isKnown);
-      if (!hideOriginal && !hideComments) return post;
+      const replies = post.replies.filter(isKnown);
+      const fewer = post.replies.length - replies.length;
+      if (!hideOriginal && fewer === 0) return post;
       return {
         ...post,
         ...(hideOriginal && { replyingTo: { originalInCircle: false } }),
-        ...(hideComments && { replies: [], commentsLoaded: false }), // the rest of them loads again
+        ...(fewer > 0 && { replies, commentCount: (post.commentCount ?? post.replies.length) - fewer }),
       };
     };
     const isKnownPost = (id: string) => {
