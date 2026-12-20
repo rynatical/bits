@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, RenderResult, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InlineCameraViewfinder } from '../../src/components/InlineCameraViewfinder.tsx';
 import { proxyPictureSize, savedPictureSize, verticalCrop } from '../../src/utils/pictureShape.ts';
@@ -43,7 +43,15 @@ describe('the upright 9:16 part of a camera picture', () => {
 });
 
 describe('recording in the app', () => {
-  const track = (kind: string) => Object.assign(new EventTarget(), { kind, stop: vi.fn(), applyConstraints: vi.fn().mockResolvedValue(undefined) });
+  const track = (kind: string) => {
+    const made = Object.assign(new EventTarget(), {
+      kind,
+      readyState: 'live',
+      stop: vi.fn(() => void (made.readyState = 'ended')),
+      applyConstraints: vi.fn().mockResolvedValue(undefined),
+    });
+    return made;
+  };
   const stream = (withSound: boolean) => {
     const audio = withSound ? [track('audio')] : [];
     const video = [track('video')];
@@ -552,17 +560,35 @@ describe('recording in the app', () => {
       expect(screen.queryByText(/Allow it/)).toBeNull();
     });
 
-    it('is let go when the person left while it was tried again', async () => {
+    it.each([
+      ['left', (view: RenderResult) => view.unmount()],
+      ['put the phone away', () => setHidden(true)],
+      ['went on to photos', (view: RenderResult) => view.rerender(viewfinder({ mode: 'photo' }))],
+    ])('is let go when the person %s while it was tried again', async (_, goes) => {
       getUserMedia.mockRejectedValue(refused());
-      const { unmount } = render(viewfinder());
+      const view = render(viewfinder());
       const button = await screen.findByRole('button', { name: 'Try again' });
       const late = stream(true);
       let open = (_: unknown) => {};
-      getUserMedia.mockReset().mockReturnValue(new Promise((resolve) => (open = resolve)));
+      getUserMedia.mockReturnValueOnce(new Promise((resolve) => (open = resolve)));
       fireEvent.click(button);
-      unmount();
+      act(() => goes(view));
       await act(async () => open(late));
       late.getTracks().forEach((t) => expect(t.stop).toHaveBeenCalled());
+    });
+
+    it('is asked for once when the answer to the question changes the permission too', async () => {
+      const permission = { state: 'prompt', onchange: null as null | (() => void) };
+      Object.defineProperty(navigator, 'permissions', { value: { query: async () => permission }, configurable: true });
+      getUserMedia.mockRejectedValue(refused());
+      render(viewfinder());
+      const button = await screen.findByRole('button', { name: 'Try again' });
+      await waitFor(() => expect(permission.onchange).not.toBeNull());
+      getUserMedia.mockReset().mockReturnValue(new Promise(() => {}));
+      fireEvent.click(button);
+      permission.state = 'granted';
+      await act(async () => permission.onchange!());
+      expect(getUserMedia).toHaveBeenCalledOnce();
     });
 
     it('is not offered again where there can be none', async () => {

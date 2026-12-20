@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { motion } from 'framer-motion';
 import { Camera, Image as ImageIcon, Loader2, MicOff, RefreshCw, Video } from 'lucide-react';
 import { embedBitsSignatureInJpegDataUrl, stampBitsSignatureOnVideoBlob } from '../utils/mediaAuth';
@@ -131,9 +132,8 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
   const [noSound, setNoSound] = useState(false);
   const [nothingRecorded, setNothingRecorded] = useState(false);
   const endedBecauseRef = useRef<string | undefined>(undefined);
-  /** The camera that another try has opened, and how many of those there were */
-  const reopenedRef = useRef<MediaStream | null>(null);
-  const [reopened, setReopened] = useState(0);
+  /** The camera that another try has opened */
+  const [reopened, setReopened] = useState<MediaStream | null>(null);
 
   const onUnavailableRef = useRef(onUnavailable);
   onUnavailableRef.current = onUnavailable;
@@ -176,9 +176,20 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
     }
   }, []);
 
+  /** Which camera is wanted right now, if any. One that arrives after that has changed is let go again. */
+  const wanted = cameraWanted ? `${facingMode} ${mode}` : null;
+  const wantedRef = useRef(wanted);
+  useLayoutEffect(() => {
+    wantedRef.current = wanted;
+    return () => void (wantedRef.current = null);
+  }, [wanted]);
+
   // A layout effect, so the camera is let go in the same moment the view leaves the screen
   useLayoutEffect(() => {
-    if (!cameraWanted) return;
+    if (!cameraWanted) {
+      reopened?.getTracks().forEach((t) => t.stop());
+      return;
+    }
     let cancelled = false;
     setReady(false);
     setProblem(null);
@@ -196,9 +207,8 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
       return;
     }
 
-    const opening = reopenedRef.current ? Promise.resolve(reopenedRef.current) : openCamera(facingMode, mode);
-    reopenedRef.current = null;
-    opening
+    const isFresh = reopened?.getTracks().every((t) => t.readyState === 'live');
+    (isFresh ? Promise.resolve(reopened!) : openCamera(facingMode, mode))
       .then((stream) => {
         if (cancelled) {
           stream.getTracks().forEach((t) => t.stop());
@@ -228,20 +238,18 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
   }, [facingMode, mode, stopStream, cameraWanted, reopened]);
 
   // Asked first, with the reason still on screen: without a permission the answer is no at once
-  const isOpenRef = useRef(true);
-  useEffect(() => {
-    isOpenRef.current = true;
-    return () => void (isOpenRef.current = false);
-  }, []);
-  const tryAgain = useCallback(async () => {
-    try {
-      const camera = await openCamera(facingMode, mode);
-      if (!isOpenRef.current) return camera.getTracks().forEach((t) => t.stop());
-      reopenedRef.current = camera;
-      setReopened((n) => n + 1);
-    } catch (err) {
-      setProblem(problemOf(err));
-    }
+  const reopeningRef = useRef<Promise<void> | null>(null);
+  const tryAgain = useCallback(() => {
+    const reopen = async () => {
+      try {
+        const camera = await openCamera(facingMode, mode);
+        if (wantedRef.current === `${facingMode} ${mode}`) flushSync(() => setReopened(camera));
+        else camera.getTracks().forEach((t) => t.stop());
+      } catch (err) {
+        setProblem(problemOf(err));
+      }
+    };
+    return (reopeningRef.current ??= reopen().finally(() => (reopeningRef.current = null)));
   }, [facingMode, mode]);
 
   // Allowed in the browser's settings: those can open above the page, without leaving it

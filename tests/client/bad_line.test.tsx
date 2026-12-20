@@ -90,7 +90,7 @@ describe.each(FAILURES)('while %s', (what, goesWrong) => {
     await start();
     goesWrong();
     const { first, tenth } = await perMinute(/^GET \/api\/live/);
-    expect(first).toBeLessThanOrEqual(12);
+    expect(first).toBeLessThanOrEqual(7);
     expect(tenth).toBeLessThanOrEqual(2);
   });
 
