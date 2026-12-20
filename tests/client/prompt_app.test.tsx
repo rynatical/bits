@@ -100,11 +100,10 @@ describe('before you have answered', () => {
   });
 
   it('shows friends\' answers as soon as your own is sent', async () => {
-    await start(locked(400, 'kim'));
+    await start({ ...locked(400), responses: [answer('a1', 'kim')] }); // the server keeps them back until then
     await tap('Open Daily Prompt');
     await tap('Capture Now');
     await tap('take photo');
-    server.prompt = open(390, answer('a9', 'sam'), answer('a1', 'kim'));
     await tap('Post');
     await wait(1000);
     expect(screen.getByText('1 / 2')).toBeInTheDocument();

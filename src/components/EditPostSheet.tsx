@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { bitsApi } from '../api/client';
-import { FeedPost } from '../types';
+import { FeedPost, SentPost } from '../types';
 import { plainError } from '../utils/plainError';
 import { isTooLong, TEXT_LIMITS } from '../utils/textLimits';
 import { ConfirmDialog, ErrorNote } from './ConfirmDialog';
@@ -10,7 +10,7 @@ import { Sheet } from './Sheet';
 interface EditPostSheetProps {
   post: FeedPost;
   onClose: () => void;
-  onEdited: (post: FeedPost) => void;
+  onEdited: (post: SentPost) => void;
 }
 
 /** Changes the text of your Talk, or the caption of your photo or video. */

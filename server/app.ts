@@ -1469,6 +1469,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
           authorId: origAuthorId,
           authorName:
             origAuthorId === viewerId ? 'Your' : origAuthor ? readerFrom(origAuthorId)(origAuthor.display_name).split(' ')[0] : 'Friend',
+          // Hide, then shorten: a handle that is cut in two is not recognised any more
           snippet: origPost ? startOf(readerFrom(origAuthorId)(origPost.text ?? origPost.caption ?? 'Bit'), 62) : undefined,
           originalInCircle: true,
           originalDeleted: origPost ? undefined : true,

@@ -25,16 +25,17 @@ function freshList<T extends Dated>(list: T[], inside: (item: T) => T = (item) =
   return next.some((item, i) => item !== list[i]) ? next : list;
 }
 
+// A list inside may be missing from another version's answer: turning a clock must not take the app down
 export const freshPosts = (posts: FeedPost[]): FeedPost[] =>
   freshList(posts, (post) => {
-    const replies = freshList(post.replies);
+    const replies = post.replies && freshList(post.replies);
     return replies === post.replies ? post : { ...post, replies };
   });
 
 export function freshPrompt(prompt: DailyPrompt | null): DailyPrompt | null {
   if (!prompt) return prompt;
   const responses = freshList(prompt.responses, (answer) => {
-    const visualReplies = freshList(answer.visualReplies);
+    const visualReplies = answer.visualReplies && freshList(answer.visualReplies);
     return visualReplies === answer.visualReplies ? answer : { ...answer, visualReplies };
   });
   return responses === prompt.responses ? prompt : { ...prompt, responses };

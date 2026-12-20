@@ -1,0 +1,615 @@
+import { FeedPost } from '../../src/types.ts';
+import { timeAgo } from '../../src/utils/timeLabels.ts';
+
+/**
+ * Stands in for the server in tests of the whole app. Tests say what there is (`server.posts` and so on);
+ * what the app gets to see is written here field by field, the way the real one does it.
+ * tests/server/stand_in.test.ts asks both the same things and fails on any difference, because a stand-in
+ * that is kinder than the real server hides faults. A route that is added here needs a question there.
+ */
+export const person = (id: string, name: string) => ({
+  id,
+  handle: id,
+  displayName: name,
+  firstName: name.split(' ')[0],
+  initials: (name.includes(' ') ? name.split(' ').map((word) => word[0]).join('') : name.slice(0, 2)).toUpperCase(),
+  bio: '',
+  avatarGradient: '#333',
+  role: 'member',
+  createdAt: 1,
+});
+type Person = ReturnType<typeof person>;
+
+/** What a test says about a post. Everything that can be worked out from the rest is worked out. */
+export type PostSeed = Partial<Omit<FeedPost, 'replies' | 'commentsLoaded'>> & { id: string; authorId: string; type: string };
+type Seed = Record<string, any>;
+
+const HOUR = 3_600_000;
+
+/** An hour old, or from yesterday with `isOlder`. The higher the number in the id, the newer. */
+export const post = (id: string, over: Partial<PostSeed>): PostSeed => ({
+  id,
+  authorId: 'kim',
+  type: 'photo',
+  createdAt: Date.now() - (over.isOlder ? 30 * HOUR : HOUR) + (Number(id.slice(1)) || 0) * 1000,
+  ...over,
+});
+export const talk = (id: string, text: string, over: Partial<PostSeed> = {}): PostSeed =>
+  post(id, { type: 'discussion', text, ...over });
+
+export interface Answer {
+  status: number;
+  body: unknown;
+}
+
+const fresh = () => ({
+  /** The first page of the feed */
+  posts: [talk('p3', 'Newest thought'), talk('p2', 'Second thought'), talk('p1', 'First thought')] as PostSeed[],
+  /** Older than all of those, so the feed only has them on its next page */
+  elsewhere: [] as PostSeed[],
+  comments: {} as Record<string, Seed[]>,
+  /** The question, the answers of everybody, and how much time is left */
+  prompt: null as Seed | null,
+  me: person('sam', 'Sam'),
+  /** Everyone in your circle. Anybody else is a stranger. */
+  circle: [person('kim', 'Kim')] as Person[],
+  activity: [] as Seed[],
+  unread: 0,
+  prefs: { replies: true, mentions: true, videoReplies: true, nfcConnects: true, dailyPrompt: true, newPosts: true },
+  invites: [] as Seed[],
+  events: [] as { seq: number; type: string; at: number; payload?: Record<string, unknown> }[],
+  /** Which kind of file each uploaded key is */
+  uploads: {} as Record<string, string>,
+  /** "METHOD /path?query" of every request, in order. */
+  calls: [] as string[],
+  /** The last body sent to each path. */
+  sent: {} as Record<string, any>,
+  signedIn: true,
+  /** No connection at all: fetch itself fails, as it does on a phone without internet. */
+  offline: false,
+  /** A page from the proxy in front of the server, not from the server itself. */
+  restarting: false,
+  /** What a path answers instead of the usual. */
+  instead: {} as Record<string, Answer>,
+});
+
+export const server = fresh();
+export const resetServer = () => void Object.assign(server, fresh());
+
+export const happens = (type: string, payload: Record<string, unknown>) =>
+  void server.events.push({ seq: server.events.length + 1, type, at: Date.now(), payload });
+
+const refuse = (status: number, error: string): Answer => ({ status, body: { error } });
+const ok = (body: unknown, status = 200): Answer => ({ status, body });
+
+const known = (id: string) => [server.me, ...server.circle].find((p) => p.id === id);
+const isKnown = (item: Seed) => Boolean(known(item.authorId));
+let made = 0;
+const newId = (what: string) => `${what}${++made + 100}`;
+
+const allPosts = (): PostSeed[] =>
+  [...server.posts, ...server.elsewhere.map((p) => ({ ...p, createdAt: p.createdAt! - 2 * HOUR }))].sort(
+    (a, b) => b.createdAt! - a.createdAt!
+  );
+const findPost = (id = '') => allPosts().find((p) => p.id === id);
+
+/** What the real server says about a post that is not there, or not for you. */
+const noPost = (id: string): Answer | null => {
+  const found = findPost(id);
+  if (!found) return refuse(404, 'Post not found');
+  return isKnown(found) ? null : refuse(403, 'You are not connected with this poster');
+};
+const notYours = (item: Seed | undefined, what: string): Answer | null => {
+  if (!item || !isKnown(item)) return refuse(404, `${what} not found`);
+  return item.authorId === server.me.id ? null : refuse(403, 'Only the person who shared this can do that');
+};
+const changePost = (id: string, to: (p: PostSeed) => PostSeed[]) => {
+  const each = (list: PostSeed[]) => list.flatMap((p) => (p.id === id ? to(p) : [p]));
+  server.posts = each(server.posts);
+  server.elsewhere = each(server.elsewhere);
+};
+
+function originalOf({ replyingTo }: PostSeed) {
+  if (!replyingTo) return undefined;
+  const original = findPost(replyingTo.postId);
+  const by = replyingTo.authorId ?? original?.authorId;
+  const author = by && known(by);
+  if (!author) return { originalInCircle: false, originalDeleted: by ? undefined : true };
+  return {
+    postId: replyingTo.postId,
+    authorId: by,
+    authorName: author === server.me ? 'Your' : author.firstName,
+    snippet: original && (original.text ?? original.caption ?? 'Bit').slice(0, 62),
+    originalInCircle: true,
+    originalDeleted: original ? undefined : true,
+  };
+}
+
+const postAnswer = (p: PostSeed) => ({
+  id: p.id,
+  authorId: p.authorId,
+  type: p.type,
+  timestamp: timeAgo(p.createdAt!),
+  createdAt: p.createdAt,
+  editedAt: p.editedAt,
+  isOlder: Date.now() - p.createdAt! > 18 * HOUR,
+  text: p.text,
+  caption: p.caption,
+  mediaUrl: p.mediaUrl,
+  proxyDataUrl: p.proxyDataUrl,
+  videoUrl: p.videoUrl,
+  durationSec: p.durationSec,
+  voiceMemo: p.voiceMemo,
+  videoEdit: p.videoEdit,
+  replyingTo: originalOf(p),
+  commentCount: (server.comments[p.id] ?? []).filter(isKnown).length,
+  isOwnPost: p.authorId === server.me.id,
+});
+
+/** `answers` is the very comment that was answered, `replyToCommentId` the first one of that conversation. */
+function commentAnswer(c: Seed, i: number, all: Seed[]) {
+  const createdAt = c.createdAt ?? Date.now() - HOUR / 2 + i;
+  const target = c.answers ?? c.replyToCommentId;
+  const answered = all.find((other) => other.id === target);
+  const handles = [server.me, ...server.circle].map((p) => p.handle);
+  const typed = [...String(c.text ?? '').matchAll(/(?<![a-z0-9_])@([a-z0-9_]{2,24})/gi)].map((m) => m[1].toLowerCase());
+  return {
+    id: c.id,
+    authorId: c.authorId,
+    type: c.type,
+    text: c.text,
+    mentions: [...new Set(typed)].filter((handle) => handles.includes(handle)),
+    threadId: c.threadId ?? c.replyToCommentId ?? c.id,
+    replyTo:
+      target && (answered ? { kind: 'visible', commentId: target, authorId: answered.authorId } : { kind: 'deleted' }),
+    replyToCommentId: c.replyToCommentId,
+    audioUrl: c.audioUrl,
+    audioDurationSec: c.audioDurationSec,
+    audioBars: c.audioBars,
+    gif: c.gif,
+    createdAt,
+    timestamp: timeAgo(createdAt),
+  };
+}
+const commentsOf = (postId: string) => (server.comments[postId] ?? []).map(commentAnswer).filter(isKnown);
+
+const promptReply = (r: Seed) => {
+  const createdAt = r.createdAt ?? Date.now() - 60_000;
+  return {
+    id: r.id,
+    authorId: r.authorId,
+    mediaType: r.mediaType,
+    mediaUrl: r.mediaUrl,
+    videoUrl: r.videoUrl,
+    timestamp: timeAgo(createdAt),
+    createdAt,
+  };
+};
+const promptAnswer = (r: Seed) => ({
+  ...promptReply(r),
+  durationSec: r.durationSec,
+  isOwnPost: r.authorId === server.me.id,
+  visualReplies: (r.visualReplies ?? []).filter(isKnown).map(promptReply),
+});
+const promptAnswers = (): Seed[] => (server.prompt?.responses ?? []).filter(isKnown);
+const isLocked = () =>
+  server.prompt !== null &&
+  server.prompt.secondsRemaining > 0 &&
+  !promptAnswers().some((r) => r.authorId === server.me.id);
+const changeAnswers = (to: (r: Seed) => Seed[]) => {
+  server.prompt = { ...server.prompt, responses: server.prompt!.responses.flatMap(to) };
+};
+
+const activityAnswer = (n: Seed) => ({
+  id: n.id,
+  kind: n.kind,
+  actorId: n.actorId ?? null,
+  targetPostId: n.targetPostId ?? n.url?.match(/^\/post\/([^?]+)/)?.[1] ?? null,
+  targetCommentId: n.targetCommentId ?? null,
+  targetResponseId: n.targetResponseId ?? null,
+  targetReplyId: n.targetReplyId ?? null,
+  title: 'bits',
+  body: n.body,
+  url: n.url,
+  readAt: n.readAt ?? null,
+  createdAt: n.createdAt,
+});
+
+const markRead = (which: (n: Seed) => boolean) => {
+  server.activity = server.activity.map((n) => (!n.readAt && which(n) ? { ...n, readAt: Date.now() } : n));
+  server.unread = server.activity.filter((n) => !n.readAt).length;
+};
+
+const inviteAnswer = ({ code, label, expiresAt }: Seed) => ({
+  code,
+  label,
+  url: `https://bits.example/connect/${code}`,
+  path: `/connect/${code}`,
+  expiresAt,
+});
+
+/** The file behind a key somebody uploaded. Tests that fake the upload itself name their keys after the kind. */
+function fileOf(key: unknown, kind: 'photo' | 'video' | 'audio'): { url?: string; refused?: Answer } {
+  if (typeof key !== 'string' || !key) return {};
+  const is = server.uploads[key] ?? key.match(/^key-(\w+)$/)?.[1];
+  if (!is) return { refused: refuse(400, 'Media object not found or not owned by caller') };
+  if (is !== kind) return { refused: refuse(400, `Media object kind (${is}) does not match expected ${kind}`) };
+  return { url: `/media/${key}` };
+}
+const wholeSeconds = (raw: unknown) =>
+  typeof raw === 'number' ? Math.max(1, Math.min(30, Math.round(raw))) : undefined;
+const words = (raw: unknown, max: number) => (typeof raw === 'string' ? raw.trim().slice(0, max) : undefined);
+
+/** The same send again, because the phone never heard that the first one arrived. */
+const sentBefore = <T extends Seed>(list: T[], clientId: unknown) =>
+  clientId ? list.find((item) => item.clientId === clientId && item.authorId === server.me.id) : undefined;
+
+interface Asked {
+  id: string;
+  other: string;
+  query: URLSearchParams;
+  body: Record<string, any>;
+}
+
+export const routes: Record<string, (asked: Asked) => Answer> = {
+  'GET /healthz': () =>
+    ok({ status: 'ok', version: '1', bootId: 'b', startedAt: 1, refreshedAt: 1, firstAccount: false, uptimeSec: 1 }),
+  'GET /api/auth/me': () => ok({ user: { ...server.me, notifPrefs: server.prefs } }),
+  'POST /api/auth/login': () => {
+    server.signedIn = true;
+    return ok({ user: { ...server.me, notifPrefs: server.prefs }, connectedWith: null });
+  },
+  'POST /api/auth/logout': () => {
+    server.signedIn = false;
+    return ok({ ok: true });
+  },
+  'PATCH /api/profile': ({ body }) => {
+    const name = words(body.displayName, 40);
+    if (name === '') return refuse(400, 'Your name cannot be empty');
+    const { bio, currentVibe }: Seed = { ...server.me, ...body };
+    server.me = {
+      ...person(server.me.id, name ?? server.me.displayName),
+      bio: words(bio, 220) ?? '',
+      ...(words(currentVibe, 40) && { currentVibe: words(currentVibe, 40) }),
+    };
+    happens('profile.updated', { userId: server.me.id });
+    return ok({ user: { ...server.me, notifPrefs: server.prefs } });
+  },
+  'POST /api/account/delete': () => {
+    server.signedIn = false;
+    return ok({ ok: true });
+  },
+
+  'GET /api/circle': () =>
+    ok({
+      friends: server.circle.map((f) => ({
+        ...f,
+        metContext: 'Connected in person via NFC',
+        metViaNfcDate: 'May 1',
+        mutualFriendIds: [],
+      })),
+    }),
+  'DELETE /api/circle/:id': ({ id }) => {
+    if (!server.circle.some((f) => f.id === id)) return refuse(404, 'This person is not in your circle');
+    server.circle = server.circle.filter((f) => f.id !== id);
+    happens('circle.disconnected', { userA: server.me.id, userB: id });
+    return ok({ ok: true });
+  },
+  'GET /api/nfc/invites': () =>
+    ok({ invites: server.invites.map((i) => ({ ...inviteAnswer(i), uses: 0, maxUses: 25, createdAt: i.createdAt })) }),
+  'POST /api/nfc/invites': ({ body }) => {
+    if (body.reuse === true && server.invites.length > 0) return ok({ invite: inviteAnswer(server.invites[0]) });
+    const invite = {
+      code: newId('code'),
+      label: words(body.label, 60) ?? 'Connected in person via NFC',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 14 * 24 * HOUR,
+    };
+    server.invites = [invite, ...server.invites];
+    return ok({ invite: inviteAnswer(invite) }, 201);
+  },
+
+  'GET /api/feed': ({ query }) => {
+    const author = query.get('author');
+    if (author && !known(author)) return refuse(403, 'You are not connected with this person');
+    const limit = Math.max(1, Math.min(30, Number.parseInt(query.get('limit') ?? '12', 10) || 12));
+    const cursor = Number(query.get('cursor')) || null;
+    const all = allPosts().filter((p) => (author ? p.authorId === author : isKnown(p)));
+    const left = all.filter((p) => cursor === null || p.createdAt! < cursor);
+    // The one thing made up here: the first page of the feed ends where a test wants it to, not at the limit
+    const onFirstPage = left.filter((p) => !server.elsewhere.some((e) => e.id === p.id)).length;
+    const page = left.slice(0, author || cursor !== null || onFirstPage === 0 ? limit : Math.min(limit, onFirstPage));
+    const hasMore = left.length > page.length;
+    const talks = all.filter((p) => p.type === 'discussion').length;
+    return ok({
+      posts: page.map(postAnswer),
+      nextCursor: hasMore ? page.at(-1)!.createdAt : null,
+      hasMore,
+      ...(author && { counts: { bits: all.length - talks, talk: talks } }),
+    });
+  },
+  'GET /api/posts/:id': ({ id }) => noPost(id) ?? ok({ post: postAnswer(findPost(id)!) }),
+  'POST /api/posts': ({ body }) => {
+    const { type } = body;
+    if (!['photo', 'video', 'discussion', 'video-reply'].includes(type)) return refuse(400, 'Invalid post type');
+    const before = sentBefore(server.posts, body.clientId);
+    if (before) return ok({ post: postAnswer(before) });
+
+    const picture = fileOf(body.mediaKey, 'photo');
+    const video = fileOf(body.videoKey, 'video');
+    const refused = picture.refused ?? video.refused;
+    if (refused) return refused;
+    if (type === 'photo' && !picture.url) return refuse(400, 'Photo post requires verified media');
+    if (type.startsWith('video') && !picture.url && !video.url) return refuse(400, 'Video post requires verified media');
+
+    let voiceMemo;
+    if (body.voiceMemo) {
+      const { durationSec, audioKey, bars = [30, 50, 75, 45, 80, 60] } = body.voiceMemo;
+      if (!(durationSec >= 1 && durationSec <= 60)) return refuse(400, 'Talk voice memos must be between 1 and 60 seconds');
+      const audio = fileOf(audioKey, 'audio');
+      if (!audio.url) return audio.refused ?? refuse(400, 'Voice memo has no recording');
+      voiceMemo = { audioUrl: audio.url, durationSec: Math.round(durationSec), bars };
+    }
+    const text = words(body.text, 1200);
+    if (type === 'discussion' && !text && !voiceMemo) return refuse(400, 'Talk requires text, a voice memo, or both');
+
+    const original = type === 'video-reply' ? findPost(body.replyingToPostId) : undefined;
+    if (type === 'video-reply' && body.replyingToPostId && !(original && isKnown(original))) {
+      return refuse(403, 'Cannot video-reply to a post outside your circle');
+    }
+    const { brightness, contrast, overlayText, overlayTextY, secondLayerUrl } = body.videoEdit ?? {};
+    const created = {
+      id: newId('p'),
+      authorId: server.me.id,
+      type,
+      createdAt: Date.now(),
+      text,
+      caption: words(body.caption, 400),
+      mediaUrl: picture.url,
+      proxyDataUrl: String(body.proxyDataUrl).startsWith('data:image/') ? body.proxyDataUrl : undefined,
+      videoUrl: video.url,
+      durationSec: wholeSeconds(body.durationSec),
+      voiceMemo,
+      videoEdit: body.videoEdit && {
+        brightness,
+        contrast,
+        overlayText: words(overlayText, 120) || undefined,
+        overlayTextY,
+        secondLayerUrl,
+      },
+      replyingTo: original && { postId: original.id, authorId: original.authorId },
+      clientId: body.clientId,
+    };
+    server.posts = [created, ...server.posts];
+    happens('feed.new_post', { postId: created.id, authorId: server.me.id });
+    return ok({ post: postAnswer(created) }, 201);
+  },
+  'PATCH /api/posts/:id': ({ id, body }) => {
+    const found = findPost(id);
+    const refused = notYours(found, 'Post');
+    if (refused) return refused;
+    const isTalk = found!.type === 'discussion';
+    const field = isTalk ? 'text' : 'caption';
+    const next = words(body[field], isTalk ? 1200 : 400);
+    if (next === undefined) return refuse(400, isTalk ? 'Send the new text' : 'Send the new caption');
+    if (isTalk && !next && !found!.voiceMemo) return refuse(400, 'A Talk cannot be empty. You can delete it instead.');
+    if (next !== (found![field] ?? '')) {
+      changePost(id, (p) => [{ ...p, [field]: next || undefined, editedAt: Date.now() }]);
+      happens('post.updated', { postId: id, authorId: server.me.id });
+    }
+    return ok({ post: postAnswer(findPost(id)!) });
+  },
+  'DELETE /api/posts/:id': ({ id }) => {
+    const refused = notYours(findPost(id), 'Post');
+    if (refused) return refused;
+    changePost(id, () => []);
+    happens('post.deleted', { postId: id, authorId: server.me.id });
+    return ok({ ok: true });
+  },
+
+  'GET /api/posts/:id/comments': ({ id }) => noPost(id) ?? ok({ comments: commentsOf(id) }),
+  'POST /api/posts/:id/comments': ({ id, body }) => {
+    const refused = noPost(id);
+    if (refused) return refused;
+    if (!['text', 'audio', 'gif'].includes(body.type)) return refuse(400, 'Invalid comment type');
+    const list = server.comments[id] ?? [];
+    const asAnswer = (commentId: string) => ({ comment: commentsOf(id).find((c) => c.id === commentId) });
+    const before = sentBefore(list, body.clientId);
+    if (before) return ok(asAnswer(before.id));
+
+    const isVoice = body.type === 'audio';
+    const text = body.type === 'text' ? words(body.text, 600) : undefined;
+    if (body.type === 'text' && !text) return refuse(400, 'Comment text cannot be empty');
+    if (isVoice && !(body.audioDurationSec >= 1 && body.audioDurationSec <= 60)) {
+      return refuse(400, 'Audio comment must be 1 to 60 seconds');
+    }
+    const audio = isVoice ? fileOf(body.audioKey, 'audio') : {};
+    if (isVoice && !audio.url) return audio.refused ?? refuse(400, 'Voice comment has no recording');
+
+    const target = list.filter(isKnown).find((c) => c.id === body.replyToCommentId);
+    const created = {
+      id: newId('new'),
+      authorId: server.me.id,
+      type: body.type,
+      text,
+      replyToCommentId: target && (target.replyToCommentId ?? target.id),
+      answers: target?.id,
+      audioUrl: audio.url,
+      audioDurationSec: isVoice ? Math.round(body.audioDurationSec) : undefined,
+      audioBars: isVoice ? (body.audioBars ?? [30, 60, 80, 50, 70, 40]) : undefined,
+      gif: body.type === 'gif' ? body.gif : undefined,
+      createdAt: Date.now(),
+      clientId: body.clientId,
+    };
+    server.comments[id] = [...list, created];
+    happens('post.comments', { postId: id, authorId: findPost(id)!.authorId });
+    return ok(asAnswer(created.id), 201);
+  },
+  'DELETE /api/posts/:id/comments/:other': ({ id, other }) => {
+    const refused = notYours(server.comments[id]?.find((c) => c.id === other), 'Comment');
+    if (refused) return refused;
+    server.comments[id] = server.comments[id].filter((c) => c.id !== other);
+    happens('post.comments', { postId: id, authorId: findPost(id)!.authorId });
+    return ok({ ok: true, commentCount: commentsOf(id).length });
+  },
+
+  'GET /api/prompt/today': () => {
+    const scheduler = { enabled: true, startHour: 9, endHour: 21, awakeHoursLabel: '9 AM – 9 PM', todayState: 'triggered' };
+    if (!server.prompt) return ok({ prompt: null, scheduler });
+    const { id, question, windowMinutes, secondsRemaining, answeredBy = [] } = server.prompt;
+    const nameOf = (userId: string) => known(userId)?.displayName ?? '';
+    return ok({
+      prompt: {
+        id,
+        question,
+        windowMinutes,
+        secondsRemaining,
+        locked: isLocked(),
+        answeredBy: [...new Set<string>([...promptAnswers().map((r) => r.authorId), ...answeredBy])].sort((a, b) =>
+          nameOf(a).localeCompare(nameOf(b))
+        ),
+        responses: isLocked() ? [] : promptAnswers().map(promptAnswer),
+      },
+      scheduler,
+    });
+  },
+  'POST /api/prompt/:id/responses': ({ id, body }) => {
+    const { prompt } = server;
+    if (!prompt || prompt.id !== id) return refuse(404, 'Daily prompt not found');
+    if (prompt.secondsRemaining <= 0) return refuse(410, 'The 10 minutes are up, so answers are closed');
+    if (!['photo', 'video'].includes(body.mediaType)) return refuse(400, 'Daily prompt accepts live photo or video only');
+    const picture = fileOf(body.mediaKey, 'photo');
+    const video = fileOf(body.videoKey, 'video');
+    const mine = promptAnswers().find((r) => r.authorId === server.me.id);
+    if (mine) {
+      const isSame = body.mediaType === 'video' ? video.url === mine.videoUrl : picture.url === mine.mediaUrl;
+      return isSame ? ok({ response: promptAnswer(mine) }) : refuse(409, 'You already answered today’s prompt');
+    }
+    const refused = picture.refused ?? video.refused;
+    if (refused) return refused;
+    if (!picture.url && !video.url) return refuse(400, 'Verified camera photo or video is required');
+    const created = {
+      id: newId('a'),
+      authorId: server.me.id,
+      mediaType: body.mediaType,
+      mediaUrl: picture.url ?? video.url,
+      videoUrl: video.url,
+      durationSec: body.mediaType === 'video' ? wholeSeconds(body.durationSec) : undefined,
+      createdAt: Date.now(),
+      visualReplies: [],
+    };
+    server.prompt = { ...prompt, responses: [created, ...(prompt.responses ?? [])] };
+    markRead((n) => n.kind === 'daily_prompt');
+    happens('prompt.answers', { promptId: id, authorId: server.me.id });
+    return ok({ response: promptAnswer(created) }, 201);
+  },
+  'DELETE /api/prompt/responses/:id': ({ id }) => {
+    const refused = notYours(promptAnswers().find((r) => r.id === id), 'Prompt answer');
+    if (refused) return refused;
+    changeAnswers((r) => (r.id === id ? [] : [r]));
+    happens('prompt.answers', { promptId: server.prompt!.id, authorId: server.me.id });
+    return ok({ ok: true, canAnswerAgain: server.prompt!.secondsRemaining > 0 });
+  },
+  'POST /api/prompt/responses/:id/replies': ({ id, body }) => {
+    const answer = promptAnswers().find((r) => r.id === id);
+    if (!answer) return refuse(404, "This answer isn't available any more.");
+    if (isLocked()) return refuse(403, "Answer today's prompt first, then you can reply");
+    if (!['photo', 'video'].includes(body.mediaType)) return refuse(400, 'Prompt replies must be a photo or video');
+    const before = sentBefore(answer.visualReplies ?? [], body.clientId);
+    if (before) return ok({ reply: promptReply(before) });
+    const picture = fileOf(body.mediaKey, 'photo');
+    const video = fileOf(body.videoKey, 'video');
+    const refused = picture.refused ?? video.refused;
+    if (refused) return refused;
+    if (!picture.url && !video.url) return refuse(400, 'Verified camera photo or video is required');
+    const created = {
+      id: newId('v'),
+      authorId: server.me.id,
+      mediaType: body.mediaType,
+      mediaUrl: picture.url ?? video.url,
+      videoUrl: video.url,
+      createdAt: Date.now(),
+      clientId: body.clientId,
+    };
+    changeAnswers((r) => [r.id === id ? { ...r, visualReplies: [...(r.visualReplies ?? []), created] } : r]);
+    happens('prompt.answers', { promptId: server.prompt!.id, authorId: answer.authorId });
+    return ok({ reply: promptReply(created) }, 201);
+  },
+  'DELETE /api/prompt/replies/:id': ({ id }) => {
+    const isIt = (v: Seed) => v.id === id;
+    const answer = promptAnswers().find((r) => r.visualReplies?.some(isIt));
+    const refused = notYours(answer?.visualReplies.find(isIt), 'Prompt reply');
+    if (refused) return refused;
+    changeAnswers((r) => [{ ...r, visualReplies: (r.visualReplies ?? []).filter((v: Seed) => !isIt(v)) }]);
+    happens('prompt.answers', { promptId: server.prompt!.id, authorId: answer!.authorId });
+    return ok({ ok: true });
+  },
+
+  'POST /api/media/upload': ({ body }) => {
+    if (!['photo', 'video', 'audio'].includes(body.kind)) return refuse(400, 'Invalid media kind');
+    if (!body.dataBase64) return refuse(400, 'Missing media data');
+    const mediaKey = newId('file');
+    server.uploads[mediaKey] = body.kind;
+    const sizeBytes = atob(body.dataBase64).length;
+    const { proxyDataUrl } = body;
+    return ok({ mediaKey, mediaUrl: `/media/${mediaKey}`, proxyDataUrl, sizeBytes, authSource: 'bits-camera' }, 201);
+  },
+
+  'GET /api/notifications': () => ok({ unread: server.unread, notifications: server.activity.map(activityAnswer) }),
+  'POST /api/notifications/read': ({ body: { ids, postId, all } }) => {
+    if (all !== true && typeof postId !== 'string' && !Array.isArray(ids)) {
+      return refuse(400, 'Say which notifications were read');
+    }
+    markRead((n) => all === true || ids?.includes(n.id) || activityAnswer(n).targetPostId === postId);
+    return ok({ unread: server.unread });
+  },
+  'GET /api/notifications/prefs': () => ok({ prefs: server.prefs, postsOffFor: [] }),
+  'PATCH /api/notifications/prefs': ({ body }) => {
+    server.prefs = { ...server.prefs, ...body };
+    return ok({ prefs: server.prefs });
+  },
+  'GET /api/push/devices': ({ query }) => {
+    const nothing = { id: null, label: null, lastOkAt: null, lastError: null, lastErrorAt: null, testOkAt: null };
+    const here = /^[a-f0-9]{16}$/.test(query.get('here') ?? '') ? { on: false, mine: false, ...nothing } : null;
+    return ok({ devices: [], here });
+  },
+  'POST /api/push/unsubscribe': () => ok({ removed: false }),
+
+  'GET /api/live': ({ query }) => {
+    const [boot, since] = query.get('since')?.split(':') ?? [];
+    const reset = boot !== undefined && boot !== 'b';
+    return ok({
+      unread: server.unread,
+      bootId: 'b',
+      version: '1',
+      seq: server.events.length,
+      reset,
+      events: boot === undefined || reset ? [] : server.events.filter((e) => e.seq > Number(since)),
+    });
+  },
+};
+
+/** Which route a request belongs to, with the parts of its address. */
+function find(method: string, path: string) {
+  for (const route of Object.keys(routes)) {
+    const [wanted, pattern] = route.split(' ');
+    const match = wanted === method && path.match(new RegExp(`^${pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)')}$`));
+    if (match) return { route, id: '', other: '', ...match.groups };
+  }
+  return null;
+}
+
+/** Every route that was asked for, so the comparison with the real server can tell what it left out. */
+export const asked = new Set<string>();
+
+const OPEN_TO_ALL = ['/healthz', '/api/auth/login', '/api/auth/logout'];
+
+export function ask(method: string, url: string, body: Record<string, any> = {}): Answer {
+  const { pathname, searchParams } = new URL(url, 'http://stand.in');
+  if (!server.signedIn && !OPEN_TO_ALL.includes(pathname)) return refuse(401, 'Authentication required');
+  const found = find(method, pathname);
+  if (!found) return { status: 404, body: undefined };
+  asked.add(found.route);
+  const [id, other] = [found.id, found.other].map(decodeURIComponent);
+  return routes[found.route]({ id, other, query: searchParams, body });
+}
