@@ -48,10 +48,7 @@ export const OpenInvitesSheet: React.FC<{ onClose: () => void }> = ({ onClose })
                   <div className="flex-1 min-w-0">
                     <p className="text-[14.5px] font-semibold truncate">Made {madeOn(invite)}</p>
                     <p className="text-[12.5px] text-[var(--label-secondary)]">
-                      {invite.uses === 0
-                        ? 'Not used yet'
-                        : `Used by ${invite.uses} ${invite.uses === 1 ? 'person' : 'people'}`}{' '}
-                      · ends {timeLeft(invite.expiresAt)}
+                      {usedBy(invite)} · ends {timeLeft(invite.expiresAt)}
                     </p>
                   </div>
                   <button
@@ -82,8 +79,8 @@ export const OpenInvitesSheet: React.FC<{ onClose: () => void }> = ({ onClose })
           title={cancelling === 'all' ? 'Cancel all invites?' : 'Cancel this invite?'}
           text={
             cancelling === 'all'
-              ? 'The links stop working. People who already used them stay your friends.'
-              : 'The link stops working. People who already used it stay your friends.'
+              ? `The links stop working. ${losePlace(items ?? [])}People who already used them stay your friends.`
+              : `The link stops working. ${losePlace([cancelling])}People who already used it stay your friends.`
           }
           confirmLabel={cancelling === 'all' ? `Cancel ${count} invites` : 'Cancel invite'}
           cancelLabel="Keep"
@@ -102,6 +99,23 @@ export const OpenInvitesSheet: React.FC<{ onClose: () => void }> = ({ onClose })
     </>
   );
 };
+
+const people = (count: number) => (count === 1 ? '1 person' : `${count} people`);
+
+/** What the end of these invites means for those who have not joined yet. Empty when nobody waits. */
+export function losePlace(invites: OpenInvite[]): string {
+  const waiting = invites.reduce((sum, invite) => sum + invite.waiting, 0);
+  if (waiting === 0) return '';
+  const link = invites.length === 1 ? 'it' : 'them';
+  return `${people(waiting)} ${waiting === 1 ? 'is' : 'are'} waiting to join with ${link} and ${
+    waiting === 1 ? 'loses' : 'lose'
+  } their place. `;
+}
+
+function usedBy({ uses, waiting }: OpenInvite): string {
+  if (uses === 0) return waiting === 0 ? 'Not used yet' : `${people(waiting)} waiting to join`;
+  return `Used by ${people(uses)}${waiting === 0 ? '' : `, ${waiting} waiting to join`}`;
+}
 
 const madeOn = (invite: OpenInvite) =>
   new Date(invite.createdAt).toLocaleDateString('en-US', { month: 'long', day: 'numeric' });

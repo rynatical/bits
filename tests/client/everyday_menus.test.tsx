@@ -319,13 +319,14 @@ describe('FriendMenu', () => {
 
 describe('OpenInvitesSheet', () => {
   // The server gives every link the same label, so the day is what tells them apart
-  const invite = (code: string, day: string, uses: number) => ({
+  const invite = (code: string, day: string, uses: number, waiting = 0) => ({
     code,
     label: 'Connected in person via NFC',
     url: `https://bits.example/connect/${code}`,
     path: `/connect/${code}`,
     uses,
     maxUses: 25,
+    waiting,
     createdAt: new Date(`${day} 2026 12:00`).getTime(),
     expiresAt: Date.now() + 5 * 24 * 3600_000,
   });
@@ -341,6 +342,29 @@ describe('OpenInvitesSheet', () => {
     expect(screen.queryByText(/NFC/)).toBeNull(); // nobody used this one, in person or otherwise
     expect(screen.getByText('Not used yet · ends in 5 days')).toBeInTheDocument();
     expect(screen.getByText('Used by 3 people · ends in 5 days')).toBeInTheDocument();
+  });
+
+  it('says how many people wait to join with an invite, and never that nobody used it', async () => {
+    await open(invite('a', 'March 2', 0, 1), invite('b', 'March 9', 0, 4), invite('c', 'March 12', 3, 2));
+    expect(screen.getByText('1 person waiting to join · ends in 5 days')).toBeInTheDocument();
+    expect(screen.getByText('4 people waiting to join · ends in 5 days')).toBeInTheDocument();
+    expect(screen.getByText('Used by 3 people, 2 waiting to join · ends in 5 days')).toBeInTheDocument();
+    expect(screen.queryByText(/Not used yet/)).toBeNull();
+  });
+
+  it.each([
+    ['Cancel the invite made March 2', 'The link stops working. 1 person is waiting to join with it and loses their place.'],
+    ['Cancel the invite made March 9', 'The link stops working. 4 people are waiting to join with it and lose their place.'],
+    ['Cancel all', 'The links stop working. 5 people are waiting to join with them and lose their place.'],
+  ])('says that people who wait lose their place, before anything is cancelled: %s', async (button, words) => {
+    const one = vi.spyOn(bitsApi, 'cancelInvite');
+    const all = vi.spyOn(bitsApi, 'cancelAllInvites');
+    await open(invite('a', 'March 2', 0, 1), invite('b', 'March 9', 2, 4));
+    tap(button);
+    expect(screen.getByRole('alertdialog')).toHaveTextContent(words);
+    tap('Keep');
+    expect(one).not.toHaveBeenCalled();
+    expect(all).not.toHaveBeenCalled();
   });
 
   it('cancels one after asking, and removes only that one', async () => {
