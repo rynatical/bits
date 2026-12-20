@@ -1,7 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { ChevronDown, Copy, Eye, EyeOff, Pencil, Scissors, Trash2, Volume2, VolumeX } from 'lucide-react';
-import { playDetentClick } from '../utils/sound';
+import { ChevronDown, Copy, Eye, EyeOff, Pencil, Plus, Scissors, Trash2, Volume2, VolumeX } from 'lucide-react';
+import { playDetentClick, playSoftTap } from '../utils/sound';
 import { ClipStrip } from './ClipStrip';
 import { snapSec, StudioTrack } from './timeline';
 
@@ -249,19 +249,25 @@ export const TrimBar: React.FC<TrimBarProps> = React.memo(
       onPointerCancel: cancelDrag,
     });
 
+    const isMain = track.kind === 'main';
     const grip = (mode: 'start' | 'end') => (
       <div
         {...handlers(mode)}
         data-grip={mode}
+        aria-label={mode === 'start' ? 'Trim start' : 'Trim end'}
         className={`relative h-full w-[19px] flex items-center justify-center shrink-0 cursor-ew-resize touch-none after:absolute after:-inset-y-[6px] ${
-          isCut[mode] ? 'bg-black/65' : 'bg-black/32'
+          isCut[mode]
+            ? 'bg-black/65'
+            : isMain
+              ? 'bg-[#9ab38e]/30'
+              : 'bg-black/38'
         } ${
           mode === 'start'
-            ? 'rounded-l-[8px] after:-left-[16px] after:right-0 @min-[128px]:after:-right-2.5'
-            : 'rounded-r-[8px] after:-right-[16px] after:left-0 @min-[128px]:after:-left-2.5'
+            ? `rounded-l-[8px] border-r ${isMain ? 'border-[#9ab38e]/45' : 'border-white/15'} after:-left-[16px] after:right-0 @min-[128px]:after:-right-2.5`
+            : `rounded-r-[8px] border-l ${isMain ? 'border-[#9ab38e]/45' : 'border-white/15'} after:-right-[16px] after:left-0 @min-[128px]:after:-left-2.5`
         }`}
       >
-        <span className="w-[2.5px] h-4 rounded-full bg-white/85" />
+        <span className={`w-[3px] h-4 rounded-full ${isMain ? 'bg-[#f2ede3]' : 'bg-white/90'}`} />
       </div>
     );
 
@@ -342,6 +348,14 @@ interface TrackRowProps extends TrimBarProps {
   name: string;
   expanded: boolean;
   canSplit?: boolean;
+  /** False only when this is the sole main clip in the project. */
+  canRemove?: boolean;
+  /** Optional + button rendered at the end of the last row in each layer group. */
+  onAppend?: () => void;
+  appendLabel?: string;
+  appendDisabled?: boolean;
+  /** Keeps the right-side column aligned across rows when some rows show a + button. */
+  reserveAppendSpace?: boolean;
   onToggleExpanded: () => void;
   onToggleHidden: () => void;
   onDuplicate?: () => void;
@@ -360,6 +374,11 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(
     name,
     expanded,
     canSplit,
+    canRemove = true,
+    onAppend,
+    appendLabel,
+    appendDisabled,
+    reserveAppendSpace = false,
     onToggleExpanded,
     onToggleHidden,
     onDuplicate,
@@ -379,6 +398,8 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(
     }, [expanded]);
 
     const isSound = track.kind === 'sound';
+    const isMain = track.kind === 'main';
+    const hasMenu = !isMain || canRemove;
     // The touch area is measured from inside the border, so it reaches out 3 px for 44 in all.
     const badge = `relative after:absolute after:-inset-y-[3px] after:-left-px after:-right-[5px] h-10 w-[54px] rounded-[10px] text-[10.5px] font-bold flex items-center justify-center gap-0.5 px-1 border shrink-0 transition-colors ${
       expanded ? 'border-white/55' : 'border-transparent'
@@ -392,7 +413,7 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(
     return (
       <div ref={rowRef} className="space-y-1.5">
         <div className="flex items-center gap-1.5">
-          {track.kind === 'main' ? (
+          {!hasMenu ? (
             <span className={badge}>{name}</span>
           ) : (
             <motion.button
@@ -410,6 +431,24 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(
             </motion.button>
           )}
           <TrimBar {...bar} />
+          {onAppend ? (
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.9 }}
+              disabled={bar.locked || appendDisabled}
+              onClick={() => {
+                playSoftTap();
+                onAppend();
+              }}
+              aria-label={appendLabel ?? `Add to ${name}`}
+              title={appendLabel ?? `Add to ${name}`}
+              className="tap-area h-10 w-9 rounded-[10px] bg-white/10 border border-white/12 text-[#9ab38e] flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-30"
+            >
+              <Plus className="w-4 h-4 stroke-[2.5]" aria-hidden />
+            </motion.button>
+          ) : (
+            reserveAppendSpace && <span className="w-9 shrink-0" aria-hidden="true" />
+          )}
         </div>
 
         <AnimatePresence initial={false}>
@@ -423,15 +462,17 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(
             >
               <div className="rounded-[14px] bg-white/[0.06] border border-white/10 p-2 space-y-2">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={onToggleHidden}
-                    aria-label={hideLabel}
-                    className={`${pill} bg-white/12 text-white`}
-                  >
-                    <HideIcon className={`w-3.5 h-3.5 ${track.hidden ? 'text-[var(--warm-accent-dark)]' : ''}`} />
-                    <span aria-hidden="true">{hideShort}</span>
-                  </button>
+                  {!isMain && (
+                    <button
+                      type="button"
+                      onClick={onToggleHidden}
+                      aria-label={hideLabel}
+                      className={`${pill} bg-white/12 text-white`}
+                    >
+                      <HideIcon className={`w-3.5 h-3.5 ${track.hidden ? 'text-[var(--warm-accent-dark)]' : ''}`} />
+                      <span aria-hidden="true">{hideShort}</span>
+                    </button>
+                  )}
                   {onSplit && (
                     <button
                       type="button"
@@ -466,15 +507,17 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(
                       <span>Edit</span>
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={onRemove}
-                    aria-label="Remove"
-                    className={`${pill} bg-red-500/20 text-red-300 ml-auto`}
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Remove</span>
-                  </button>
+                  {canRemove && (
+                    <button
+                      type="button"
+                      onClick={onRemove}
+                      aria-label="Remove"
+                      className={`${pill} bg-red-500/20 text-red-300 ml-auto`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Remove</span>
+                    </button>
+                  )}
                 </div>
 
                 {isSound && (

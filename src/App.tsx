@@ -35,6 +35,7 @@ import {
   EditAvatarSheet,
   FeedCard,
   FriendMenu,
+  GifMakerSheet,
   NfcConnectSheet,
   OpenInvitesSheet,
   PostMenu,
@@ -57,6 +58,7 @@ import {
   getPaletteById,
 } from './theme';
 import {
+  CommentGif,
   ComposeContext,
   DailyPrompt,
   FeedPost,
@@ -391,6 +393,8 @@ export function App() {
   const [showAvatarSheet, setShowAvatarSheet] = useState(false);
   const [composeContext, setComposeContext] = useState<ComposeContext | null>(null);
   const [studioSession, setStudioSession] = useState<StudioSession | null>(null);
+  const [savedGifs, setSavedGifs] = useState<CommentGif[]>([]);
+  const [gifMakerPost, setGifMakerPost] = useState<FeedPost | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   /** Asked over everything, before something is lost */
   const [question, setQuestion] = useState<Question | null>(null);
@@ -465,6 +469,7 @@ export function App() {
       prev.filter((s) => (s.postId !== undefined ? isKnownPost(s.postId) : circle.has(s.friendId)))
     );
     setCommentsPostId((prev) => (prev && isKnownPost(prev) ? prev : null));
+    setGifMakerPost((prev) => (prev && isKnownPost(prev.id) ? prev : null));
     setDailyPrompt(
       (prev) =>
         prev && {
@@ -613,14 +618,16 @@ export function App() {
     async (user: ApiUser) => {
       openDrafts(user.id);
       outbox.open(user.id);
-      const [page, { prefs }] = await Promise.all([
+      const [page, { prefs }, gifsRes] = await Promise.all([
         bitsApi.getFeed(null, FEED_PAGE),
         bitsApi.getNotifPrefs(),
+        bitsApi.getSavedGifs().catch(() => ({ gifs: [] as CommentGif[] })),
         loadCircle(user),
         loadPrompt(),
       ]);
       applyNewestPage(page);
       setNotifPrefs(prefs);
+      setSavedGifs(gifsRes.gifs ?? []);
       lastRefreshRef.current = Date.now();
     },
     [loadCircle, loadPrompt, applyNewestPage, outbox]
@@ -675,6 +682,8 @@ export function App() {
     setUnread(0);
     setComposeContext(null);
     setStudioSession(null);
+    setSavedGifs([]);
+    setGifMakerPost(null);
     forget();
     setNotifPrefs(DEFAULT_PREFS);
     setDailyPrompt(null);
@@ -1709,6 +1718,43 @@ export function App() {
     menu?.postId !== undefined ? posts.find((p) => p.id === menu.postId) ?? openedPosts[menu.postId] : null;
   const menuFriend = menu?.friendId !== undefined ? friendsMap[menu.friendId] : null;
 
+  const handleOpenGifMaker = useCallback((post: FeedPost) => {
+    if (!post.videoUrl) return;
+    setGifMakerPost(post);
+  }, []);
+
+  const handleGifCreated = useCallback(
+    (gif: CommentGif, openComments: boolean) => {
+      const targetPost = gifMakerPost;
+      setSavedGifs((prev) => [gif, ...prev.filter((g) => g.id !== gif.id)]);
+      setGifMakerPost(null);
+      if (openComments && targetPost) {
+        outbox.attach(targetPost.id, { type: 'gif', gif });
+        void handleOpenComments(targetPost);
+      } else {
+        showToast('Saved to My GIFs');
+      }
+    },
+    [gifMakerPost, outbox, handleOpenComments, showToast]
+  );
+
+  const handleDeleteSavedGif = useCallback(
+    (gifId: string) => {
+      setSavedGifs((prev) => prev.filter((g) => g.id !== gifId));
+      void bitsApi
+        .deleteSavedGif(gifId)
+        .then(() => showToast('Removed from My GIFs'))
+        .catch(() => {
+          void bitsApi
+            .getSavedGifs()
+            .then(({ gifs }) => setSavedGifs(gifs))
+            .catch(() => {});
+          showToast('Could not remove GIF');
+        });
+    },
+    [showToast]
+  );
+
   const hasSheetOpen =
     showNfcSheet ||
     showInvites ||
@@ -1716,6 +1762,7 @@ export function App() {
     showAccount !== null ||
     Boolean(menuPost ?? menuFriend) ||
     composeContext !== null ||
+    gifMakerPost !== null ||
     showSettingsSheet ||
     showAvatarSheet ||
     promptCaptureCtx !== null ||
@@ -2099,6 +2146,7 @@ export function App() {
                         onOpenComments={handleOpenComments}
                         onOpenOriginalPost={handleOpenOriginalPost}
                         onStartVideoReply={handleStartVideoReply}
+                        onMakeGif={handleOpenGifMaker}
                         onOpenMenu={openPostMenu}
                         onShowToast={showToast}
                       />
@@ -2166,6 +2214,7 @@ export function App() {
                           onOpenComments={handleOpenComments}
                           onOpenOriginalPost={handleOpenOriginalPost}
                           onStartVideoReply={handleStartVideoReply}
+                          onMakeGif={handleOpenGifMaker}
                           onOpenMenu={openPostMenu}
                           onShowToast={showToast}
                         />
@@ -2378,6 +2427,7 @@ export function App() {
                       onOpenComments={handleOpenComments}
                       onOpenOriginalPost={handleOpenOriginalPost}
                       onStartVideoReply={handleStartVideoReply}
+                      onMakeGif={handleOpenGifMaker}
                       onOpenMenu={openPostMenu}
                       onShowToast={showToast}
                     />
@@ -2472,6 +2522,23 @@ export function App() {
 
         {/* Hidden 80% Comments Sheet (Lazily Loaded + @Mentions + Official GIPHY/KLIPY Keyboard) */}
         <AnimatePresence>
+          {gifMakerPost && (
+            <GifMakerSheet
+              key={gifMakerPost.id}
+              post={gifMakerPost}
+              authorName={
+                friendsMap[gifMakerPost.authorId]?.isYou
+                  ? 'You'
+                  : friendsMap[gifMakerPost.authorId]?.firstName ?? 'Friend'
+              }
+              onCreated={handleGifCreated}
+              onClose={() => setGifMakerPost(null)}
+              onShowToast={showToast}
+            />
+          )}
+        </AnimatePresence>
+
+        <AnimatePresence>
           {activeCommentsPost && (
             <CommentsSheet
               key={commentsOpening.key}
@@ -2490,6 +2557,14 @@ export function App() {
               friendsMap={friendsMap}
               currentUserId={currentUser.id}
               allowVideoReply
+              savedGifs={savedGifs}
+              onDeleteSavedGif={handleDeleteSavedGif}
+              onMakeGif={
+                activeCommentsPost.videoUrl &&
+                (activeCommentsPost.type === 'video' || activeCommentsPost.type === 'video-reply')
+                  ? () => handleOpenGifMaker(activeCommentsPost)
+                  : undefined
+              }
               onClose={() => setCommentsPostId(null)}
               onSelectFriend={handleSelectFriend}
               onOpenVideoReply={(replyPostId) => void handleOpenVideoReply(replyPostId)}

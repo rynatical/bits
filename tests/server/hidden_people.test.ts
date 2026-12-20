@@ -323,6 +323,9 @@ describe('People outside your circle', () => {
       await ask(person, 'GET /api/profile/avatar');
       await ask(person, 'DELETE /api/profile/avatar');
       await ask(person, 'GET /api/nfc/invites/:code/avatar', { code: invite });
+      await ask(person, 'GET /api/gifs');
+      await ask(person, 'POST /api/gifs', {}, { sourcePostId: quillsPost, mediaKey: photo, title: 'Clip' });
+      await ask(person, 'DELETE /api/gifs/:id', { id: 'gif_0000000000000000' });
       await ask(person, 'POST /api/media/upload', {}, { kind: 'photo', mimeType: 'image/png', dataBase64: 'AAAA' });
       if (who) expect(await askAboutThePrompt(person)).toMatchObject({ locked: true, answeredBy: [w.ben.id], responses: [] });
       else await askAboutThePrompt(person);

@@ -10,7 +10,7 @@ import type { MediaStorageManager } from './storage.ts';
 import { refuseTooLong } from './textLimits.ts';
 import type { LiveEventBus } from './updates.ts';
 
-type MediaTable = 'posts' | 'comments' | 'prompt_responses' | 'prompt_visual_replies';
+type MediaTable = 'posts' | 'comments' | 'prompt_responses' | 'prompt_visual_replies' | 'saved_gifs';
 
 const inside = (column: string, field: string) =>
   `CASE WHEN json_valid(${column}) THEN json_extract(${column}, '$.${field}') END`;
@@ -28,14 +28,16 @@ const MEDIA_COLUMNS: Record<MediaTable, string[]> = {
     inside('voice_memo_json', 'audioUrl'),
     inside('video_edit_json', 'secondLayerUrl'),
   ],
-  comments: [inside('audio_json', 'audioUrl')],
+  comments: [inside('audio_json', 'audioUrl'), inside('gif_json', 'mp4Url'), inside('gif_json', 'webpUrl')],
   prompt_responses: ['media_url', 'video_url'],
   prompt_visual_replies: ['media_url', 'video_url'],
+  saved_gifs: ['media_key', 'poster_key'],
 };
 
 /** Keys of the files these rows use, as long as they belong to the person who wrote the row. */
 export function mediaOf(db: DatabaseSync, table: MediaTable, where: string, ...params: string[]): string[] {
-  const refs = MEDIA_COLUMNS[table].map((column) => `SELECT author_id, ${column} AS ref FROM picked`);
+  const ownerCol = table === 'saved_gifs' ? 'owner_id' : 'author_id';
+  const refs = MEDIA_COLUMNS[table].map((column) => `SELECT ${ownerCol} AS author_id, ${column} AS ref FROM picked`);
   const rows = db
     .prepare(
       `WITH picked AS (SELECT * FROM ${table} WHERE ${where}), refs AS (${refs.join(' UNION ALL ')})

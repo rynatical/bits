@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useDragControls, useReducedMotion } from 'framer-motion';
 import { Loader2, Mic, Send, Smile, Trash2, Video, X } from 'lucide-react';
-import { Friend, Reply, VideoReplySummary } from '../types';
+import { CommentGif, Friend, Reply, VideoReplySummary } from '../types';
 import { AudioBubble, formatAudioTime } from './AudioBubble';
 import { Avatar } from './Avatar';
 import { CommentMenu } from './CommentMenu';
@@ -42,6 +42,9 @@ interface CommentsSheetProps {
   friendsMap: Record<string, Friend>;
   currentUserId?: string;
   allowVideoReply?: boolean;
+  savedGifs?: CommentGif[];
+  onDeleteSavedGif?: (gifId: string) => void;
+  onMakeGif?: () => void;
   onClose: () => void;
   onSelectFriend: (friendId: string) => void;
   onOpenVideoReply?: (postId: string) => void;
@@ -76,6 +79,9 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
   friendsMap,
   currentUserId,
   allowVideoReply = true,
+  savedGifs = [],
+  onDeleteSavedGif,
+  onMakeGif,
   onClose,
   onSelectFriend,
   onOpenVideoReply,
@@ -89,7 +95,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
   const [showGifDrawer, setShowGifDrawer] = useState(false);
   const [menuFor, setMenuFor] = useState<Reply | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const gifsAvailable = gifProvider() !== null;
+  const gifsAvailable = gifProvider() !== null || savedGifs.length > 0 || Boolean(onMakeGif);
 
   const resolvedAuthorId = useMemo(
     () => currentUserId ?? Object.values(friendsMap).find((f) => f.isYou)?.id ?? 'you',
@@ -502,6 +508,19 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
           {showGifDrawer && (
             <SheetGuard onClose={() => setShowGifDrawer(false)}>
               <GifKeyboardDrawer
+                savedGifs={savedGifs}
+                onDeleteSavedGif={onDeleteSavedGif}
+                onMakeGifFromPost={
+                  onMakeGif
+                    ? () => {
+                        setShowGifDrawer(false);
+                        leave(() => {
+                          onClose();
+                          onMakeGif();
+                        });
+                      }
+                    : undefined
+                }
                 onSelectGif={(gif) => {
                   setShowGifDrawer(false);
                   outbox.attach(postId, { type: 'gif', gif });

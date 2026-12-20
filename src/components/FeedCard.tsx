@@ -7,6 +7,7 @@ import {
   MessageCircle,
   MoreHorizontal,
   Pause,
+  Sparkles,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -33,6 +34,8 @@ interface FeedCardProps {
   onOpenComments: (post: FeedPost) => void;
   onOpenOriginalPost?: (postId: string) => void;
   onStartVideoReply?: (post: FeedPost, authorName: string) => void;
+  /** Opens the GIF clipper for a video post. */
+  onMakeGif?: (post: FeedPost) => void;
   /** Only your own posts have a menu. */
   onOpenMenu?: (postId: string) => void;
   onShowToast: (message: string) => void;
@@ -63,6 +66,7 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
   onSelectFriend,
   onOpenComments,
   onOpenOriginalPost,
+  onMakeGif,
   onOpenMenu,
   onShowToast,
 }) => {
@@ -524,6 +528,21 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
           data-testid="card-actions"
           className="relative pt-1 flex items-center justify-end gap-2"
         >
+          {isVideo && !video.failed && onMakeGif && (
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.94 }}
+              onClick={() => {
+                playSoftTap();
+                onMakeGif(post);
+              }}
+              aria-label="Make a GIF from this video"
+              className={`tap-area h-10 px-3.5 rounded-full border-[0.5px] text-[13px] font-semibold flex items-center gap-1.5 cursor-pointer ${look.button}`}
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[var(--warm-accent-dark)]" aria-hidden />
+              <span>GIF</span>
+            </motion.button>
+          )}
           <motion.button
             type="button"
             whileTap={{ scale: 0.94 }}

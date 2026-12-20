@@ -16,6 +16,8 @@ import {
   clampToFinished,
   createProject,
   finishedSec,
+  mainAt,
+  mainRange,
   mainTrack,
   mediaTimeAt,
   newId,
@@ -180,6 +182,16 @@ export class StudioEngine {
     return { sourceId, sourceSec: source.durationSec };
   }
 
+  /** Opens a clip or photo to append to the end of the main video layer (including its audio if present). */
+  async addMainClip(file: Blob): Promise<{ sourceId: string; durationSec: number; soundSec: number; soundLost: boolean }> {
+    const sourceId = newId('source');
+    const source = await this.keep(sourceId, file);
+    const sound: ClipSoundState = source.photo ? { is: 'none' } : await this.mixer.addClipSound(sourceId, source, file);
+    if (this.disposed) throw new Error('closed');
+    const soundSec = sound.is === 'kept' ? (sound.endsSec ?? source.durationSec) : 0;
+    return { sourceId, durationSec: source.durationSec, soundSec, soundLost: sound.is === 'lost' };
+  }
+
   /**
    * The one way for a file into an edit. The finished video is signed as made in bits, so nothing gets
    * in here that could not be shared by itself.
@@ -296,7 +308,7 @@ export class StudioEngine {
   private draw(t: number): boolean {
     if (!this.project) return false;
     const overlay = overlayAt(this.project, t);
-    const main = mainTrack(this.project);
+    const main = mainAt(this.project, t);
     if (!this.pictureOf(main)) return false;
     // What was cut off is never shown, not even for a moment.
     if (this.origin !== null && this.layers.get(main.id)?.isPast(mediaTimeAt(main, main.end))) return false;
@@ -312,7 +324,8 @@ export class StudioEngine {
     if (!project || this.startingTurn === this.turn) return;
     try {
       const playing = this.origin !== null;
-      const end = mainTrack(project).end;
+      const range = mainRange(project);
+      const end = range.end;
       const heard = this.now();
       const shown = this.shownNow();
       const ended = playing && Math.min(heard, shown) >= end;
@@ -343,7 +356,7 @@ export class StudioEngine {
         this.making.finish();
       } else if (this.loops) {
         this.halt();
-        this.position = mainTrack(project).start;
+        this.position = range.start;
         void this.play();
       } else {
         this.pause();
@@ -364,7 +377,7 @@ export class StudioEngine {
     this.startingTurn = turn;
     const project = this.project!;
     const t = this.position;
-    const main = mainTrack(project);
+    const main = mainAt(project, t);
     const mainLayer = this.layers.get(main.id);
     const onNow = project.tracks.filter((track) => this.layers.has(track.id) && t >= track.start && t < track.end);
     await Promise.all(onNow.map((track) => this.layers.get(track.id)!.hold(mediaTimeAt(track, t))));
@@ -404,8 +417,8 @@ export class StudioEngine {
   async play(options: { silent?: boolean; loop?: boolean } = {}): Promise<number | null> {
     if (!this.project || this.making) return null;
     const turn = ++this.turn;
-    const main = mainTrack(this.project);
-    if (this.position >= main.end - 0.1) this.position = main.start;
+    const range = mainRange(this.project);
+    if (this.position >= range.end - 0.1) this.position = range.start;
     this.loops = options.loop ?? true;
     this.mixer.prepare(soundCues(this.project, this.position));
     this.events.onPlaying(true);
@@ -463,10 +476,10 @@ export class StudioEngine {
     if (!tryFast && !canRecord) throw new MakeError('failed');
     this.pause();
     const returnTo = this.position;
-    const main = mainTrack(project);
+    const range = mainRange(project);
     const length = finishedSec(project);
     const turn = ++this.turn;
-    this.mixer.prepare(soundCues(project, main.start));
+    this.mixer.prepare(soundCues(project, range.start));
 
     let settle!: { resolve: () => void; reject: (err: MakeError) => void };
     const played = new Promise<void>((resolve, reject) => (settle = { resolve, reject }));
@@ -524,7 +537,7 @@ export class StudioEngine {
       this.mixer.setSpeaker(false);
       // Needed at the end; without it there is no way to tell whether the file turned out whole.
       const { isWhole, tidyVideoFile } = await import('./tidyFile');
-      const posterUrl = await Promise.race([this.posterAt(main.start), played.then(() => '')]);
+      const posterUrl = await Promise.race([this.posterAt(range.start), played.then(() => '')]);
       // Only now: whatever the canvas showed when its stream began would be the file's first frame.
       take.picture = this.canvas.captureStream(30);
       const stream = new MediaStream([...take.picture.getVideoTracks(), capture.track]);
@@ -545,7 +558,7 @@ export class StudioEngine {
         lastT = t;
         const hasNoPicture = performance.now() - this.lastDrawn > NO_PICTURE_MS && !this.making?.inDoubt;
         if (stuckFor > 12 || hasNoPicture) settle.reject(new MakeError('failed'));
-        options.onProgress(Math.min(1, Math.max(0, (t - main.start) / length)));
+        options.onProgress(Math.min(1, Math.max(0, (t - range.start) / length)));
       }, 250);
       await played;
       window.clearInterval(watch);

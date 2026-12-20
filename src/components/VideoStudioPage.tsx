@@ -22,6 +22,7 @@ import { StudioPanel } from '../studio/StudioPanel';
 import { TextPanel } from '../studio/TextPanel';
 import {
   addTrack,
+  appendMainClip,
   BrokenPart,
   canSplitTrack,
   cutAtBreak,
@@ -31,10 +32,13 @@ import {
   formatClock,
   laneView,
   layersOverlap,
+  mainRange,
   mainTrack,
+  mainTracks,
   MAX_FINISHED_SEC,
   MAX_OVERLAYS,
   MAX_TEXT,
+  MIN_TRACK_SEC,
   moveTrack,
   newId,
   removeTrack,
@@ -215,7 +219,7 @@ const ScrubRow: React.FC<{
       >
         {Math.max(0, initialClamped - mainStart).toFixed(1)}s
       </span>
-      <div className="flex-1 flex items-center gap-2 px-5 min-w-0">
+      <div className="flex-1 flex items-center px-5 min-w-0">
         <input
           ref={inputRef}
           type="range"
@@ -228,8 +232,13 @@ const ScrubRow: React.FC<{
           onChange={(e) => onSeek(Number(e.target.value))}
           className="relative z-10 flex-1 accent-[var(--warm-accent-dark)] h-11 -my-2.5 cursor-pointer"
         />
-        <span className="text-[10.5px] font-mono text-white/55 tabular-nums shrink-0">{durationSec.toFixed(1)}s</span>
       </div>
+      <span
+        data-testid="studio-total-duration"
+        className="w-9 text-center text-[10.5px] font-mono text-white/55 tabular-nums shrink-0"
+      >
+        {durationSec.toFixed(1)}s
+      </span>
     </div>
   );
 });
@@ -282,6 +291,7 @@ const LiveVoiceRow: React.FC<{
         live
         onDrag={() => {}}
       />
+      <span className="w-9 shrink-0" aria-hidden="true" />
     </div>
   );
 });
@@ -344,6 +354,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const mainClipInputRef = useRef<HTMLInputElement>(null);
   const tracksContainerRef = useRef<HTMLDivElement>(null);
   const textTimingRef = useRef<HTMLDivElement>(null);
   const engineRef = useRef<StudioEngine | null>(null);
@@ -619,7 +630,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
           sourceSec,
           offset: skipSec,
           start: take.startSec,
-          end: Math.min(mainTrack(p).end, take.startSec + sourceSec - skipSec),
+          end: Math.min(mainRange(p).end, take.startSec + sourceSec - skipSec),
           hidden: false,
           volume: 1,
         })
@@ -672,10 +683,59 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
     }
   };
 
+  const addEndClip = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const input = e.target;
+    const picked = input.files?.[0];
+    const engine = engineRef.current;
+    const current = projectRef.current;
+    if (!picked || !engine || !current) return;
+    if (MAX_FINISHED_SEC - finishedSec(current) < MIN_TRACK_SEC) {
+      onShowToast(`Videos can be up to ${MAX_FINISHED_SEC} seconds. Trim a clip to make room.`);
+      input.value = '';
+      return;
+    }
+    engine.pause();
+    setAdding(true);
+    try {
+      const { sourceId, durationSec, soundSec, soundLost } = await engine.addMainClip(picked);
+      if (engineRef.current !== engine) return;
+      let added: StudioTrack | null = null;
+      let trimmedToFit = false;
+      edit((p) => {
+        const remaining = MAX_FINISHED_SEC - finishedSec(p);
+        const res = appendMainClip(p, { sourceId, durationSec, soundSec });
+        added = res.track;
+        if (res.track && Number.isFinite(durationSec) && durationSec > remaining + 0.05) {
+          trimmedToFit = true;
+        }
+        return res.project;
+      });
+      if (!added) {
+        onShowToast(`Videos can be up to ${MAX_FINISHED_SEC} seconds. Trim a clip to make room.`);
+      } else {
+        engine.seek((added as StudioTrack).start);
+        if (soundLost) {
+          onShowToast('Added to the end without its sound.');
+        } else if (trimmedToFit) {
+          onShowToast(`Added to the end, trimmed to fit ${MAX_FINISHED_SEC} seconds.`);
+        } else {
+          onShowToast('Added to the end.');
+        }
+      }
+    } catch (err) {
+      if (engineRef.current === engine) {
+        onShowToast(err instanceof RefusedFile ? err.message : "This phone can't open that file.");
+      }
+    } finally {
+      setAdding(false);
+      input.value = '';
+    }
+  };
+
   const addText = () => {
     const id = newId('text');
     edit((p) => {
-      const { start, end } = mainTrack(p);
+      const { start, end } = mainRange(p);
       const always = { hidden: false, sourceSec: Infinity, offset: 0 };
       return addTrack(p, { ...always, id, kind: 'text', label: 'Text', start, end, text: '', textY: TEXT_STARTS_AT });
     });
@@ -690,7 +750,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
     if (!current) return;
     const index = current.tracks.findIndex((t) => t.id === trackId);
     const track = current.tracks[index];
-    if (!track || track.kind === 'main') return;
+    if (!track || (track.kind === 'main' && mainTracks(current).length <= 1)) return;
     removeLockedRef.current = true;
     window.clearTimeout(removeLockTimerRef.current);
     removeLockTimerRef.current = window.setTimeout(() => {
@@ -793,7 +853,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
     label: track.kind === 'text' && track.text?.trim() ? `"${track.text.trim()}"` : track.label,
     view: heldView ?? laneView(p),
     held: heldView !== null,
-    kept: mainTrack(p),
+    kept: mainRange(p),
     peaks: track.kind === 'sound' && track.sourceId ? engineRef.current?.getWaveformPeaks?.(track.sourceId) ?? null : null,
     getSnapTargets: () =>
       projectRef.current ? snapPoints(projectRef.current, track.id, playheadRef.current) : [],
@@ -1053,7 +1113,11 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
   const cropRatio = screen && pictureFit({ width, height }) === 'full-height' ? Math.min(width / height, screen.width / screen.height) : null;
 
   const main = project && mainTrack(project);
-  const isLong = main !== null && Number.isFinite(main.sourceSec) && main.sourceSec > MAX_FINISHED_SEC + 0.1;
+  const mains = project ? mainTracks(project) : [];
+  const range = project ? mainRange(project) : null;
+  const isLong =
+    mains.length === 1 && main !== null && Number.isFinite(main.sourceSec) && main.sourceSec > MAX_FINISHED_SEC + 0.1;
+  const canAppendMain = project !== null && MAX_FINISHED_SEC - finishedSec(project) >= MIN_TRACK_SEC;
   const sendingHangs = useHangs(panel?.kind === 'posting', sendStatus?.kind === 'sending' ? sendStatus.progress : null);
   const recording = voice?.phase === 'recording';
   const failure = sendStatus?.kind === 'failed' ? sendStatus : null;
@@ -1090,6 +1154,14 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
         accept="video/*,image/*"
         aria-label="Photo or clip to put on top"
         onChange={(e) => void addPicture(e)}
+        className="hidden"
+      />
+      <input
+        ref={mainClipInputRef}
+        type="file"
+        accept="video/*,image/*"
+        aria-label="Video or photo to add to the end"
+        onChange={(e) => void addEndClip(e)}
         className="hidden"
       />
 
@@ -1279,7 +1351,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
             >
               {playing ? <Pause className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current" />}
               <PreviewClock
-                mainStart={main.start}
+                mainStart={range ? range.start : main.start}
                 durationSec={finishedSec(project)}
                 initialPlayhead={playheadRef.current}
                 subscribe={subscribePlayhead}
@@ -1363,8 +1435,8 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
             )}
 
             <ScrubRow
-              mainStart={main.start}
-              mainEnd={main.end}
+              mainStart={range ? range.start : main.start}
+              mainEnd={range ? range.end : main.end}
               durationSec={finishedSec(project)}
               initialPlayhead={playheadRef.current}
               disabled={busy}
@@ -1398,65 +1470,99 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
                     ? 'The sound is off while you speak, so only your voice is recorded.'
                     : layersOverlap(project)
                       ? 'Photos and clips on top show one at a time. Where two overlap, you see the lower one in this list.'
-                      : 'Drag the ends to trim, the middle to move. Tap a name for more.'}
+                      : 'Drag the ends to trim, the middle to move. Tap + to add more to a layer.'}
                 </p>
-                {project.tracks.map((track) => (
-                  <TrackRow
-                    key={track.id}
-                    {...barFor(project, track)}
-                    locked={busy}
-                    name={trackName(project, track)}
-                    expanded={expandedId === track.id}
-                    canSplit={expandedId === track.id ? expandedCanSplit : false}
-                    onToggleExpanded={() => {
-                      playSoftTap();
-                      setExpanded(expandedId === track.id ? null : track.id);
-                    }}
-                    onToggleHidden={() => {
-                      playSoftTap();
-                      edit((p) => updateTrack(p, track.id, { hidden: !track.hidden }));
-                    }}
-                    onSplit={
-                      track.kind === 'main'
-                        ? undefined
-                        : () => {
-                            playSoftTap();
-                            setExpanded(null);
-                            edit((p) => splitTrack(p, track.id, playheadRef.current));
+                {project.tracks.map((track, idx) => {
+                  const isLastOfKind = !project.tracks.slice(idx + 1).some((other) => other.kind === track.kind);
+                  const appendConfig = !isLastOfKind
+                    ? {}
+                    : track.kind === 'main'
+                      ? {
+                          onAppend: () => mainClipInputRef.current?.click(),
+                          appendLabel: 'Add clip to end',
+                          appendDisabled: !canAppendMain,
+                        }
+                      : track.kind === 'overlay'
+                        ? {
+                            onAppend: () => fileInputRef.current?.click(),
+                            appendLabel: 'Add another photo or clip on top',
+                            appendDisabled: overlayCount >= MAX_OVERLAYS,
                           }
-                    }
-                    onDuplicate={
-                      track.kind === 'overlay' && overlayCount >= MAX_OVERLAYS
-                        ? undefined
-                        : () => {
-                            playSoftTap();
-                            setExpanded(null);
-                            edit((p) => duplicateTrack(p, track.id));
-                          }
-                    }
-                    onEditText={
-                      track.kind === 'text'
-                        ? () => {
-                            playSoftTap();
-                            setExpanded(null);
-                            setTextId(track.id);
-                            setToolTab('text');
-                            showText(track);
-                          }
-                        : undefined
-                    }
-                    onRemove={() => remove(track.id, true)}
-                    onSlip={slipLayer(track.id)}
-                    onSlipEnd={commitDragHistory}
-                    onVolume={(volume) => edit((p) => updateTrack(p, track.id, { volume }), `vol:${track.id}`)}
-                  />
-                ))}
+                        : track.kind === 'text'
+                          ? {
+                              onAppend: () => {
+                                addText();
+                                setToolTab('text');
+                              },
+                              appendLabel: 'Add another text',
+                            }
+                          : {
+                              onAppend: () => void startVoice(),
+                              appendLabel: 'Record another voiceover',
+                              appendDisabled: recording,
+                            };
+
+                  return (
+                    <TrackRow
+                      key={track.id}
+                      {...barFor(project, track)}
+                      locked={busy}
+                      name={trackName(project, track)}
+                      expanded={expandedId === track.id}
+                      canSplit={expandedId === track.id ? expandedCanSplit : false}
+                      canRemove={track.kind !== 'main' || mains.length > 1}
+                      reserveAppendSpace
+                      {...appendConfig}
+                      onToggleExpanded={() => {
+                        playSoftTap();
+                        setExpanded(expandedId === track.id ? null : track.id);
+                      }}
+                      onToggleHidden={() => {
+                        playSoftTap();
+                        edit((p) => updateTrack(p, track.id, { hidden: !track.hidden }));
+                      }}
+                      onSplit={
+                        track.kind === 'main'
+                          ? undefined
+                          : () => {
+                              playSoftTap();
+                              setExpanded(null);
+                              edit((p) => splitTrack(p, track.id, playheadRef.current));
+                            }
+                      }
+                      onDuplicate={
+                        track.kind === 'main' || (track.kind === 'overlay' && overlayCount >= MAX_OVERLAYS)
+                          ? undefined
+                          : () => {
+                              playSoftTap();
+                              setExpanded(null);
+                              edit((p) => duplicateTrack(p, track.id));
+                            }
+                      }
+                      onEditText={
+                        track.kind === 'text'
+                          ? () => {
+                              playSoftTap();
+                              setExpanded(null);
+                              setTextId(track.id);
+                              setToolTab('text');
+                              showText(track);
+                            }
+                          : undefined
+                      }
+                      onRemove={() => remove(track.id, true)}
+                      onSlip={slipLayer(track.id)}
+                      onSlipEnd={commitDragHistory}
+                      onVolume={(volume) => edit((p) => updateTrack(p, track.id, { volume }), `vol:${track.id}`)}
+                    />
+                  );
+                })}
                 {recording && (
                   <LiveVoiceRow
                     startSec={voice.startSec}
                     initialPlayhead={playheadRef.current}
                     view={currentView}
-                    kept={main}
+                    kept={range ?? main}
                     subscribe={subscribePlayhead}
                   />
                 )}

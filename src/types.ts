@@ -31,13 +31,14 @@ export interface Friend {
 export type ReplyType = 'text' | 'audio' | 'gif';
 
 export interface CommentGif {
-  provider: 'giphy' | 'klipy';
+  provider: 'giphy' | 'klipy' | 'bits';
   id: string;
   mp4Url?: string;
   webpUrl?: string;
   width: number;
   height: number;
   title: string;
+  createdAt?: number;
 }
 
 export interface Reply {

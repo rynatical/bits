@@ -439,6 +439,23 @@ export const bitsApi = {
       body: JSON.stringify(body),
       keepalive: true, // still goes out when the app is closed in the same moment
     }),
+  getSavedGifs: () => apiFetch<{ gifs: CommentGif[] }>('/api/gifs'),
+  createSavedGif: (body: {
+    sourcePostId: string;
+    mediaKey: string;
+    posterKey?: string;
+    width: number;
+    height: number;
+    title?: string;
+  }) =>
+    apiFetch<{ gif: CommentGif }>('/api/gifs', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  deleteSavedGif: (id: string) =>
+    apiFetch<{ ok: true }>(`/api/gifs/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
 
   // Daily Prompt
   getTodayPrompt: () =>

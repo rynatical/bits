@@ -1,7 +1,7 @@
 // Draws one moment of the edit onto a canvas. The preview and the finished file both come from
 // drawFrame, which is what makes them identical.
 import { freePart } from './freePart';
-import { overlayAt, StudioProject, StudioTrack, TEXT_STARTS_AT, textsAt } from './timeline';
+import { mainAt, overlayAt, StudioProject, StudioTrack, TEXT_STARTS_AT, textsAt } from './timeline';
 
 const SHORT_SIDE = 720;
 const LONG_SIDE = 1280;
@@ -184,10 +184,21 @@ export function drawFrame(
   t: number,
   pictureOf: (track: StudioTrack) => LayerPicture | undefined
 ) {
-  const main = project.tracks[0];
+  const main = mainAt(project, t);
   const picture = pictureOf(main);
   if (picture) {
-    ctx.drawImage(picture.image, 0, 0, frame.width, frame.height);
+    const picRatio = picture.width > 0 && picture.height > 0 ? picture.width / picture.height : frame.width / frame.height;
+    const frameRatio = frame.width / frame.height;
+    if (Math.abs(picRatio - frameRatio) <= 0.02) {
+      ctx.drawImage(picture.image, 0, 0, frame.width, frame.height);
+    } else {
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, frame.width, frame.height);
+      const scale = Math.min(frame.width / picture.width, frame.height / picture.height);
+      const drawW = picture.width * scale;
+      const drawH = picture.height * scale;
+      ctx.drawImage(picture.image, (frame.width - drawW) / 2, (frame.height - drawH) / 2, drawW, drawH);
+    }
   } else {
     ctx.fillStyle = '#000';
     ctx.fillRect(0, 0, frame.width, frame.height);

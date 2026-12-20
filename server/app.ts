@@ -60,6 +60,7 @@ import { discardMedia, mountDeletionRoutes, removeQueuedFiles } from './deletion
 import { kindAndPlace, kindOf, routeOf } from './errorLog.ts';
 import { inviteIsFromBeforeRemoval, mountFriendRoutes, openClaims } from './friends.ts';
 import { announcePost, mountNewPostRoutes, postsOffFor } from './newPosts.ts';
+import { mountGifRoutes, resolveSavedGifForComment } from './gifs.ts';
 import { validateOfficialGifPayload } from './gifValidator.ts';
 import { asTyped, circleWithSelf, isHandleTaken, readerFor, readJson, type Reader } from './handles.ts';
 import { currentPrompt, DailyPromptScheduler, isOnlyInPrompt, isPromptLockedFor } from './promptScheduler.ts';
@@ -1960,7 +1961,10 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
         : [30, 60, 80, 50, 70, 40];
       audioJson = JSON.stringify({ audioUrl: audioRef.url, durationSec: Math.round(dur), bars });
     } else if (type === 'gif') {
-      const check = validateOfficialGifPayload(req.body?.gif);
+      const check =
+        req.body?.gif?.provider === 'bits'
+          ? resolveSavedGifForComment(db, req.user!.id, req.body.gif)
+          : validateOfficialGifPayload(req.body?.gif);
       if (!check.ok) {
         res.status(400).json({ error: check.error });
         return;
@@ -2429,6 +2433,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   mountNewPostRoutes(app, { db, requireAuth, limitChanges });
   mountAccountRoutes(app, { db, storage, bus, limiter, requireAuth, requireAuthOrRetry, isSecureReq });
   mountActivityRoutes(app, { db, requireAuth });
+  mountGifRoutes(app, { db, storage, limiter, requireAuth, limitChanges, resolveVerifiedMediaRef });
 
   // =========================================================================
   // 10. LIVE EVENT BUS (Circle-Filtered H4) & ADMIN-ONLY GRACEFUL GIT UPDATES (C4)

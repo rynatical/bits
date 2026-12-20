@@ -7,7 +7,7 @@ import { PictureSource } from './media';
 import { Mixer } from './mixer';
 import { drawFrame, LayerPicture, overlayBox, Size } from './picture';
 import { SOUND_BITS_PER_SEC, videoBitsPerSec } from './recording';
-import { finishedSec, mainTrack, mediaTimeAt, overlayAt, soundCues, StudioProject, StudioTrack } from './timeline';
+import { finishedSec, mainAt, mainRange, mediaTimeAt, overlayAt, soundCues, StudioProject, StudioTrack } from './timeline';
 
 export interface FastExportResult {
   file: Blob;
@@ -45,9 +45,11 @@ export function isAbortError(err: unknown): boolean {
 }
 
 function activePictureTracks(project: StudioProject): StudioTrack[] {
-  const main = mainTrack(project);
+  const range = mainRange(project);
   return project.tracks.filter(
-    (t) => t.id === main.id || (t.kind === 'overlay' && !t.hidden && t.end > main.start && t.start < main.end)
+    (t) =>
+      (t.kind === 'main' && !t.hidden && t.end > range.start && t.start < range.end) ||
+      (t.kind === 'overlay' && !t.hidden && t.end > range.start && t.start < range.end)
   );
 }
 
@@ -60,14 +62,14 @@ export function canFastExport(
   if (typeof VideoEncoder === 'undefined' || typeof VideoDecoder === 'undefined' || typeof AudioEncoder === 'undefined') {
     return false;
   }
-  const main = mainTrack(project);
+  const range = mainRange(project);
   if (finishedSec(project) <= 0) return false;
   for (const track of activePictureTracks(project)) {
     const source = track.sourceId ? sources.get(track.sourceId) : undefined;
     if (!source) return false;
     if (!source.photo && !source.file) return false;
   }
-  return mixer.canMixOffline(soundCues(project, main.start));
+  return mixer.canMixOffline(soundCues(project, range.start));
 }
 
 interface TrackFrameRequest {
@@ -93,7 +95,7 @@ export async function fastExport(options: FastExportOptions): Promise<FastExport
   const { project, frame, sources, mixer, signal, onProgress } = options;
   if (signal.aborted) throw abortError();
 
-  const main = mainTrack(project);
+  const range = mainRange(project);
   const length = finishedSec(project);
   if (length <= 0) return null;
 
@@ -116,7 +118,7 @@ export async function fastExport(options: FastExportOptions): Promise<FastExport
   if (!videoSupported || !audioSupported) return null;
 
   const timelineAt = (index: number) =>
-    index === 0 ? main.start : Math.min(main.end - 1e-4, main.start + index / FPS);
+    index === 0 ? range.start : Math.min(range.end - 1e-4, range.start + index / FPS);
 
   const inputs: Array<{ dispose: () => void }> = [];
   const iterators: Array<AsyncGenerator<unknown, void, unknown>> = [];
@@ -146,8 +148,9 @@ export async function fastExport(options: FastExportOptions): Promise<FastExport
 
     for (let i = 0; i < totalFrames; i++) {
       const t = timelineAt(i);
-      const mainReqs = requestMap.get(main.id);
-      if (mainReqs) mainReqs.push({ frameIndex: i, mediaSec: mediaTimeAt(main, t) });
+      const activeMain = mainAt(project, t);
+      const mainReqs = requestMap.get(activeMain.id);
+      if (mainReqs) mainReqs.push({ frameIndex: i, mediaSec: mediaTimeAt(activeMain, t) });
       const activeOverlay = overlayAt(project, t);
       if (activeOverlay) {
         const ovReqs = requestMap.get(activeOverlay.id);
@@ -176,7 +179,11 @@ export async function fastExport(options: FastExportOptions): Promise<FastExport
 
       let sinkWidth = frame.width;
       let sinkHeight = frame.height;
-      if (track.id !== main.id) {
+      if (track.kind === 'main') {
+        const scale = Math.min(frame.width / source.width, frame.height / source.height);
+        sinkWidth = even(source.width * scale);
+        sinkHeight = even(source.height * scale);
+      } else {
         const box = overlayBox(frame, source, free);
         sinkWidth = even(box.width);
         sinkHeight = even(box.height);
@@ -204,7 +211,7 @@ export async function fastExport(options: FastExportOptions): Promise<FastExport
     onProgress(0.02);
 
     // Mix all audio cues offline in milliseconds (identical soft-limiter & edge fades to live playback).
-    const cues = soundCues(project, main.start);
+    const cues = soundCues(project, range.start);
     const mixedAudio = await mixer.mixOffline(cues, length);
     if (signal.aborted) throw abortError();
 

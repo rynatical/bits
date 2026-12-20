@@ -298,6 +298,20 @@ export function openBitsDatabase(dataDir: string): DatabaseSync {
       claim_token_hash TEXT, -- held by the phone that presented this inviter's invite; NULL once used
       PRIMARY KEY (waitlist_id, inviter_user_id)
     );
+
+    -- Custom looping GIFs clipped from friends' or your own videos, usable in comments and replies
+    CREATE TABLE IF NOT EXISTS saved_gifs (
+      id TEXT PRIMARY KEY,
+      owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      media_key TEXT NOT NULL,
+      poster_key TEXT,
+      source_post_id TEXT REFERENCES posts(id) ON DELETE SET NULL,
+      width INTEGER NOT NULL DEFAULT 320,
+      height INTEGER NOT NULL DEFAULT 240,
+      title TEXT NOT NULL DEFAULT 'Clip GIF',
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_saved_gifs_owner ON saved_gifs(owner_id, created_at DESC);
   `);
 
   const referralColumns = db.prepare("SELECT name FROM pragma_table_info('waitlist_referrals')").all() as {
