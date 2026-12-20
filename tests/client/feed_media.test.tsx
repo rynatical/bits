@@ -509,6 +509,155 @@ describe('video sound', () => {
     fireEvent(el, new Event('timeupdate'));
     expect(screen.getByTestId('video-progress').style.width).toBe('25%');
   });
+
+  it('scrubs the video smoothly on drag without showing Play, displays scrub time, and resumes on release', async () => {
+    const post = videoPost('clip', { durationSec: 12 });
+    const { container } = render(card(post));
+    await settle();
+    const el = videoOf(container, post.videoUrl!);
+    Object.defineProperty(el, 'duration', { value: 12, configurable: true });
+    expect(playback.playing.has(el)).toBe(true);
+
+    const slider = screen.getByRole('slider', { name: 'Seek video' });
+    slider.getBoundingClientRect = () =>
+      ({ left: 100, right: 300, width: 200, top: 0, bottom: 44, height: 44, x: 100, y: 0, toJSON: () => {} }) as DOMRect;
+
+    fireEvent.pointerDown(slider, { pointerId: 1, button: 0, clientX: 150 }); // 25% -> 3s
+    expect(el.currentTime).toBeCloseTo(3, 2);
+    expect(screen.getByTestId('video-progress').style.width).toBe('25%');
+    expect(screen.getByTestId('video-scrub-time')).toHaveTextContent('0:03 / 0:12');
+    expect(playback.playing.has(el)).toBe(false);
+    expect(screen.queryByRole('button', { name: 'Play video' })).toBeNull();
+
+    fireEvent.pointerMove(slider, { pointerId: 1, clientX: 200 }); // 50% -> 6s
+    expect(el.currentTime).toBeCloseTo(6, 2);
+    expect(screen.getByTestId('video-progress').style.width).toBe('50%');
+    expect(screen.getByTestId('video-scrub-time')).toHaveTextContent('0:06 / 0:12');
+
+    fireEvent.pointerUp(slider, { pointerId: 1, clientX: 200 });
+    await settle();
+    expect(screen.queryByTestId('video-scrub-time')).toBeNull();
+    expect(playback.playing.has(el)).toBe(true);
+  });
+
+  it('stays paused after scrubbing when explicitly paused and supports keyboard seeking', async () => {
+    const post = videoPost('clip', { durationSec: 20 });
+    const { container } = render(card(post));
+    await settle();
+    const el = videoOf(container, post.videoUrl!);
+    Object.defineProperty(el, 'duration', { value: 20, configurable: true });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Pause' }));
+    expect(playback.playing.has(el)).toBe(false);
+
+    const slider = screen.getByRole('slider', { name: 'Seek video' });
+    slider.getBoundingClientRect = () =>
+      ({ left: 0, right: 200, width: 200, top: 0, bottom: 44, height: 44, x: 0, y: 0, toJSON: () => {} }) as DOMRect;
+
+    fireEvent.pointerDown(slider, { pointerId: 2, button: 0, clientX: 100 }); // 50% -> 10s
+    fireEvent.pointerUp(slider, { pointerId: 2, clientX: 100 });
+    await settle();
+    expect(el.currentTime).toBeCloseTo(10, 2);
+    expect(playback.playing.has(el)).toBe(false);
+
+    fireEvent.keyDown(slider, { key: 'ArrowRight' }); // +5% -> 11s
+    expect(el.currentTime).toBeCloseTo(11, 2);
+    fireEvent.keyDown(slider, { key: 'ArrowLeft' }); // -5% -> 10s
+    expect(el.currentTime).toBeCloseTo(10, 2);
+  });
+
+  it('tapping the video screen toggles mute/unmute, while vertical scroll gestures do not', async () => {
+    const post = videoPost('clip');
+    const { container } = render(card(post));
+    await settle();
+    const el = videoOf(container, post.videoUrl!);
+    const surface = screen.getByTestId('video-gesture-surface');
+    expect(el.muted).toBe(true);
+
+    // Short tap -> unmutes & shows HUD
+    fireEvent.pointerDown(surface, { pointerId: 3, button: 0, clientX: 180, clientY: 300 });
+    fireEvent.pointerUp(surface, { pointerId: 3, clientX: 181, clientY: 301 });
+    fireEvent.click(surface); // trailing synthetic click must NOT double-toggle!
+    await settle();
+    expect(el.muted).toBe(false);
+    expect(screen.getByTestId('video-sound-hud')).toBeInTheDocument();
+
+    // Vertical scroll gesture (> 10px) -> must NOT mute!
+    fireEvent.pointerDown(surface, { pointerId: 4, button: 0, clientX: 180, clientY: 300 });
+    fireEvent.pointerMove(surface, { pointerId: 4, clientX: 180, clientY: 260 });
+    fireEvent.pointerUp(surface, { pointerId: 4, clientX: 180, clientY: 260 });
+    await settle();
+    expect(el.muted).toBe(false);
+
+    // Second short tap -> mutes again
+    fireEvent.pointerDown(surface, { pointerId: 5, button: 0, clientX: 180, clientY: 300 });
+    fireEvent.pointerUp(surface, { pointerId: 5, clientX: 180, clientY: 300 });
+    await settle();
+    expect(el.muted).toBe(true);
+  });
+
+  it('tap-and-hold pauses smoothly without showing Play or toggling mute, suppresses contextmenu toast, and resumes on release', async () => {
+    vi.useFakeTimers();
+    try {
+      const onShowToast = vi.fn();
+      const post = videoPost('clip');
+      const { container } = render(card(post, { onShowToast }));
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const el = videoOf(container, post.videoUrl!);
+      const surface = screen.getByTestId('video-gesture-surface');
+      expect(playback.playing.has(el)).toBe(true);
+      expect(el.muted).toBe(true);
+
+      // Hold finger down >= 220ms -> pauses cleanly without center Play button
+      fireEvent.pointerDown(surface, { pointerId: 6, button: 0, clientX: 150, clientY: 300 });
+      act(() => void vi.advanceTimersByTime(250));
+      expect(playback.playing.has(el)).toBe(false);
+      expect(screen.getByTestId('video-hold-paused')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Play video' })).toBeNull();
+
+      // Browser long-press contextmenu must be prevented quietly without toast spam
+      const ctx = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+      surface.dispatchEvent(ctx);
+      expect(ctx.defaultPrevented).toBe(true);
+      expect(onShowToast).not.toHaveBeenCalled();
+
+      // Lift finger -> resumes playback without changing mute state
+      fireEvent.pointerUp(surface, { pointerId: 6, clientX: 150, clientY: 300 });
+      fireEvent.click(surface); // trailing synthetic click suppressed
+      await act(async () => {
+        vi.advanceTimersByTime(150);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(playback.playing.has(el)).toBe(true);
+      expect(el.muted).toBe(true);
+      expect(screen.queryByTestId('video-hold-paused')).toBeNull();
+
+      // Moving > 10px before 220ms cancels hold (scrolling stays smooth!)
+      fireEvent.pointerDown(surface, { pointerId: 7, button: 0, clientX: 150, clientY: 300 });
+      fireEvent.pointerMove(surface, { pointerId: 7, clientX: 150, clientY: 250 });
+      act(() => void vi.advanceTimersByTime(300));
+      expect(playback.playing.has(el)).toBe(true);
+      expect(screen.queryByTestId('video-hold-paused')).toBeNull();
+      fireEvent.pointerUp(surface, { pointerId: 7, clientX: 150, clientY: 250 });
+
+      // Lifting off-card (window pointerup) also safely resumes playback
+      fireEvent.pointerDown(surface, { pointerId: 8, button: 0, clientX: 150, clientY: 300 });
+      act(() => void vi.advanceTimersByTime(250));
+      expect(playback.playing.has(el)).toBe(false);
+      fireEvent.pointerUp(window);
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(playback.playing.has(el)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('other full-screen places', () => {

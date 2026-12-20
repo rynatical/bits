@@ -36,6 +36,10 @@ export interface BitVideo {
   playing: boolean;
   /** On screen but standing still: the person paused it, or the browser refused to start it. */
   stopped: boolean;
+  /** Temporarily held still while a finger presses the video. */
+  holding: boolean;
+  /** Actively dragging the scrub bar. */
+  scrubbing: boolean;
   /** On screen and meant to play, but there is nothing to play yet. */
   loading: boolean;
   /** Why it can't be shown; null while it can. */
@@ -43,11 +47,19 @@ export interface BitVideo {
   failed: boolean;
   /** 0..1, where the video really is. */
   progress: number;
+  /** Known duration in seconds (from video metadata or post durationSec); 0 if unknown. */
+  duration: number;
   /** There is nothing to hear, so there is nothing to turn on. Only true when that is certain. */
   silent: boolean;
   soundOn: boolean;
   togglePlay: () => void;
   toggleSound: () => void;
+  /** Seek to a 0..1 fraction of the video duration. */
+  seekTo: (fraction: number) => void;
+  /** Temporarily pause during scrub drag (without showing the stopped Play button) and resume on release. */
+  setScrubbing: (active: boolean) => void;
+  /** Temporarily pause while finger is held on the video (without showing Play button) and resume on lift. */
+  setHolding: (active: boolean) => void;
   tryAgain: () => Promise<unknown>;
 }
 
@@ -71,9 +83,12 @@ export function useBitVideo({
   const [el, setEl] = useState<HTMLVideoElement | null>(null);
   const [size, setSize] = useState<PictureSize | null>(null);
   const [stopped, setStopped] = useState(false);
+  const [holding, setHoldingState] = useState(false);
+  const [scrubbing, setScrubbingState] = useState(false);
   /** There is nothing (more) to play: the data is still on its way, or the line has broken. */
   const [starved, setStarved] = useState(true);
   const [progress, setProgress] = useState(0);
+  const [knownDuration, setKnownDuration] = useState<number>(durationSec ?? 0);
   const [soundBlocked, setSoundBlocked] = useState(false);
   const [foundSilent, setFoundSilent] = useState(false);
 
@@ -81,7 +96,7 @@ export function useBitVideo({
   const soundWanted = useSyncExternalStore(subscribeSoundChoice, getSoundChoice) ?? soundByDefault;
   const onScreen = active && !covered && pageVisible;
   const { trouble, round, loaded, failed: reportFailure, alive, tryAgain } = useMediaFile(src, {
-    expected: onScreen && starved && !stopped,
+    expected: onScreen && starved && !stopped && !holding && !scrubbing,
     showsLife: true,
   });
 
@@ -90,6 +105,10 @@ export function useBitVideo({
   const durationRef = useRef(durationSec);
   durationRef.current = durationSec;
   const pausedByPersonRef = useRef(false);
+  const holdingRef = useRef(false);
+  const scrubbingRef = useRef(false);
+  const resumeAfterHoldRef = useRef(false);
+  const resumeAfterScrubRef = useRef(false);
   /** Fetched anew, a video goes on from here. */
   const goOnAtRef = useRef(0);
   /** Bumped on every start and stop, so a slow play() cannot act on a card that was left. */
@@ -116,14 +135,17 @@ export function useBitVideo({
     };
     const readProgress = () => {
       const total = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : durationRef.current;
-      if (total) setProgress(Math.min(1, video.currentTime / total));
+      if (total) {
+        setKnownDuration(total);
+        if (!scrubbingRef.current) setProgress(Math.min(1, video.currentTime / total));
+      }
     };
     // The browser can pause or resume on its own: a phone call, headphones, the lock screen.
     const onPause = () => {
-      if (video.paused && onScreenRef.current) setStopped(true);
+      if (video.paused && onScreenRef.current && !holdingRef.current && !scrubbingRef.current) setStopped(true);
     };
     const onPlay = () => {
-      if (onScreenRef.current) setStopped(false);
+      if (onScreenRef.current && !holdingRef.current && !scrubbingRef.current) setStopped(false);
       else video.pause();
     };
     const onError = () => {
@@ -153,7 +175,9 @@ export function useBitVideo({
     const events: Array<[string, () => void]> = [
       ['loadedmetadata', readSize],
       ['loadedmetadata', goOn],
+      ['loadedmetadata', readProgress],
       ['loadedmetadata', loaded],
+      ['durationchange', readProgress],
       ['loadeddata', onData],
       ['playing', onData],
       ['waiting', onWaiting],
@@ -179,14 +203,21 @@ export function useBitVideo({
       runRef.current++;
       goOnAtRef.current = 0;
       lastTimeRef.current = 0;
+      holdingRef.current = false;
+      scrubbingRef.current = false;
+      resumeAfterHoldRef.current = false;
+      resumeAfterScrubRef.current = false;
       events.forEach(([name, fn]) => video.removeEventListener(name, fn));
       releaseVideo(video);
       setEl(null);
       setSize(null);
       setStopped(false);
+      setHoldingState(false);
+      setScrubbingState(false);
       setStarved(true);
       setFoundSilent(false);
       setProgress(0);
+      setKnownDuration(durationRef.current ?? 0);
     };
   }, [src, host, loaded, reportFailure, alive]);
 
@@ -242,16 +273,26 @@ export function useBitVideo({
   useEffect(() => {
     if (!active) {
       pausedByPersonRef.current = false;
+      holdingRef.current = false;
+      scrubbingRef.current = false;
+      resumeAfterHoldRef.current = false;
+      resumeAfterScrubRef.current = false;
       setStopped(false);
+      setHoldingState(false);
+      setScrubbingState(false);
     }
   }, [active]);
 
   useEffect(() => {
     if (!el) return;
     if (onScreen) {
-      if (!pausedByPersonRef.current) void start(el);
+      if (!pausedByPersonRef.current && !holdingRef.current && !scrubbingRef.current) void start(el);
     } else {
       runRef.current++;
+      holdingRef.current = false;
+      scrubbingRef.current = false;
+      setHoldingState(false);
+      setScrubbingState(false);
       el.pause();
     }
   }, [el, onScreen, start]);
@@ -283,21 +324,87 @@ export function useBitVideo({
     if (on && el.paused && !pausedByPersonRef.current) void start(el);
   }, [el, soundOn, start]);
 
+  const seekTo = useCallback(
+    (fraction: number) => {
+      const clamped = Math.max(0, Math.min(1, Number.isFinite(fraction) ? fraction : 0));
+      setProgress(clamped);
+      if (!el) return;
+      const total =
+        Number.isFinite(el.duration) && el.duration > 0 ? el.duration : (durationRef.current ?? 0);
+      if (total > 0) {
+        const target = clamped * total;
+        el.currentTime = target;
+        lastTimeRef.current = target;
+        goOnAtRef.current = target;
+      }
+    },
+    [el]
+  );
+
+  const setScrubbing = useCallback(
+    (next: boolean) => {
+      if (next === scrubbingRef.current) return;
+      scrubbingRef.current = next;
+      setScrubbingState(next);
+      if (!el) return;
+      if (next) {
+        resumeAfterScrubRef.current = !el.paused && !pausedByPersonRef.current && !holdingRef.current;
+        runRef.current++;
+        if (!el.paused) el.pause();
+      } else {
+        const shouldResume = resumeAfterScrubRef.current;
+        resumeAfterScrubRef.current = false;
+        if (shouldResume && onScreenRef.current && !pausedByPersonRef.current && !holdingRef.current) {
+          void start(el);
+        }
+      }
+    },
+    [el, start]
+  );
+
+  const setHolding = useCallback(
+    (next: boolean) => {
+      if (next === holdingRef.current) return;
+      holdingRef.current = next;
+      setHoldingState(next);
+      if (!el) return;
+      if (next) {
+        resumeAfterHoldRef.current = !el.paused && !pausedByPersonRef.current && !scrubbingRef.current;
+        runRef.current++;
+        if (!el.paused) el.pause();
+      } else {
+        const shouldResume = resumeAfterHoldRef.current;
+        resumeAfterHoldRef.current = false;
+        if (shouldResume && onScreenRef.current && !pausedByPersonRef.current && !scrubbingRef.current) {
+          void start(el);
+        }
+      }
+    },
+    [el, start]
+  );
+
   const failed = trouble !== null;
+  const duration = knownDuration || durationSec || 0;
   return {
     hostRef,
     hasVideo: Boolean(src),
     size,
-    playing: onScreen && !stopped && !failed,
+    playing: onScreen && !stopped && !holding && !scrubbing && !failed,
     stopped: onScreen && stopped && !failed,
-    loading: onScreen && starved && !stopped && !failed,
+    holding: onScreen && holding && !failed,
+    scrubbing: onScreen && scrubbing && !failed,
+    loading: onScreen && starved && !stopped && !holding && !scrubbing && !failed,
     trouble,
     failed,
     progress,
+    duration,
     silent: silent || foundSilent,
     soundOn,
     togglePlay,
     toggleSound,
+    seekTo,
+    setScrubbing,
+    setHolding,
     tryAgain,
   };
 }

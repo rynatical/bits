@@ -4,6 +4,7 @@ import { MediaTrouble, useMediaFile } from '../utils/mediaFile';
 import { pictureFit, PictureFit, PictureSize } from '../utils/pictureShape';
 import { playSoftTap } from '../utils/sound';
 import type { BitVideo } from '../utils/useBitVideo';
+import { formatAudioTime } from './AudioBubble';
 import { MediaNotice } from './MediaNotice';
 
 interface FullScreenMediaProps {
@@ -180,14 +181,80 @@ export const StoppedVideoButton: React.FC<{ video: BitVideo }> = ({ video }) => 
  * play there is nothing to control, but the room stays, so nothing around it moves.
  */
 export const VideoControls: React.FC<{ video: BitVideo }> = ({ video }) => {
+  const trackRef = useRef<HTMLDivElement>(null);
+  const draggingPointerRef = useRef<number | null>(null);
   const round =
     'tap-area w-7 h-7 rounded-full bg-white/18 backdrop-blur-md text-white flex items-center justify-center shrink-0 cursor-pointer';
+
+  const fractionForClientX = (clientX: number): number | null => {
+    const rect = trackRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return null;
+    return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+  };
+
+  const handleScrubDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || video.failed) return;
+    e.stopPropagation();
+    draggingPointerRef.current = e.pointerId;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // jsdom or synthetic pointer events without active pointer
+    }
+    video.setScrubbing(true);
+    const f = fractionForClientX(e.clientX);
+    if (f !== null) video.seekTo(f);
+  };
+
+  const handleScrubMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (draggingPointerRef.current !== e.pointerId) return;
+    e.stopPropagation();
+    const f = fractionForClientX(e.clientX);
+    if (f !== null) video.seekTo(f);
+  };
+
+  const handleScrubEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (draggingPointerRef.current !== e.pointerId) return;
+    e.stopPropagation();
+    draggingPointerRef.current = null;
+    try {
+      if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+    video.setScrubbing(false);
+  };
+
+  const handleScrubKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (video.failed) return;
+    const step = 0.05;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      video.seekTo(video.progress + step);
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      video.seekTo(video.progress - step);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      video.seekTo(0);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      video.seekTo(1);
+    }
+  };
+
+  const pct = Math.round(video.progress * 100);
+  const currentSec = video.duration > 0 ? Math.round(video.progress * video.duration) : 0;
+
   return (
     <div
       // Keeps its room, so the words don't jump when the video comes. A low screen has none to spare.
       className={`flex items-center gap-2 pt-0.5 ${video.failed ? '[@media(max-height:480px)]:hidden' : ''}`}
       style={{ visibility: video.failed ? 'hidden' : undefined }}
       onClick={(e) => e.stopPropagation()}
+      onPointerDown={(e) => e.stopPropagation()}
     >
       <button
         type="button"
@@ -204,13 +271,56 @@ export const VideoControls: React.FC<{ video: BitVideo }> = ({ video }) => {
           <Pause className="w-3.5 h-3.5 fill-current" />
         )}
       </button>
-      <div className="flex-1 h-1 rounded-full bg-white/30 overflow-hidden">
+
+      {/* Touch-friendly 44px-tall scrub slider */}
+      <div
+        ref={trackRef}
+        role="slider"
+        tabIndex={video.failed ? -1 : 0}
+        aria-label="Seek video"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={pct}
+        aria-valuetext={
+          video.duration > 0 ? `${formatAudioTime(currentSec)} of ${formatAudioTime(video.duration)}` : `${pct}%`
+        }
+        onPointerDown={handleScrubDown}
+        onPointerMove={handleScrubMove}
+        onPointerUp={handleScrubEnd}
+        onPointerCancel={handleScrubEnd}
+        onKeyDown={handleScrubKeyDown}
+        className="relative flex-1 h-11 -my-2 flex items-center touch-none select-none cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-white/80 rounded-full"
+      >
+        {video.scrubbing && video.duration > 0 && (
+          <div
+            data-testid="video-scrub-time"
+            className="pointer-events-none absolute -top-7 left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded-full bg-black/68 backdrop-blur-md text-white text-[11px] font-semibold tabular-nums whitespace-nowrap shadow-md"
+          >
+            {formatAudioTime(currentSec)} / {formatAudioTime(video.duration)}
+          </div>
+        )}
         <div
-          data-testid="video-progress"
-          className="h-full bg-white rounded-full transition-[width] duration-200 ease-linear"
-          style={{ width: `${video.progress * 100}%` }}
-        />
+          className={`relative w-full rounded-full bg-white/30 transition-[height] duration-150 ${
+            video.scrubbing ? 'h-2' : 'h-1'
+          }`}
+        >
+          <div
+            data-testid="video-progress"
+            className={`h-full bg-white rounded-full ${
+              video.scrubbing ? '' : 'transition-[width] duration-200 ease-linear'
+            }`}
+            style={{ width: `${video.progress * 100}%` }}
+          />
+          <span
+            aria-hidden="true"
+            className={`pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 rounded-full bg-white shadow-md transition-transform duration-150 ${
+              video.scrubbing ? 'w-3.5 h-3.5 scale-100' : 'w-2.5 h-2.5 scale-0'
+            }`}
+            style={{ left: `${video.progress * 100}%` }}
+          />
+        </div>
       </div>
+
       {video.silent ? (
         <span className="h-7 shrink-0 flex items-center gap-1 text-[11.5px] font-medium text-white/95 [text-shadow:0_1px_4px_rgb(0_0_0/0.6)]">
           <VolumeX className="w-3.5 h-3.5" aria-hidden />

@@ -1,12 +1,15 @@
-import React, { useState } from 'react';
-import { motion, useIsPresent } from 'framer-motion';
+import React, { useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion, useIsPresent } from 'framer-motion';
 import {
   ChevronDown,
   CornerDownRight,
   Lock,
   MessageCircle,
   MoreHorizontal,
+  Pause,
   Video,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { FeedPost, Friend } from '../types';
 import { formatAudioTime, HeroAudioPlayer } from './AudioBubble';
@@ -81,6 +84,122 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
 
   const [trouble, setTrouble] = useState<MediaTrouble | null>(null);
   const [captionOpen, setCaptionOpen] = useState(false);
+  const [soundHud, setSoundHud] = useState<'on' | 'off' | 'silent' | null>(null);
+  const hudTimerRef = useRef<number | null>(null);
+  const holdTimerRef = useRef<number | null>(null);
+  const gestureRef = useRef<{
+    id: number;
+    x: number;
+    y: number;
+    held: boolean;
+    moved: boolean;
+  } | null>(null);
+  const suppressClickRef = useRef(false);
+
+  const clearHoldTimer = () => {
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    if (!video.holding) return;
+    const release = () => {
+      clearHoldTimer();
+      gestureRef.current = null;
+      video.setHolding(false);
+    };
+    window.addEventListener('pointerup', release);
+    window.addEventListener('pointercancel', release);
+    window.addEventListener('blur', release);
+    return () => {
+      window.removeEventListener('pointerup', release);
+      window.removeEventListener('pointercancel', release);
+      window.removeEventListener('blur', release);
+    };
+  }, [video.holding, video.setHolding]);
+
+  useEffect(() => {
+    if (!isActive || covered) {
+      clearHoldTimer();
+      if (gestureRef.current?.held) video.setHolding(false);
+      gestureRef.current = null;
+    }
+  }, [isActive, covered, video.setHolding]);
+
+  useEffect(
+    () => () => {
+      clearHoldTimer();
+      if (hudTimerRef.current !== null) window.clearTimeout(hudTimerRef.current);
+      video.setHolding(false);
+    },
+    [video.setHolding]
+  );
+
+  const flashSoundHud = (kind: 'on' | 'off' | 'silent') => {
+    setSoundHud(kind);
+    if (hudTimerRef.current !== null) window.clearTimeout(hudTimerRef.current);
+    hudTimerRef.current = window.setTimeout(() => setSoundHud(null), 750);
+  };
+
+  const handleVideoTapMute = () => {
+    if (!isVideo || video.failed) return;
+    playSoftTap();
+    if (video.silent) {
+      flashSoundHud('silent');
+      return;
+    }
+    const nextOn = !video.soundOn;
+    video.toggleSound();
+    flashSoundHud(nextOn ? 'on' : 'off');
+  };
+
+  const handleVideoPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isVideo || video.failed || e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, a, input, [role="slider"]')) return;
+    clearHoldTimer();
+    gestureRef.current = { id: e.pointerId, x: e.clientX, y: e.clientY, held: false, moved: false };
+    holdTimerRef.current = window.setTimeout(() => {
+      holdTimerRef.current = null;
+      const g = gestureRef.current;
+      if (!g || g.moved) return;
+      g.held = true;
+      video.setHolding(true);
+    }, 220);
+  };
+
+  const handleVideoPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const g = gestureRef.current;
+    if (!g || g.id !== e.pointerId || g.held || g.moved) return;
+    if (Math.hypot(e.clientX - g.x, e.clientY - g.y) > 10) {
+      g.moved = true;
+      clearHoldTimer();
+    }
+  };
+
+  const finishVideoPointer = (e: React.PointerEvent<HTMLDivElement>, cancelled: boolean) => {
+    const g = gestureRef.current;
+    if (!g || g.id !== e.pointerId) return;
+    clearHoldTimer();
+    gestureRef.current = null;
+    if (g.held) {
+      video.setHolding(false);
+      suppressClickRef.current = true;
+      window.setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 0);
+      return;
+    }
+    if (!cancelled && !g.moved) {
+      suppressClickRef.current = true;
+      window.setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 0);
+      handleVideoTapMute();
+    }
+  };
 
   if (!author) return null;
 
@@ -123,6 +242,11 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
   return (
     <article
       onContextMenu={(e) => {
+        if (isVideo) {
+          // Tap-and-hold pauses videos cleanly without browser save sheets or toast interruptions
+          e.preventDefault();
+          return;
+        }
         if (!isDiscussion && !author.isYou) {
           e.preventDefault();
           onShowToast(`Only ${author.firstName} can save this bit`);
@@ -136,11 +260,18 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
         <>
           {/* Media layer: shaped by the picture itself, over a blurred copy of it */}
           <div
-            className={`absolute inset-0 ${isVideo ? 'cursor-pointer' : ''}`}
+            data-testid={isVideo ? 'video-gesture-surface' : undefined}
+            className={`absolute inset-0 ${isVideo ? 'cursor-pointer select-none [-webkit-touch-callout:none]' : ''}`}
+            onPointerDown={handleVideoPointerDown}
+            onPointerMove={handleVideoPointerMove}
+            onPointerUp={(e) => finishVideoPointer(e, false)}
+            onPointerCancel={(e) => finishVideoPointer(e, true)}
             onClick={() => {
-              if (!isVideo || video.failed) return;
-              playSoftTap();
-              video.togglePlay();
+              if (suppressClickRef.current) {
+                suppressClickRef.current = false;
+                return;
+              }
+              handleVideoTapMute();
             }}
           >
             <FullScreenMedia
@@ -288,6 +419,38 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
       ) : (
         <div className="relative flex-1 min-h-0 flex flex-col justify-center pointer-events-none [&>*]:pointer-events-auto">
           <StoppedVideoButton video={video} />
+
+          {/* Brief center HUD pill when tapping the video to mute / unmute */}
+          <AnimatePresence>
+            {soundHud && !video.stopped && !video.holding && (
+              <motion.div
+                key={`hud-${soundHud}`}
+                data-testid="video-sound-hud"
+                initial={{ opacity: 0, scale: 0.85 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.92 }}
+                transition={{ duration: 0.14 }}
+                className="pointer-events-none! mx-auto w-14 h-14 rounded-full bg-black/52 backdrop-blur-md border border-white/20 text-white flex items-center justify-center shadow-lg"
+                aria-hidden="true"
+              >
+                {soundHud === 'on' ? <Volume2 className="w-6 h-6" /> : <VolumeX className="w-6 h-6" />}
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* Subtle unobtrusive indicator while holding a finger down to pause */}
+          {video.holding && (
+            <motion.div
+              data-testid="video-hold-paused"
+              initial={{ opacity: 0, y: -4 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.12 }}
+              className="pointer-events-none! absolute top-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-black/55 backdrop-blur-md border border-white/15 text-white text-[11.5px] font-semibold inline-flex items-center gap-1.5 shadow-md"
+            >
+              <Pause className="w-3 h-3 fill-current" aria-hidden="true" />
+              <span>Paused</span>
+            </motion.div>
+          )}
         </div>
       )}
 
