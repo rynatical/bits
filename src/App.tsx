@@ -1945,6 +1945,7 @@ export function App() {
               }}
               onSeeAnswers={() => {
                 setPromptCaptureCtx(null);
+                forget();
                 openPromptViewer();
               }}
               onCaptureComplete={(payload) => handlePromptCaptureComplete(payload)}

@@ -167,6 +167,8 @@ describe('when the server refuses for good what you made', () => {
     await tap('See answers');
     await tap('Discard');
     expect(screen.getByText('1 / 1')).toBeInTheDocument();
+    await tap(/^Reply with/); // what went wrong with the answer is over
+    expect(screen.getByRole('button', { name: 'take photo' })).toBeInTheDocument();
   });
 
   it('lets you keep an answer when you have answered on another phone already', async () => {
