@@ -150,7 +150,7 @@ describe('Your account', () => {
       vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
       // 401 means signed out to the app. This one gets nothing either, but is asked to try again.
       const early = await w.call(copy, 'get', '/api/live');
-      expect([early.status, early.body]).toEqual([409, { error: 'One moment. Please try again.' }]);
+      expect([early.status, early.body]).toEqual([409, { error: 'One moment. Please try again.', code: 'answer-outstanding' }]);
       await w.call(w.ben, 'get', '/api/live').expect(200);
       vi.advanceTimersByTime(61_000);
       await w.call(copy, 'get', '/api/live').expect(401);

@@ -40,7 +40,7 @@ describe('When the answer gets lost on its way and the app sends the same again'
         .call(who, 'post', '/api/auth/password')
         .send({ currentPassword: PASSWORD, newPassword: NEXT, attemptId, pushEndpoint: ENDPOINT, ...more });
     const wrong = { error: 'That password is not right', code: 'WRONG_PASSWORD' };
-    const oneMoment = { error: 'One moment. Please try again.' };
+    const oneMoment = { error: 'One moment. Please try again.', code: 'answer-outstanding' };
 
     it('is answered as done, with a new recovery code in place of the one nobody saw', async () => {
       await w.call(w.ben, 'post', '/api/push/subscribe').send({ endpoint: ENDPOINT, keys: PUSH_KEYS }).expect(200);

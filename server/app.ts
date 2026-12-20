@@ -456,7 +456,8 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   const requireAuth = (req: AuthedRequest, res: Response, next: NextFunction) => {
     const user = getAuthenticatedUser(db, req);
     if (!user && isBetweenTokens(db, req)) {
-      res.status(409).json({ error: 'One moment. Please try again.' });
+      // The app goes by the code, so the words can change
+      res.status(409).json({ error: 'One moment. Please try again.', code: 'answer-outstanding' });
       return;
     }
     if (!user) {
