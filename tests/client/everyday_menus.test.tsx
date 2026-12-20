@@ -195,15 +195,15 @@ describe('saveToPhone', () => {
 
 describe('CommentMenu', () => {
   const comment: Reply = { id: 'c1', authorId: 'ben', type: 'text', text: 'Hi', timestamp: 'Just now' };
-  const open = (authorName: string | null) => {
+  const open = (myId: string) => {
     const on = { onClose: vi.fn(), onDeleted: vi.fn() };
-    render(<CommentMenu postId="post_1" comment={comment} authorName={authorName} {...on} />);
+    render(<CommentMenu postId="post_1" comment={comment} myId={myId} {...on} />);
     return on;
   };
 
   it('deletes your own comment after asking', async () => {
     const remove = vi.spyOn(bitsApi, 'deleteComment').mockResolvedValue({ ok: true, commentCount: 4 });
-    const { onDeleted } = open(null);
+    const { onDeleted } = open('ben');
     tap('Delete comment');
     expect(screen.getByRole('alertdialog', { name: 'Delete your comment?' })).toHaveTextContent('Replies to it stay.');
     tap('Delete');
@@ -211,10 +211,10 @@ describe('CommentMenu', () => {
     expect(remove).toHaveBeenCalledWith('post_1', 'c1');
   });
 
-  it('says whose comment it is under your own post', () => {
-    open('Ben');
-    tap('Delete comment');
-    expect(screen.getByRole('alertdialog', { name: "Delete Ben's comment?" })).toHaveTextContent('Ben is not told.');
+  it('offers nothing for a comment of somebody else, not even greyed out', () => {
+    open('ana');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByText(/delete/i)).toBeNull();
   });
 });
 
@@ -245,21 +245,55 @@ describe('PromptMenu', () => {
 });
 
 describe('FriendMenu', () => {
-  it('removes a friend only after saying exactly what that means', async () => {
-    const remove = vi.spyOn(bitsApi, 'removeFriend').mockResolvedValue({ ok: true });
-    const onRemoved = vi.fn();
-    const friend = { id: 'ben', firstName: 'Ben', name: 'Ben Friend', handle: 'ben' } as Friend;
-    render(<FriendMenu friend={friend} onClose={vi.fn()} onRemoved={onRemoved} />);
-    tap('Remove Ben');
-    const dialog = screen.getByRole('alertdialog', { name: 'Remove Ben from your circle?' });
-    expect(dialog).toHaveTextContent(
-      "You and Ben stop seeing each other's posts, comments and answers right away. Ben is not told. " +
-        'To be friends again, one of you has to send a new invite.'
-    );
-    expect(remove).not.toHaveBeenCalled();
+  const ben = { id: 'ben', firstName: 'Ben', name: 'Ben Friend', handle: 'ben', initials: 'BF' } as Friend;
+  const open = () => {
+    const on = { onClose: vi.fn(), onRemoved: vi.fn() };
+    render(<FriendMenu friend={ben} {...on} />);
+    tap('Remove from circle');
+    return on;
+  };
+  const removeByTyping = () => {
+    tap("Can't hold? Type instead");
+    fireEvent.change(screen.getByLabelText('Type ben to confirm'), { target: { value: 'ben' } });
     tap('Remove');
+  };
+
+  it('says plainly what happens, and makes keeping the friend the main button', () => {
+    const remove = vi.spyOn(bitsApi, 'removeFriend');
+    const { onClose } = open();
+    const sheet = screen.getByRole('dialog', { name: 'Remove Ben from your circle?' });
+    for (const words of [
+      'Ben Friend',
+      "You both stop seeing each other's posts, comments and Daily Prompt answers right away.",
+      'Ben is not told.',
+      'Nothing is deleted.',
+      'To connect again, you need to meet and scan a new invite.',
+    ]) {
+      expect(sheet).toHaveTextContent(words);
+    }
+    tap('Hold to remove Ben');
+    expect(screen.getByRole('status')).toHaveTextContent('Keep holding to remove');
+    tap('Keep in circle');
+    expect(onClose).toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it('removes the friend once it was meant, also when they are gone already', async () => {
+    const remove = vi.spyOn(bitsApi, 'removeFriend').mockRejectedValue(new BitsApiError('Not in your circle', 404));
+    const { onRemoved } = open();
+    removeByTyping();
     await waitFor(() => expect(onRemoved).toHaveBeenCalledWith('ben'));
+    expect(remove).toHaveBeenCalledTimes(1);
     expect(remove).toHaveBeenCalledWith('ben');
+  });
+
+  it('changes nothing and says so when the connection fails', async () => {
+    vi.spyOn(bitsApi, 'removeFriend').mockRejectedValue(new TypeError('Failed to fetch'));
+    const { onRemoved, onClose } = open();
+    removeByTyping();
+    expect(await screen.findByRole('alert')).toHaveTextContent('No connection');
+    expect(onRemoved).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
   });
 });
 

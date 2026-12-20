@@ -2,7 +2,6 @@ import React, { useRef, useState } from 'react';
 import { Link2 } from 'lucide-react';
 import { bitsApi } from '../api/client';
 import { OpenInvite } from '../types';
-import { timeLeft } from '../utils/timeAgo';
 import { useList } from '../utils/useList';
 import { ConfirmDialog } from './ConfirmDialog';
 import { LoadFailed, Loading } from './FormParts';
@@ -103,3 +102,9 @@ export const OpenInvitesSheet: React.FC<{ onClose: () => void }> = ({ onClose })
     </>
   );
 };
+
+function timeLeft(until: number): string {
+  const days = Math.round((until - Date.now()) / 86_400_000);
+  if (days >= 2) return `in ${days} days`;
+  return days === 1 ? 'tomorrow' : 'today';
+}

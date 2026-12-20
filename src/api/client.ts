@@ -24,6 +24,7 @@ export class BitsApiError extends Error {
 }
 
 const WENT_WRONG = 'Something went wrong. Please try again.';
+const NO_CONNECTION = 'No connection. Check your internet and try again.';
 
 /**
  * Reverse-proxy resilient JSON reader (GC Hub pattern):
@@ -72,7 +73,7 @@ async function apiFetch<T>(
     return await readJson<T>(res);
   } catch (err) {
     if (err instanceof BitsApiError) throw err;
-    throw new BitsApiError('No connection. Check your internet and try again.', 0); // the request never got through
+    throw new BitsApiError(NO_CONNECTION, 0); // the request never got through
   }
 }
 
@@ -86,7 +87,7 @@ function apiUpload<T>(url: string, body: string, onProgress: (fraction: number) 
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable && e.total > 0) onProgress(e.loaded / e.total);
     };
-    xhr.onerror = () => reject(new TypeError('No connection'));
+    xhr.onerror = () => reject(new BitsApiError(NO_CONNECTION, 0));
     xhr.onabort = xhr.onerror;
     xhr.onload = () => {
       const headers = { 'x-bits-app': xhr.getResponseHeader('x-bits-app') ?? '' };

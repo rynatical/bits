@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { bitsApi, BitsApiError } from '../../src/api/client.ts';
 import { AccountSheet } from '../../src/components/AccountSheet.tsx';
@@ -115,7 +115,7 @@ describe('AccountSheet', () => {
     expect(screen.queryByText('BITS-AAAA-BBBB-CCCC-DDDD')).toBeNull();
   });
 
-  it('deletes the account only with the password and a last question, and is honest about backups', async () => {
+  it('deletes the account only with the password and a long hold, and is honest about backups', async () => {
     const remove = vi
       .spyOn(bitsApi, 'deleteAccount')
       .mockRejectedValueOnce(new BitsApiError('That password is not right', 403, 'WRONG_PASSWORD'))
@@ -124,18 +124,24 @@ describe('AccountSheet', () => {
     const page = screen.getByRole('dialog');
     expect(page).toHaveTextContent('all your photos, videos, Talks, comments and answers');
     expect(page).toHaveTextContent('The nightly backup keeps deleted things for up to 14 days. After that they are gone there too.');
-    expect(screen.getByRole('button', { name: 'Delete my account' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Hold to delete my account' })).toBeDisabled();
 
     type('Password', 'wrong');
-    tap('Delete my account');
-    const question = screen.getByRole('alertdialog', { name: 'Delete your account for good?' });
+    tap('Hold to delete my account');
+    expect(screen.getByRole('status')).toHaveTextContent('Keep holding to delete');
+    fireEvent.submit(screen.getByLabelText('Password'));
     expect(remove).not.toHaveBeenCalled();
-    fireEvent.click(within(question).getByRole('button', { name: 'Delete account' }));
+
+    tap("Can't hold? Type instead");
+    type('Type ana to confirm', 'ana');
+    tap('Delete');
     expect(await screen.findByRole('alert')).toHaveTextContent('That password is not right');
     expect(onAccountDeleted).not.toHaveBeenCalled();
 
-    fireEvent.click(within(question).getByRole('button', { name: 'Delete account' }));
-    await waitFor(() => expect(onAccountDeleted).toHaveBeenCalled());
+    type('Password', 'right');
+    tap('Delete');
+    await waitFor(() => expect(onAccountDeleted).toHaveBeenCalledTimes(1));
+    expect(remove).toHaveBeenLastCalledWith('right');
   });
 
   it('goes back to the overview, and closes from there', () => {

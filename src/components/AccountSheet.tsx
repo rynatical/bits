@@ -4,10 +4,11 @@ import { ApiUser, bitsApi } from '../api/client';
 import { SignedInDevice } from '../types';
 import { plainError } from '../utils/plainError';
 import { playSoftTap } from '../utils/sound';
-import { timeAgo } from '../utils/timeAgo';
+import { timeAgo } from '../utils/timeLabels';
 import { useList } from '../utils/useList';
 import { ConfirmDialog, ErrorNote } from './ConfirmDialog';
 import { LoadFailed, Loading, PrimaryButton, TextField } from './FormParts';
+import { HoldButton } from './HoldButton';
 import { alreadyGoneIsFine } from './ItemMenu';
 import { PullToRefresh } from './PullToRefresh';
 import { Sheet } from './Sheet';
@@ -358,10 +359,9 @@ const RecoveryCodePage: React.FC<PageProps> = ({ user, onClose, onBack }) => {
 
 const DeletePage: React.FC<PageProps> = ({ user, onClose, onBack, onAccountDeleted }) => {
   const [password, setPassword] = useState('');
-  const [asking, setAsking] = useState(false);
   return (
-    <>
-      <FormPage title="Delete account" busy={false} {...{ onClose, onBack }} onSubmit={() => password && setAsking(true)}>
+    <Sheet tall title="Delete account" onClose={onClose} onBack={onBack}>
+      <div className="pb-4 space-y-4">
         <Note>
           This deletes your account and everything you shared: all your photos, videos, Talks, comments and answers,
           and what others wrote under them. Your friends stop seeing you. Nobody can bring it back.
@@ -369,25 +369,23 @@ const DeletePage: React.FC<PageProps> = ({ user, onClose, onBack, onAccountDelet
         <Note>
           The nightly backup keeps deleted things for up to 14 days. After that they are gone there too.
         </Note>
-        <input type="text" autoComplete="username" value={user.handle} readOnly hidden />
-        <PasswordField label="Password" value={password} onChange={setPassword} />
-        <PrimaryButton type="submit" danger disabled={!password}>
-          Delete my account
-        </PrimaryButton>
-      </FormPage>
-      {asking && (
-        <ConfirmDialog
-          title="Delete your account for good?"
-          text={`@${user.handle} and everything you shared will be gone.`}
-          confirmLabel="Delete account"
+        <form onSubmit={(e) => e.preventDefault()}>
+          <input type="text" autoComplete="username" value={user.handle} readOnly hidden />
+          <PasswordField label="Password" value={password} onChange={setPassword} />
+        </form>
+        <HoldButton
+          label="Hold to delete my account"
+          hint="Keep holding to delete"
+          word={user.handle}
+          shortLabel="Delete"
+          disabled={!password}
           onConfirm={async () => {
             await bitsApi.deleteAccount(password);
             onAccountDeleted();
           }}
-          onClose={() => setAsking(false)}
         />
-      )}
-    </>
+      </div>
+    </Sheet>
   );
 };
 

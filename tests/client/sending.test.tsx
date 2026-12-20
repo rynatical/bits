@@ -128,11 +128,13 @@ describe('SendStatus', () => {
 describe('plainError', () => {
   it('says what happened without technical words', () => {
     expect(plainError(new TypeError('Failed to fetch'))).toBe('No connection. Check your internet and try again.');
-    expect(plainError(new BitsApiError('x', 502, 'SERVER_RESTARTING'))).toBe('bits is restarting. Try again in a moment.');
-    expect(plainError(new BitsApiError('Request failed (HTTP 500)', 500))).toBe('Something went wrong. Try again.');
+    expect(plainError(new BitsApiError("bits can't be reached right now. Try again in a minute.", 502))).toBe(
+      "bits can't be reached right now. Try again in a minute."
+    );
+    expect(plainError(new BitsApiError('Request failed (HTTP 500)', 500))).toBe('Something went wrong. Please try again.');
     expect(plainError(new BitsApiError('Authentication required', 401))).toBe('You are signed out. Sign in again.');
     expect(plainError(new BitsApiError('That password is not right', 403))).toBe('That password is not right');
-    expect(plainError('odd')).toBe('Something went wrong. Try again.');
+    expect(plainError('odd')).toBe('Something went wrong. Please try again.');
   });
 });
 
@@ -193,6 +195,11 @@ describe('uploading with progress', () => {
 
     const offline = bitsApi.uploadMedia(photo, () => {});
     made[1].onerror();
-    await expect(offline.catch((err) => plainError(err))).resolves.toMatch(/^No connection/);
+    // The same kind of error as every other request: some screens show its message as it is
+    await expect(offline).rejects.toMatchObject({
+      name: 'Error',
+      status: 0,
+      message: 'No connection. Check your internet and try again.',
+    });
   });
 });

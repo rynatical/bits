@@ -9,7 +9,9 @@ import { Sheet } from './Sheet';
 export interface MenuAction {
   label: string;
   icon: LucideIcon;
-  /** Makes the action red and asks this first. */
+  /** Red, for a step towards something that cannot be brought back */
+  danger?: boolean;
+  /** Asks this first, and makes the action red */
   ask?: { title: string; text: string; button: string };
   /** The menu closes when this is done. Return "stay" to keep it open. */
   run: () => Promise<'stay' | void> | 'stay' | void;
@@ -69,13 +71,16 @@ export const ItemMenu: React.FC<{ title: string; actions: MenuAction[]; onClose:
               type="button"
               onClick={() => void choose(action)}
               className={`w-full h-14 px-4 flex items-center gap-3 text-left text-[15px] font-semibold active:bg-[var(--bg-secondary)] cursor-pointer ${
-                action.ask ? 'text-[var(--danger)]' : 'text-[var(--label-primary)]'
+                action.ask || action.danger ? 'text-[var(--danger)]' : 'text-[var(--label-primary)]'
               }`}
             >
               {running === action.label ? (
                 <Loader2 className="w-5 h-5 animate-spin" aria-hidden />
               ) : (
-                <action.icon className={`w-5 h-5 ${action.ask ? '' : 'text-[var(--warm-accent)]'}`} aria-hidden />
+                <action.icon
+                  className={`w-5 h-5 ${action.ask || action.danger ? '' : 'text-[var(--warm-accent)]'}`}
+                  aria-hidden
+                />
               )}
               {action.label}
             </button>
