@@ -31,7 +31,7 @@ export const bytesOf = (...parts: Uint8Array[]) => {
  * and reading it whole is an error, as it would be on a phone.
  */
 export function hugeFile(size: number, start: Uint8Array, end = new Uint8Array(0), type = 'video/quicktime') {
-  const seen = { bytes: 0 };
+  const seen = { bytes: 0, reads: 0 };
   const whole = () => {
     throw new Error('the whole file was read into memory');
   };
@@ -46,6 +46,7 @@ export function hugeFile(size: number, start: Uint8Array, end = new Uint8Array(0
       const length = Math.max(0, Math.min(to, size) - from);
       if (length > 4 * 1024 * 1024) whole();
       seen.bytes += length;
+      seen.reads++;
       const out = new Uint8Array(length);
       const copy = (part: Uint8Array, at: number) => {
         const first = Math.max(from, at);

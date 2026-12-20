@@ -11,7 +11,8 @@ import {
   MovOutputFormat,
   Output,
 } from 'mediabunny';
-import { copySoundOut } from '../../src/studio/clipSound.ts';
+import { copySoundOut, pieceReader } from '../../src/studio/clipSound.ts';
+import { hugeFile } from './hugeFile.ts';
 
 const PACKET_SEC = 1024 / 48000;
 /** A short video file as phones write them, with the real library; `startSec` is when its sound begins. */
@@ -92,5 +93,55 @@ describe("copying a clip's sound out of its file", () => {
 
   it('does not mistake a file it cannot read for a silent one', async () => {
     await expect(copySoundOut(new File(['not a video'], 'x.mov'))).rejects.toThrow();
+  });
+});
+
+describe('reading pieces of a large file', () => {
+  const MB = 1024 * 1024;
+  /** Reads pieces of `size` bytes: `together` of them in a row, then a stretch of picture, and so on. */
+  async function readThrough(pieces: number, size: number, together: number, between: number) {
+    const { file, seen } = hugeFile(450 * MB, new Uint8Array(0));
+    const read = pieceReader(file);
+    let at = 1000;
+    for (let i = 0; i < pieces; i++) {
+      expect(await read(at, at + size)).toHaveLength(size);
+      at += size + ((i + 1) % together === 0 ? between : 0);
+    }
+    return { overhead: seen.bytes / (pieces * size), readsPerPiece: seen.reads / pieces };
+  }
+
+  it('reads sound that is stored half a second at a time with few reads and little more than the sound', async () => {
+    const { overhead, readsPerPiece } = await readThrough(2400, 340, 24, 700_000);
+    expect(overhead).toBeLessThan(3);
+    expect(readsPerPiece).toBeLessThan(0.25);
+  });
+
+  it.each([
+    ['one by one', 1, 49_000],
+    ['in pairs', 2, 60_000],
+    ['one by one, close together', 1, 3000],
+    ['in threes, close together', 3, 11_000],
+  ])('does not end up reading the picture when the sound is stored %s', async (_how, together, between) => {
+    const { overhead } = await readThrough(1200, 340, together, between);
+    expect(overhead).toBeLessThan(together === 1 ? 1.01 : 8);
+  });
+
+  it('stays calm after one large piece in between', async () => {
+    const { file, seen } = hugeFile(450 * MB, new Uint8Array(0));
+    const read = pieceReader(file);
+    for (let i = 0, at = 1000; i < 1000; i++, at += 50_000) await read(at, at + (i === 10 ? 110_000 : 340));
+    expect(seen.bytes).toBeLessThan(3 * MB);
+  });
+
+  it('gives exactly the bytes that were asked for, in any order', async () => {
+    const bytes = new Uint8Array(400_000).map((_, i) => (i * 7919) >> 5);
+    const read = pieceReader(new Blob([bytes]));
+    for (let i = 0, at = 0; i < 300; i++) {
+      const size = 1 + ((i * 977) % 3000);
+      at = i % 5 === 0 ? (i * 104_729) % 390_000 : at + (i % 3 === 0 ? 900 : 0);
+      const end = Math.min(bytes.length, at + size);
+      expect(await read(at, end)).toEqual(bytes.slice(at, end));
+      at = end === bytes.length ? 0 : end;
+    }
   });
 });
