@@ -291,9 +291,15 @@ export function endUnheardSession(db: DatabaseSync, req: Request) {
   if (session) endSession(db, session.user_id, current);
 }
 
-/** Signs out every device but `keepHash`, or all of them when it is null. Returns how many. */
-export function endOtherSessions(db: DatabaseSync, userId: string, keepHash: string | null): number {
-  dropPush(db, "user_id = ? AND COALESCE(session_hash, '') <> ?", userId, keepHash ?? '-');
+/**
+ * Signs out every device but `keepHash`, or all of them when it is null. Returns how many. Somebody with a copy
+ * of the cookie that stays can have turned on notifications for a phone of their own. So only those that the app
+ * says are its own stay, and without that none do: the app gets them back with the note.
+ */
+export function endOtherSessions(db: DatabaseSync, userId: string, keepHash: string | null, pushEndpoint?: unknown): number {
+  const here = keepHash && typeof pushEndpoint === 'string' ? pushEndpoint : '';
+  dropPush(db, 'user_id = ? AND endpoint <> ?', userId, here);
+  db.prepare('UPDATE push_subscriptions SET session_hash = ? WHERE user_id = ?').run(keepHash, userId);
   const info = db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash IS NOT ?').run(userId, keepHash);
   return Number(info.changes);
 }
@@ -303,8 +309,8 @@ export function endOtherSessions(db: DatabaseSync, userId: string, keepHash: str
  * the account: signs out every device but `keepHash` and ends every open invite, so that nobody
  * gets into this circle with one from before.
  */
-export function lockOthersOut(db: DatabaseSync, userId: string, keepHash: string | null) {
-  const signedOut = endOtherSessions(db, userId, keepHash);
+export function lockOthersOut(db: DatabaseSync, userId: string, keepHash: string | null, pushEndpoint?: unknown) {
+  const signedOut = endOtherSessions(db, userId, keepHash, pushEndpoint);
   const { invites, waiting } = cancelAllInvites(db, userId);
   return { signedOut, invitesCancelled: invites, waitingCancelled: waiting };
 }

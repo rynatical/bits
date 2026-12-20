@@ -159,7 +159,7 @@ export function mountAccountRoutes(app: Express, context: Context) {
       const hasCode = recoveryCodesOf(db, req.user!.id).length > 0;
       if (hasCode) setCode(codeHash); // whoever knew the old password may have made the one before
       return {
-        ended: lockOthersOut(db, req.user!.id, sessionHashOf(req)),
+        ended: lockOthersOut(db, req.user!.id, sessionHashOf(req), req.body?.pushEndpoint),
         hasCode,
         token: replaceToken(db, sessionHashOf(req), attempt ? 'retry' : 'nothing'),
       };
@@ -231,7 +231,7 @@ export function mountAccountRoutes(app: Express, context: Context) {
 
   app.delete('/api/auth/sessions', requireAuth, (req: AuthedRequest, res) => {
     const { signedOut, token } = inTransaction(db, () => ({
-      signedOut: endOtherSessions(db, req.user!.id, sessionHashOf(req)),
+      signedOut: endOtherSessions(db, req.user!.id, sessionHashOf(req), req.body?.pushEndpoint),
       // A copy of this device's cookie is another device too
       token: replaceToken(db, sessionHashOf(req), 'everything'),
     }));

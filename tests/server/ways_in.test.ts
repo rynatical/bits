@@ -32,12 +32,19 @@ describe("Ways into somebody's circle", () => {
   const cancel = (who: Person, code: string) => w.call(who, 'delete', `/api/nfc/invites/${code}`).expect(200);
   const openInvites = async (who: Person): Promise<Array<{ code: string; uses: number; waiting: number }>> =>
     (await w.call(who, 'get', '/api/nfc/invites').expect(200)).body.invites;
-  const changePassword = (who: Person) =>
-    w.call(who, 'post', '/api/auth/password').send({ currentPassword: PASSWORD, newPassword: 'A new one 1' }).expect(200);
+  const addressOf = (phone: string) => `https://web.push.apple.com/${phone}`;
+  /** The app says where it gets its own notifications, unless it has none */
+  const changePassword = (who: Person, phone?: string) =>
+    w
+      .call(who, 'post', '/api/auth/password')
+      .send({ currentPassword: PASSWORD, newPassword: 'A new one 1', pushEndpoint: phone ? addressOf(phone) : null })
+      .expect(200);
+  const signOutOthers = (who: Person, phone?: string) =>
+    w.call(who, 'delete', '/api/auth/sessions').send({ pushEndpoint: phone ? addressOf(phone) : null }).expect(200);
   const turnOnPush = (who: Person, phone: string) =>
     w
       .call(who, 'post', '/api/push/subscribe')
-      .send({ endpoint: `https://web.push.apple.com/${phone}`, label: phone, keys: PUSH_KEYS })
+      .send({ endpoint: addressOf(phone), label: phone, keys: PUSH_KEYS })
       .expect(200);
   const hasPush = (phone: string) => w.count('push_subscriptions', 'label = ?', phone) > 0;
   const friendsOf = async (cookies: string[]): Promise<string[]> =>
@@ -89,7 +96,10 @@ describe("Ways into somebody's circle", () => {
   });
 
   /** Everything that opens something: an account, a circle, or what is sent to a phone. */
-  const KEYS = ['invite', 'place', 'recovery code', 'this phone', 'copied cookie', 'other phone', 'push here', 'push there'];
+  const KEYS = [
+    'invite', 'place', 'recovery code', 'this phone', 'copied cookie', 'other phone', 'push here', 'push there',
+    'push by the copied cookie', // turned on by whoever has the copy, on a phone of their own
+  ];
   const without = (...ended: string[]) => KEYS.filter((key) => !ended.includes(key));
   const newCode = async (who: Person) =>
     (await w.call(who, 'post', '/api/auth/recovery-code').send({ password: PASSWORD }).expect(200)).body.recoveryCode as string;
@@ -107,7 +117,7 @@ describe("Ways into somebody's circle", () => {
     ['a new recovery code is saved', without('recovery code'), async () => savedCode(w.ben, await newCode(w.ben))],
     [
       'this phone signs out',
-      without('this phone', 'copied cookie', 'push here'),
+      without('this phone', 'copied cookie', 'push here', 'push by the copied cookie'),
       () => w.call({ ...w.ben }, 'post', '/api/auth/logout').expect(200),
     ],
     [
@@ -120,11 +130,17 @@ describe("Ways into somebody's circle", () => {
     ],
     [
       'all others are signed out',
-      without('copied cookie', 'other phone', 'push there'),
+      without('copied cookie', 'other phone', 'push there', 'push by the copied cookie'),
+      () => signOutOthers(w.ben, 'here'),
+    ],
+    [
+      'all others are signed out, and the app does not say which phone it is on',
+      without('copied cookie', 'other phone', 'push here', 'push there', 'push by the copied cookie'),
       () => w.call(w.ben, 'delete', '/api/auth/sessions').expect(200),
     ],
     ['the 30 days of the sign-ins are over', ['invite', 'place', 'recovery code'], () => w.srv.db.prepare('UPDATE sessions SET expires_at = 1').run()],
-    ['the password changes', ['this phone', 'push here'], () => changePassword(w.ben)],
+    ['the password changes', ['this phone', 'push here'], () => changePassword(w.ben, 'here')],
+    ['the password changes, and the app does not say which phone it is on', ['this phone'], () => changePassword(w.ben)],
     [
       'the recovery code is used',
       [],
@@ -141,6 +157,7 @@ describe("Ways into somebody's circle", () => {
     const inviteCode = await w.invite(w.ben);
     const waitlistClaimToken = await waitWith(inviteCode);
     const copy = { ...w.ben };
+    await turnOnPush(copy, 'thief');
 
     await happens({ other, code, inviteCode });
 
@@ -152,6 +169,7 @@ describe("Ways into somebody's circle", () => {
       'other phone': await isSignedIn(other),
       'push here': hasPush('here'),
       'push there': hasPush('there'),
+      'push by the copied cookie': hasPush('thief'),
       place: (await signUp('nora', { waitlistClaimToken })).status === 201,
       invite: (await signUp('omar', { inviteCode })).status === 201,
       'recovery code': (await w.call(null, 'post', '/api/auth/recover').send(recover)).status === 200,
@@ -197,7 +215,8 @@ describe("Ways into somebody's circle", () => {
     [
       'the other phone signs out all others',
       lostWithout(...THIS_PHONE),
-      ({ other }) => w.call(other, 'delete', '/api/auth/sessions').expect(200, { ok: true, signedOut: 1 }),
+      ({ other }) =>
+        w.call(other, 'delete', '/api/auth/sessions').send({ pushEndpoint: addressOf('there') }).expect(200, { ok: true, signedOut: 1 }),
     ],
     [
       'the other phone signs out',
@@ -208,7 +227,10 @@ describe("Ways into somebody's circle", () => {
       'the other phone changes the password',
       ['other phone', 'push there'],
       ({ other }) =>
-        w.call(other, 'post', '/api/auth/password').send({ currentPassword: NEXT, newPassword: 'One more 1', attemptId: 'one-more-attempt' }).expect(200),
+        w
+          .call(other, 'post', '/api/auth/password')
+          .send({ currentPassword: NEXT, newPassword: 'One more 1', attemptId: 'one-more-attempt', pushEndpoint: addressOf('there') })
+          .expect(200),
     ],
     [
       'the recovery code is used',
@@ -232,7 +254,7 @@ describe("Ways into somebody's circle", () => {
     const change = () =>
       w
         .call({ ...w.ben }, 'post', '/api/auth/password')
-        .send({ currentPassword: PASSWORD, newPassword: NEXT, attemptId: 'the-lost-attempt' });
+        .send({ currentPassword: PASSWORD, newPassword: NEXT, attemptId: 'the-lost-attempt', pushEndpoint: addressOf('here') });
     const answer = await change().expect(200);
     const lost = { ...w.ben, cookies: cookiesOf(answer) };
     const code: string = answer.body.recoveryCode;

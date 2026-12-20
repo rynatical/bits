@@ -16,7 +16,7 @@ import {
   User,
   Users,
 } from 'lucide-react';
-import { ApiUser, apiUserToFriend, bitsApi, BitsApiError } from './api/client';
+import { ApiUser, apiUserToFriend, bitsApi, BitsApiError, onOthersSignedOut } from './api/client';
 import { UnreadDot } from './components/ActivitySheet';
 import { AuthView } from './components/AuthView';
 import { BitsWordmark } from './components/BitsLogos';
@@ -456,7 +456,10 @@ export function App() {
   // Notifications on this phone belong to a sign-in: renewed at every start, and after signing in
   const signedInId = currentUser?.id;
   useEffect(() => {
-    if (signedInId) void linkPushToSignIn(signedInId);
+    if (!signedInId) return;
+    const link = () => void linkPushToSignIn(signedInId);
+    link();
+    onOthersSignedOut(link);
   }, [signedInId]);
 
   // Restore the session. Only the server's own "not signed in" counts as signed out: without a connection

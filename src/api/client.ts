@@ -10,6 +10,7 @@ import {
   SignedInDevice,
   UpdateStatusInfo,
 } from '../types';
+import { getCurrentEndpoint } from '../utils/pushClient';
 
 export class BitsApiError extends Error {
   status: number;
@@ -75,6 +76,20 @@ async function apiFetch<T>(
     if (err instanceof BitsApiError) throw err;
     throw new BitsApiError(NO_CONNECTION, 0); // the request never got through
   }
+}
+
+let afterOthersSignedOut = () => {};
+/** For after a new password or signing out all others: that can have ended the notifications on this phone too. */
+export const onOthersSignedOut = (then: () => void) => {
+  afterOthersSignedOut = then;
+};
+
+/** Says which phone this is, because every other one loses its notifications. */
+async function signingOutOthers<T>(url: string, init: RequestInit, body: object = {}): Promise<T> {
+  const pushEndpoint = await getCurrentEndpoint();
+  const done = await apiFetch<T>(url, { ...init, body: JSON.stringify({ ...body, pushEndpoint }) });
+  afterOthersSignedOut();
+  return done;
 }
 
 /** Like apiFetch, but says how much has been sent: fetch cannot do that. */
@@ -449,20 +464,17 @@ export const bitsApi = {
   // Your account
   /** An account with a recovery code gets a new one with it, which is shown this once. */
   changePassword: (currentPassword: string, newPassword: string) =>
-    apiFetch<{
+    signingOutOthers<{
       ok: true;
       signedOut: number;
       invitesCancelled: number;
       waitingCancelled: number;
       recoveryCode?: string;
-    }>('/api/auth/password', {
-      method: 'POST',
-      body: JSON.stringify({ currentPassword, newPassword }),
-    }),
+    }>('/api/auth/password', { method: 'POST' }, { currentPassword, newPassword }),
   getDevices: () => apiFetch<{ sessions: SignedInDevice[] }>('/api/auth/sessions', { cache: 'no-store' }),
   signOutDevice: (id: string) =>
     apiFetch<{ ok: true }>(`/api/auth/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  signOutOtherDevices: () => apiFetch<{ ok: true; signedOut: number }>('/api/auth/sessions', { method: 'DELETE' }),
+  signOutOtherDevices: () => signingOutOthers<{ ok: true; signedOut: number }>('/api/auth/sessions', { method: 'DELETE' }),
   newRecoveryCode: (password: string) =>
     apiFetch<{ recoveryCode: string }>('/api/auth/recovery-code', {
       method: 'POST',

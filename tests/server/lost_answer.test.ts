@@ -6,6 +6,7 @@ import { cookiesOf, holdNext, PASSWORD, Person, World } from './world.ts';
 
 const NEXT = 'A new one 1';
 const MINUTE = 60_000;
+const ENDPOINT = 'https://web.push.apple.com/mine';
 const PUSH_KEYS = {
   p256dh: 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM',
   auth: 'tBHItJI5svbpez7KI4CCXg',
@@ -35,12 +36,14 @@ describe('When the answer gets lost on its way and the app sends the same again'
 
   describe('a password change', () => {
     const change = (who: Person, more: object = {}) =>
-      w.call(who, 'post', '/api/auth/password').send({ currentPassword: PASSWORD, newPassword: NEXT, attemptId, ...more });
+      w
+        .call(who, 'post', '/api/auth/password')
+        .send({ currentPassword: PASSWORD, newPassword: NEXT, attemptId, pushEndpoint: ENDPOINT, ...more });
     const wrong = { error: 'That password is not right', code: 'WRONG_PASSWORD' };
     const oneMoment = { error: 'One moment. Please try again.' };
 
     it('is answered as done, with a new recovery code in place of the one nobody saw', async () => {
-      await w.call(w.ben, 'post', '/api/push/subscribe').send({ endpoint: 'https://web.push.apple.com/mine', keys: PUSH_KEYS }).expect(200);
+      await w.call(w.ben, 'post', '/api/push/subscribe').send({ endpoint: ENDPOINT, keys: PUSH_KEYS }).expect(200);
       w.srv.db.prepare('DELETE FROM nfc_invites').run();
       await w.invite(w.ben);
       await w.signInAgain(w.ben);
@@ -157,7 +160,7 @@ describe('When the answer gets lost on its way and the app sends the same again'
 
     describe('gives a copy of the old cookie', () => {
       it('nothing but the name of who is signed in, on no route there is', async () => {
-        await w.call(w.ben, 'post', '/api/push/subscribe').send({ endpoint: 'https://web.push.apple.com/mine', keys: PUSH_KEYS }).expect(200);
+        await w.call(w.ben, 'post', '/api/push/subscribe').send({ endpoint: ENDPOINT, keys: PUSH_KEYS }).expect(200);
         await unheard(w.ben, change);
         w.srv.db.prepare('UPDATE sessions SET expires_at = expires_at - ?').run(2 * 24 * 60 * MINUTE); // due for renewal
         const everything = () =>
@@ -209,7 +212,6 @@ describe('When the answer gets lost on its way and the app sends the same again'
     });
 
     describe('and the person signs out instead', () => {
-      const ENDPOINT = 'https://web.push.apple.com/mine';
       const signOut = (who: Person) => w.call(who, 'post', '/api/auth/logout').expect(200, { ok: true });
       const left = () => [
         w.count('sessions', 'user_id = ?', w.ben.id),
@@ -265,7 +267,7 @@ describe('When the answer gets lost on its way and the app sends the same again'
     });
 
     it('and nothing is sent again for 15 minutes: the phone is signed out on both sides, and gets no notifications', async () => {
-      await w.call(w.ben, 'post', '/api/push/subscribe').send({ endpoint: 'https://web.push.apple.com/mine', keys: PUSH_KEYS }).expect(200);
+      await w.call(w.ben, 'post', '/api/push/subscribe').send({ endpoint: ENDPOINT, keys: PUSH_KEYS }).expect(200);
       const lost = await unheard(w.ben, change);
       later(16 * MINUTE);
       expect(await statusOf(w.ben)).toBe(401);
