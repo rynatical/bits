@@ -369,7 +369,8 @@ export function App() {
   const checkForNewBits = useCallback(async () => {
     const page = await bitsApi.getFeed(null, FEED_PAGE);
     const known = new Set(postsRef.current.map((p) => p.id));
-    if (!postsRef.current.some((p) => !p.isOlder) || page.posts.every((p) => known.has(p.id))) {
+    const looksAtEmptyDay = prevSlideRef.current === 0 && !postsRef.current.some((p) => !p.isOlder);
+    if (looksAtEmptyDay || page.posts.every((p) => known.has(p.id))) {
       applyNewestPage(page);
     } else {
       setNewBitsReady(true);
@@ -635,11 +636,13 @@ export function App() {
     slideIdsRef.current = slideIds;
     const el = feedRef.current;
     const at = prevSlideRef.current;
-    if (!el || (at === 0 && before[0] === CAUGHT_UP)) return; // nothing today yet: show what comes in
+    if (!el) return;
+    const isFirstOfTheDay = at === 0 && before[0] === CAUGHT_UP && slideIds[0] !== CAUGHT_UP;
     // The one in view may be gone itself: then the next one that is still there, or else the last
     const next = before.slice(at).find((id) => slideIds.includes(id)) ?? CAUGHT_UP;
-    const now = before.length === 0 ? at : slideIds.indexOf(next);
-    if (now === at) return;
+    const now = before.length === 0 ? at : isFirstOfTheDay ? 0 : slideIds.indexOf(next);
+    // Left alone, the browser would hold on to "You're all caught up" and hide the first post above it
+    if (now === at && !isFirstOfTheDay) return;
     prevSlideRef.current = now;
     setActiveSlideIndex(now);
     el.scrollTo({ top: now * el.clientHeight, behavior: 'instant' });

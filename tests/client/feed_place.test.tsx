@@ -1,0 +1,142 @@
+// @vitest-environment jsdom
+import React from 'react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { MotionGlobalConfig } from 'framer-motion';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { App } from '../../src/App.tsx';
+import { happens, installServer, person, server, talk, wait } from './appServer.ts';
+
+const HEIGHT = 800;
+const feed = () => document.querySelector<HTMLElement>('.detent-feed')!;
+/** Which slide is in view, counted from 0. */
+const slide = () => feed().scrollTop / HEIGHT;
+const scrollToSlide = async (n: number) => {
+  feed().scrollTop = n * HEIGHT;
+  fireEvent.scroll(feed());
+  await wait(100);
+};
+const newBits = () => screen.queryByRole('button', { name: 'New bits' });
+const arrives = async (post: ReturnType<typeof talk>) => {
+  server.posts = [post, ...server.posts];
+  happens('feed.new_post', { postId: post.id, authorId: post.authorId });
+  await wait(6000);
+};
+
+beforeAll(() => {
+  vi.useFakeTimers();
+  MotionGlobalConfig.skipAnimations = true;
+});
+afterAll(() => {
+  vi.useRealTimers();
+  MotionGlobalConfig.skipAnimations = false;
+});
+beforeEach(() => {
+  window.localStorage.clear();
+  installServer();
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(HEIGHT);
+  Element.prototype.scrollTo = function (this: Element, to?: ScrollToOptions | number) {
+    this.scrollTop = (to as ScrollToOptions).top ?? 0;
+    fireEvent.scroll(this);
+  } as never;
+  // As Chrome does: when something is added above or below, the slide in view stays in view
+  const inView = () => feed()?.children[Math.round(slide())];
+  let seen: Element | undefined;
+  const follow = new MutationObserver(() => {
+    const at = seen && feed() ? [...feed().children].indexOf(seen) : -1;
+    if (at >= 0 && at !== slide()) feed().scrollTop = at * HEIGHT;
+    seen = inView();
+  });
+  document.addEventListener('scroll', () => (seen = inView()), true);
+  follow.observe(document.body, { childList: true, subtree: true });
+});
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+const start = async () => {
+  render(<App />);
+  await wait(3000);
+};
+
+describe('the first post of the day', () => {
+  it('is shown at once to somebody who looks at an empty feed', async () => {
+    server.posts = [];
+    await start();
+    expect(screen.getByText(/Your circle is quiet today/)).toBeInTheDocument();
+
+    await arrives(talk('p9', 'First of the day'));
+
+    expect(screen.getByText('First of the day')).toBeInTheDocument();
+    expect(slide()).toBe(0);
+    expect(screen.getByRole('button', { name: 'bits, refresh' })).toHaveTextContent('1/1');
+    expect(newBits()).toBeNull();
+  });
+
+  it('waits behind "New bits" while somebody reads older posts, and takes them there when tapped', async () => {
+    server.posts = [talk('p2', 'From yesterday', { isOlder: true }), talk('p1', 'Even older', { isOlder: true })];
+    await start();
+    await scrollToSlide(2);
+    expect(screen.getByRole('button', { name: /^bits/ })).toHaveTextContent('Earlier');
+
+    await arrives(talk('p9', 'First of the day'));
+
+    expect(newBits()).toBeInTheDocument();
+    expect(slide()).toBe(2);
+    expect(screen.queryByText('First of the day')).toBeNull();
+
+    fireEvent.click(newBits()!);
+    await wait(3000);
+    expect(slide()).toBe(0);
+    expect(screen.getByText('First of the day')).toBeInTheDocument();
+    expect(newBits()).toBeNull();
+  });
+});
+
+describe('the post somebody is looking at', () => {
+  it('stays in view when one above it is deleted', async () => {
+    await start();
+    await scrollToSlide(1);
+    expect(screen.getByRole('button', { name: /^bits/ })).toHaveTextContent('2/3');
+
+    server.posts = server.posts.slice(1);
+    happens('post.deleted', { postId: 'p3', authorId: 'kim' });
+    await wait(6000);
+
+    expect(slide()).toBe(0);
+    expect(screen.getByRole('button', { name: /^bits/ })).toHaveTextContent('1/2');
+    expect(feed().children[0]).toHaveTextContent('Second thought');
+  });
+
+  it('stays in view when something new comes in, and nothing jumps', async () => {
+    await start();
+    await scrollToSlide(1);
+
+    await arrives(talk('p9', 'Just now'));
+
+    expect(slide()).toBe(1);
+    expect(feed().children[1]).toHaveTextContent('Second thought');
+    expect(newBits()).toBeInTheDocument();
+  });
+});
+
+describe('a new friend', () => {
+  it('appears live, with what they shared, while the app is open', async () => {
+    server.posts = [];
+    server.circle = [];
+    await start();
+    expect(screen.getByText(/No one is in your circle yet/)).toBeInTheDocument();
+
+    server.circle = [person('lea', 'Lea')];
+    server.posts = [talk('p7', 'Hello from Lea', { authorId: 'lea' })];
+    happens('circle.connected', { userA: 'lea', userB: 'sam' });
+    await wait(6000);
+
+    expect(screen.getByText('Hello from Lea')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Circle' }));
+    await wait(500);
+    expect(screen.getByText('1 friend')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Lea/ })).toBeInTheDocument();
+  });
+});
