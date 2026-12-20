@@ -55,11 +55,11 @@ function fieldsOf(index: Box[]): Field[] {
   return index.flatMap(({ name, content }) => {
     if (name === 'meta') return keyedFields(content);
     if (name !== 'udta') return [];
-    return boxesOf(content).flatMap((field): Field[] =>
-      field.name === 'smta'
-        ? boxesOf(field.content.subarray(4)).map((own): Field => [own.name, textIn(own.content)])
-        : [[field.name, textIn(field.content)]]
-    );
+    return boxesOf(content).flatMap((field): Field[] => {
+      if (field.name === 'meta') return keyedFields(field.content); // where ffmpeg puts them
+      if (field.name !== 'smta') return [[field.name, textIn(field.content)]];
+      return boxesOf(field.content.subarray(4)).map((own) => [own.name, textIn(own.content)]);
+    });
   });
 }
 

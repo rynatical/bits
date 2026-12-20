@@ -9,7 +9,7 @@ describe('uploading a video, past the app', () => {
 
   it.each(VIDEOS)('goes by the field that names the camera: %s', async (_from, bytes, isAllowed) => {
     const res = await w
-      .call(w.ana, 'post', '/api/media/upload')
+      .call(isAllowed ? w.ana : w.cleo, 'post', '/api/media/upload') // two people: each may only send so many
       .send({ kind: 'video', mimeType: 'video/mp4', dataBase64: Buffer.from(bytes).toString('base64') });
     expect(res.status).toBe(isAllowed ? 201 : 400);
     if (isAllowed) expect(res.body.authSource).toBe('phone-camera');

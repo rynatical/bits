@@ -40,6 +40,8 @@ const textQt = (name: string, text: string) => {
 export const IPHONE = { 'com.apple.quicktime.make': 'Apple', 'com.apple.quicktime.model': 'iPhone 15', 'com.apple.quicktime.software': '18.1' };
 const PIXEL = { 'com.android.manufacturer': 'Google', 'com.android.model': 'Pixel 9a' };
 const GALAXY = { 'com.android.version': '15', 'com.samsung.android.utc_offset': '+0100' };
+/** Where ffmpeg puts the same fields, and with it every app that edits with it. */
+const packedAgain = (values: Record<string, string>) => box('udta', box('meta', 4, labels(values).subarray(8)));
 /** What Samsung's phones append to the file. */
 const samsungTrailer = (info: string) => box('sefd', `Samsung_Capture_Info${info}`, 'SEFHSEFT');
 
@@ -51,6 +53,8 @@ export const VIDEOS: [what: string, file: Uint8Array, isAllowed: boolean][] = [
   ['a Pixel that does not write its picture rate', video(track('VideoHandle'), labels(PIXEL)), true],
   ['a Pixel that writes nothing but its picture rate', video(track('VideoHandle'), labels({ 'com.android.capture.fps': '30' })), true],
   ['a Pixel whose video went through a program of Google', video(track('ISO Media file produced by Google Inc.'), labels(PIXEL)), true],
+  ['a Pixel, trimmed by an app that edits with ffmpeg', video(track('VideoHandler'), packedAgain(PIXEL)), true],
+  ['a Galaxy, trimmed by an app that edits with ffmpeg', video(track('VideoHandler'), packedAgain(GALAXY)), true],
   ['a Galaxy', video(track('VideoHandle'), labels(GALAXY), box('udta', text3gp('auth', 'Galaxy S23'), box('smta', 4, box('mdln', 'SM-S911B\0')))), true],
   ['a Galaxy that names only its model', video(track('VideoHandle'), labels({ 'com.android.version': '13' }), box('udta', box('smta', 4, box('mdln', 'SM-A136U\0')))), true],
   ['a Galaxy that names only its series', video(track('VideoHandle'), box('udta', text3gp('auth', 'Galaxy A54 5G'))), true],
