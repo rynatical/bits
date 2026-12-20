@@ -12,6 +12,26 @@ const webm = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0, 0, 0, 0]);
 const words = (s: string) => new TextEncoder().encode(s);
 const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]);
 
+const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe1]);
+
+describe('where a photo for the top of a video comes from', () => {
+  it.each([
+    ['an iPhone photo', bytesOf(jpeg, words('Exif Apple iPhone 15')), 'image/jpeg', true],
+    ['an iPhone photo in its own format', bytesOf(box('ftyp', 'heic', 4), words('Exif Apple iPhone 15')), 'image/heic', true],
+    ['a photo saved from bits', bytesOf(jpeg, words('BITS_VERIFIED_V1|res=720p')), 'image/jpeg', true],
+    ['a downloaded photo', bytesOf(jpeg, words('JFIF')), 'image/jpeg', false],
+    ['a screenshot', bytesOf(png, words('Exif Apple iPhone')), 'image/png', false],
+    ['a moving picture that claims to be from bits', words('GIF89a BITS_VERIFIED_V1|'), 'image/gif', false],
+    ['a drawing that claims to be from a phone', words('<svg>Exif Apple iPhone BITS_VERIFIED_V1|</svg>'), 'image/svg+xml', false],
+    ['something that only claims to be a photo', words('<svg>Exif Apple iPhone</svg>'), 'image/jpeg', false],
+  ])('judges %s as the server does', async (_what, bytes, type, ok) => {
+    expect(verifyUploadedBufferAuthenticity(Buffer.from(bytes), type, 'photo').ok).toBe(ok);
+    const check = await verifyMediaAuthenticity(new File([bytes as BlobPart], 'photo', { type }));
+    expect(check.ok).toBe(ok);
+    if (!ok) expect(check.reason).toMatch(/\w/);
+  });
+});
+
 describe('where a chosen video comes from', () => {
   // The studio signs what it makes, so whatever passes here is accepted by the server afterwards.
   it.each([

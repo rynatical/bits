@@ -43,6 +43,11 @@ const nameAt = (bytes: Uint8Array, at: number) => String.fromCharCode(...bytes.s
 const isVideoContainer = (head: Uint8Array) =>
   nameAt(head, 4) === 'ftyp' || (head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3);
 
+const isPhotoContainer = (head: Uint8Array) =>
+  (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) ||
+  (nameAt(head, 0) === 'RIFF' && nameAt(head, 8) === 'WEBP') ||
+  nameAt(head, 4) === 'ftyp';
+
 /** Walks the boxes of an MP4 or MOV file, reading only their headers. Stops at anything damaged. */
 async function boxesIn(file: Blob, from: number, to: number): Promise<{ name: string; start: number; end: number }[]> {
   const boxes = [];
@@ -85,7 +90,7 @@ async function describingText(file: Blob): Promise<string> {
  * 1. Embedded Bits signature (`BITS_VERIFIED_V1|`) from Bits Video Studio Export
  * 2. Authentic phone camera EXIF (JPEG/HEIC Make/Model/Lens) or QuickTime camera atoms (MOV/MP4)
  * Rejects screenshots (PNG / stripped metadata), saved memes, and downloaded web files.
- * The studio signs what it makes from a file, so a video must pass here exactly when the server
+ * The studio signs what it makes from a file, so a file must pass here only when the server
  * (verifyUploadedBufferAuthenticity) would take it.
  */
 export async function verifyMediaAuthenticity(file: File): Promise<MediaVerificationResult> {
@@ -116,10 +121,13 @@ export async function verifyMediaAuthenticity(file: File): Promise<MediaVerifica
     };
   }
 
-  if (isVideo && !(VIDEO_TYPES.has(file.type.toLowerCase()) && isVideoContainer(headBytes))) {
+  const isKnownKind = isVideo
+    ? VIDEO_TYPES.has(file.type.toLowerCase()) && isVideoContainer(headBytes)
+    : isPhotoContainer(headBytes);
+  if (!isKnownKind) {
     return {
       ok: false,
-      reason: "This kind of file can't be shared. Choose a video from a phone camera or from bits.",
+      reason: `This kind of file can't be shared. Choose a ${isVideo ? 'video' : 'photo'} from a phone camera or from bits.`,
     };
   }
 

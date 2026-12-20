@@ -1,5 +1,5 @@
 // Makes a video that is too large to post smaller, without showing the studio: the same player and
-// recorder, on a spot of the page too small to see.
+// recorder, on a spot of the page behind everything else.
 import { FinishedVideo, MakeError, StudioEngine } from './engine';
 
 interface Options {
@@ -13,7 +13,7 @@ interface Options {
 export async function makeSmaller(file: Blob, { signal, onProgress, goOnWithoutSound }: Options): Promise<FinishedVideo> {
   const place = document.createElement('div');
   place.setAttribute('aria-hidden', 'true');
-  place.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;overflow:hidden;pointer-events:none';
+  place.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;overflow:hidden;pointer-events:none;z-index:-1';
   const canvas = document.createElement('canvas');
   place.append(canvas);
   // On the page, because phones stop playing videos that are not.
