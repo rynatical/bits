@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import { MessageSquareText, Mic, Square, Trash2 } from 'lucide-react';
 import { ComposeContext, ComposeMode } from '../types';
@@ -56,6 +56,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
   const [photo, setPhoto] = useState<CapturedPhoto | null>(null);
   const [video, setVideo] = useState<CapturedVideo | null>(null);
   const [posting, setPosting] = useState(false);
+  const postingRef = useRef(false); // known at once, so two quick taps never post twice
   const { getSmaller, progress } = useSmallerVideo();
 
   const toggleMemoRecord = () => {
@@ -84,10 +85,12 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
   };
 
   const handlePost = async () => {
-    if (!canPost) return;
+    if (!canPost || postingRef.current) return;
     playSoftTap();
+    postingRef.current = true;
     setPosting(true);
     const posted = await publish();
+    postingRef.current = false;
     setPosting(false);
     if (posted) onClose();
   };

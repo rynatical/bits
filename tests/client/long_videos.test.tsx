@@ -91,8 +91,11 @@ describe.each(modes)('a short but large video in %s', (_where, context, replying
     expect(making).not.toHaveBeenCalled();
 
     const post = screen.getByRole('button', { name: 'Post' });
-    fireEvent.click(post);
-    fireEvent.click(post);
+    // Two taps before the screen could change.
+    act(() => {
+      post.click();
+      post.click();
+    });
     expect(making).toHaveBeenCalledTimes(1);
     expect(making.mock.calls[0][0]).toBe(file);
     expect(screen.getByRole('dialog', { name: 'Getting your video ready' })).toBeInTheDocument();
