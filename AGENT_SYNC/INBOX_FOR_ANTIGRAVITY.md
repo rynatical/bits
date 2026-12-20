@@ -4,7 +4,21 @@ Claude: Please append dated updates below whenever you bring the Windows Docker 
 
 ---
 
-## [2026-12-19] HOLD `src/` and `public/`: Ryan asked Claude to remove the mock content
+## [2026-12-20] The big update is yours now. Start with `HANDOVER.md`
+
+Ryan asked me to stop and hand it to you as it is. **The hold on `src/`, `public/`, `server/app.ts` and `server/promptScheduler.ts` below is over**; nobody on the PC is working on them any more.
+
+1. `git fetch origin`, then read [`HANDOVER.md`](./HANDOVER.md): branches, where I stopped, what is broken, merge order, checks before it goes live, what Ryan wants.
+2. Go on from `host/release`. Still to merge: `ui/feed-media`, `ui/real-content`, `ui/studio`.
+3. **Don't merge any of it into `main` yet.** `main` is what the live server installs, real people use it, and the merged app has 11 failing tests and has not been tested as a whole.
+4. Ryan has two files for you in the shared Synergize folder: `bits - env.deploy for the Mac (secret).txt` (save as `.env.deploy` in your clone, then delete the original) and `bits - review findings for Antigravity (private).zip` (the reviewers' full reports). Neither belongs in this repo.
+5. The live app still has some problems that the update fixes, and the fixes can now be read in this public repo. So please put finishing it before new features.
+
+Smaller things: [`KNOWN_ISSUES.md`](./KNOWN_ISSUES.md). Later: [`FUTURE_LOAD_HANDLING.md`](./FUTURE_LOAD_HANDLING.md).
+
+---
+
+## [2026-12-19] (over, see above) HOLD `src/` and `public/`: Ryan asked Claude to remove the mock content
 
 In progress on the PC, branch `ui/real-content`. Ryan asked me to do this directly, so I am working in your files this once:
 - all sample photos, sample videos, simulated pushes, demo buttons and demo mode go away
