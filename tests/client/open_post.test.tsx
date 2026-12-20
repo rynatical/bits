@@ -1,21 +1,12 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MotionGlobalConfig } from 'framer-motion';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../../src/App.tsx';
 import { FeedPost } from '../../src/types.ts';
+import { happens, installServer, server, talk, wait as waitFor } from './appServer.ts';
 
-const person = (id: string, name: string) => ({
-  id,
-  handle: id,
-  displayName: name,
-  firstName: name,
-  initials: name.slice(0, 2).toUpperCase(),
-  bio: '',
-  avatarGradient: '#333',
-  role: 'member',
-});
 const post = (id: string, over: Partial<FeedPost>): FeedPost => ({
   id,
   authorId: 'kim',
@@ -29,7 +20,7 @@ const post = (id: string, over: Partial<FeedPost>): FeedPost => ({
 
 const PHOTO = post('photo', { mediaUrl: '/media/photo.jpg', caption: 'Lighthouse at dusk', commentCount: 1 });
 const CLIP = post('clip', { type: 'video', mediaUrl: '/media/clip.jpg', videoUrl: '/media/clip.mp4', caption: 'Waves' });
-const THOUGHT = post('thought', { type: 'discussion', text: 'Who is in for Friday?' });
+const THOUGHT = talk('p1', 'Who is in for Friday?');
 const MEMO = post('memo', {
   type: 'discussion',
   voiceMemo: { audioUrl: '/media/memo.m4a', durationSec: 5, bars: [20, 40, 60, 40] },
@@ -43,38 +34,7 @@ const REPLY = post('reply', {
   replyingTo: { postId: 'mine', authorId: 'sam', authorName: 'Your', snippet: 'My street', originalInCircle: true } as never,
 });
 
-let feed: FeedPost[];
-let all: FeedPost[];
-let comments: Record<string, unknown[]>;
-let offline: boolean;
-
-function answer(url: string, method: string, body?: string): unknown {
-  const { pathname: path, searchParams } = new URL(url, 'http://x');
-  const postId = path.match(/^\/api\/posts\/([^/]+)/)?.[1];
-  const author = searchParams.get('author');
-  if (path === '/api/auth/me') return { user: person('sam', 'Sam') };
-  if (path === '/healthz') return { version: '1', firstAccount: false };
-  if (path === '/api/circle') return { friends: [{ ...person('kim', 'Kim'), metViaNfcDate: 'May 1', mutualFriendIds: [] }] };
-  if (path === '/api/feed' && author) {
-    const theirs = all.filter((p) => p.authorId === author);
-    const talk = theirs.filter((p) => p.type === 'discussion').length;
-    return { posts: theirs, nextCursor: null, hasMore: false, counts: { bits: theirs.length - talk, talk } };
-  }
-  if (path === '/api/feed') return { posts: feed, nextCursor: null, hasMore: false };
-  if (path === '/api/prompt/today') return { prompt: null };
-  if (path.endsWith('/prefs')) return { prefs: {} };
-  if (path === '/api/live') return { bootId: 'b', version: '1', seq: 0, reset: false, events: [] };
-  if (postId && path.endsWith('/comments')) {
-    if (method === 'GET') return { comments: comments[postId] ?? [] };
-    const added = { id: `new${Date.now()}`, authorId: 'sam', timestamp: 'now', ...JSON.parse(body!) };
-    comments[postId] = [...(comments[postId] ?? []), added];
-    return { comment: added };
-  }
-  const found = all.find((p) => p.id === postId);
-  return found ? { post: found } : undefined;
-}
-
-const wait = (ms = 400) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+const wait = (ms = 400) => waitFor(ms);
 const tap = async (el: HTMLElement) => {
   fireEvent.click(el);
   await wait();
@@ -104,17 +64,11 @@ afterAll(() => {
 
 beforeEach(async () => {
   window.localStorage.clear();
-  feed = [REPLY, MINE];
-  all = [REPLY, MINE, PHOTO, CLIP, THOUGHT, MEMO];
-  comments = { photo: [{ id: 'c1', authorId: 'kim', type: 'text', text: 'Taken from the pier', timestamp: 'now' }] };
-  offline = false;
+  installServer();
+  server.posts = [REPLY, MINE];
+  server.elsewhere = [PHOTO, CLIP, THOUGHT, MEMO];
+  server.comments = { photo: [{ id: 'c1', authorId: 'kim', type: 'text', text: 'Taken from the pier', timestamp: 'now' }] };
   playing.clear();
-  globalThis.ResizeObserver = class {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  };
-  Element.prototype.scrollTo = vi.fn() as never;
   Object.defineProperty(HTMLMediaElement.prototype, 'paused', {
     configurable: true,
     get(this: HTMLMediaElement) {
@@ -127,14 +81,6 @@ beforeEach(async () => {
   });
   vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(function (this: HTMLMediaElement) {
     playing.delete(this);
-  });
-  vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
-    if (offline) throw new TypeError('Failed to fetch');
-    const body = answer(String(input), init?.method ?? 'GET', init?.body as string);
-    return new Response(JSON.stringify(body ?? { error: 'Post not found' }), {
-      status: body ? 200 : 404,
-      headers: { 'x-bits-app': '1' },
-    });
   });
   render(<App />);
   await wait(3000);
@@ -252,16 +198,31 @@ describe('tapping a picture in a profile', () => {
 
   it('says so and returns when the post was deleted in the meantime', async () => {
     await openKim();
-    all = all.filter((p) => p.id !== 'photo');
+    server.elsewhere = [CLIP];
     await tap(button(/Lighthouse at dusk/, top()));
-    expect(screen.getByText('This post was deleted')).toBeInTheDocument();
+    expect(screen.getByText('That bit is gone, or not shared with you')).toBeInTheDocument();
     expect(pushed()).toHaveLength(1);
     expect(within(top()).queryByText('Lighthouse at dusk')).toBeNull();
   });
 
+  it('follows what friends do while the post is open', async () => {
+    await openKim();
+    await tap(button(/Lighthouse at dusk/, top()));
+    server.elsewhere = [{ ...PHOTO, commentCount: 2 }];
+    happens('post.comments', { postId: 'photo', authorId: 'kim' });
+    await wait(6000);
+    expect(button('2 comments', top())).toBeInTheDocument();
+
+    server.elsewhere = [];
+    happens('post.deleted', { postId: 'photo', authorId: 'kim' });
+    for (let i = 0; i < 12 && pushed().length > 1; i++) await wait(500); // the notice is gone again after a moment
+    expect(pushed()).toHaveLength(1);
+    expect(screen.getByText('This post was deleted')).toBeInTheDocument();
+  });
+
   it('still shows what is already on the phone without a connection', async () => {
     await openKim();
-    offline = true;
+    server.offline = true;
     await tap(button(/Lighthouse at dusk/, top()));
     expect(pushed()).toHaveLength(2);
     expect(within(top()).getByText('Lighthouse at dusk')).toBeInTheDocument();
@@ -318,13 +279,25 @@ describe('the original behind a video reply', () => {
   });
 
   it('is not called private when only the connection failed', async () => {
-    feed = [REPLY];
     cleanup();
+    [server.posts, server.elsewhere] = [[REPLY], [MINE]];
     render(<App />);
     await wait(3000);
-    offline = true;
+    server.offline = true;
     await tap(button(/View original/));
-    expect(screen.getByText(/Could not open/)).toBeInTheDocument();
-    expect(screen.queryByText(/private/)).toBeNull();
+    expect(screen.getByText(/No connection/)).toBeInTheDocument();
+    expect(screen.queryByText(/not shared/)).toBeNull();
+  });
+
+  it('does not jump in when you have gone elsewhere while it loaded', async () => {
+    cleanup();
+    [server.posts, server.elsewhere] = [[REPLY], [MINE]];
+    render(<App />);
+    await wait(3000);
+    fireEvent.click(button(/View original/));
+    fireEvent.click(button('View Kim'));
+    await wait();
+    expect(pushed()).toHaveLength(1);
+    expect(within(top()).queryByText('Original Bit')).toBeNull();
   });
 });

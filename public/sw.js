@@ -8,6 +8,29 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(self.clients.claim());
 });
 
+// Opening the app without a connection. Nothing is cached: the page itself always comes from the server.
+const NO_CONNECTION_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>bits</title>
+<style>
+:root{color-scheme:light dark;--bg:#f4f4f6;--ink:#141413;--soft:#5b616d}
+@media (prefers-color-scheme:dark){:root{--bg:#000;--ink:#fff;--soft:#a5a8b0}}
+body{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;
+background:var(--bg);color:var(--ink);font:16px/1.45 -apple-system,system-ui,sans-serif;text-align:center}
+h1{font-size:21px;margin:0}p{margin:0;max-width:270px;color:var(--soft)}
+button{margin-top:14px;height:46px;padding:0 24px;border:0;border-radius:23px;background:var(--ink);color:var(--bg);font:600 15px/1 inherit}
+</style></head><body><h1>No connection</h1><p>bits can't be reached. Check your internet and try again.</p>
+<button onclick="location.reload()">Try again</button>
+<script>addEventListener('online',()=>location.reload())</script></body></html>`;
+
+self.addEventListener('fetch', (event) => {
+  if (event.request.mode !== 'navigate') return;
+  event.respondWith(
+    fetch(event.request).catch(
+      () => new Response(NO_CONNECTION_PAGE, { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } })
+    )
+  );
+});
+
 function sanitizeRelativeUrl(raw) {
   if (typeof raw !== 'string') return '/';
   if (/[\x00-\x1f\x7f]/.test(raw)) return '/';

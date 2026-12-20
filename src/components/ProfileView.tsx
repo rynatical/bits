@@ -16,6 +16,8 @@ import {
 import { FeedPost, Friend } from '../types';
 import { AudioBubble, formatAudioTime } from './AudioBubble';
 import { Avatar } from './Avatar';
+import { useAskBeforeLeaving } from './DiscardDialog';
+import { useDraft } from '../utils/drafts';
 import { playSoftTap } from '../utils/sound';
 import { useAuthorPosts } from '../utils/useAuthorPosts';
 
@@ -53,9 +55,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onScrollDirection,
 }) => {
   const [section, setSection] = useState<ProfileSection>('bits');
-  const [editing, setEditing] = useState(false);
-  const [bioDraft, setBioDraft] = useState('');
-  const [vibeDraft, setVibeDraft] = useState('');
+  // Kept while the person looks at another page
+  const [draft, setDraft] = useDraft<{ bio: string; vibe: string } | null>('profile', null);
+  const editing = isOwnProfile && draft !== null;
   const [saving, setSaving] = useState(false);
   // Ref instead of state to avoid 120Hz scroll re-renders (Fixes M-P2-2!)
   const lastScrollTopRef = useRef(0);
@@ -78,19 +80,20 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     .map((id) => friendsMap[id])
     .filter((f): f is Friend => Boolean(f) && !f.isYou);
 
-  const startEditing = () => {
-    setBioDraft(profile.bio);
-    setVibeDraft(profile.currentVibe ?? '');
-    setEditing(true);
-  };
+  const startEditing = () => setDraft({ bio: profile.bio, vibe: profile.currentVibe ?? '' });
+
+  const { leave, question } = useAskBeforeLeaving(
+    draft !== null && (draft.bio !== profile.bio || draft.vibe !== (profile.currentVibe ?? '')),
+    "Your changes aren't saved yet."
+  );
 
   const handleSaveProfile = async () => {
-    if (!onUpdateProfile) return;
+    if (!onUpdateProfile || !draft) return;
     playSoftTap();
     setSaving(true);
-    const saved = await onUpdateProfile({ bio: bioDraft.trim(), currentVibe: vibeDraft.trim() });
+    const saved = await onUpdateProfile({ bio: draft.bio.trim(), currentVibe: draft.vibe.trim() });
     setSaving(false);
-    if (saved) setEditing(false);
+    if (saved) setDraft(null);
   };
 
   const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
@@ -108,6 +111,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
   return (
     <div className="relative h-full w-full flex flex-col bg-[var(--bg-grouped)] overflow-hidden">
+      {question}
       {/* Compact top navigation bar */}
       <div className="shrink-0 px-4 pt-2 pb-2 flex items-center justify-between safe-top">
         {onBack ? (
@@ -195,8 +199,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               <input
                 type="text"
                 maxLength={40}
-                value={vibeDraft}
-                onChange={(e) => setVibeDraft(e.target.value)}
+                value={draft.vibe}
+                onChange={(e) => setDraft({ ...draft, vibe: e.target.value })}
                 aria-label="Right now"
                 placeholder="Right now… (optional)"
                 className="w-full h-10 rounded-[14px] bg-[var(--bg-secondary)] px-2.5 text-[16px] text-[var(--label-primary)] placeholder:text-[var(--label-tertiary)] outline-none"
@@ -204,8 +208,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               <textarea
                 rows={2}
                 maxLength={220}
-                value={bioDraft}
-                onChange={(e) => setBioDraft(e.target.value)}
+                value={draft.bio}
+                onChange={(e) => setDraft({ ...draft, bio: e.target.value })}
                 aria-label="About you"
                 placeholder="A few words about you"
                 className="w-full rounded-[14px] bg-[var(--bg-secondary)] p-2.5 text-[16px] text-[var(--label-primary)] outline-none resize-none"
@@ -214,7 +218,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setEditing(false)}
+                  onClick={() => leave(() => setDraft(null))}
                   className="px-3 py-1 rounded-full text-[12px] font-semibold text-[var(--label-secondary)] cursor-pointer"
                 >
                   Cancel

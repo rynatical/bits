@@ -34,7 +34,11 @@ export async function uploadLocalMediaIfNeeded(
     return { mediaKey: up.mediaKey, mediaUrl: up.mediaUrl };
   }
   if (url.startsWith('blob:')) {
-    const blob = await (await fetch(url)).blob();
+    const blob = await fetch(url)
+      .then((r) => r.blob())
+      .catch(() => {
+        throw new Error("This recording can't be read any more. Please make it again.");
+      });
     // A recorder reports "audio/mp4;codecs=..."; the server matches the bare type.
     const mimeType = blob.type.split(';')[0] || FALLBACK_TYPE[kind];
     const up = await bitsApi.uploadMedia({ kind, mimeType, dataBase64: await blobToBase64(blob), proxyDataUrl });

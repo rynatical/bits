@@ -263,6 +263,10 @@ describe('Gauntlet Security & Persistence Regression Suite (C1-C5, H1-H7, M1-M5)
     const today = await request(srv.app).get('/api/prompt/today').set('Cookie', ryanCookies).expect(200);
     expect(today.body.prompt.responses).toHaveLength(1);
     expect(today.body.prompt.responses[0].visualReplies).toHaveLength(1);
+    // The open app keeps "3m ago" right by itself, so it needs the moment, not only the words
+    for (const item of [ans.body.response, today.body.prompt.responses[0], today.body.prompt.responses[0].visualReplies[0]]) {
+      expect(Math.abs(Date.now() - item.createdAt)).toBeLessThan(60_000);
+    }
 
     // Force-expire prompt -> late answers MUST be rejected with 410 (no post-late!)
     srv.db.prepare('UPDATE daily_prompts SET expires_at = ? WHERE id = ?').run(Date.now() - 1000, promptId);

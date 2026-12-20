@@ -20,7 +20,7 @@ import { AuthView } from './components/AuthView';
 import { BitsWordmark } from './components/BitsLogos';
 import { CircleTab } from './components/CircleTab';
 import { CommentsSheet } from './components/CommentsSheet';
-import { CapturedVideo, ComposeSheet } from './components/ComposeSheet';
+import { ComposeSheet } from './components/ComposeSheet';
 import { DailyPromptViewer } from './components/DailyPromptViewer';
 import { FeedCard } from './components/FeedCard';
 import { LandingPage } from './components/LandingPage';
@@ -51,9 +51,17 @@ import { registerBitsServiceWorker } from './utils/pushClient';
 import { playDetentClick, playSoftTap } from './utils/sound';
 import { useAppearance } from './utils/useAppearance';
 import { readWaitlistClaim } from './utils/waitlistClaim';
+import { CapturedVideo } from './utils/captureFile';
+import { clearDrafts } from './utils/drafts';
+import { freshPosts, freshPrompt } from './utils/timeLabels';
 import { uploadLocalMediaIfNeeded } from './utils/uploadMedia';
 import { pauseVoicePlayback } from './utils/voicePlayback';
 import { VoiceRecording } from './utils/useVoiceRecorder';
+
+const noAccess = (err: unknown) => err instanceof BitsApiError && (err.status === 403 || err.status === 404);
+const GONE = 'That bit is gone, or not shared with you';
+const isSignedOut = (err: unknown) => err instanceof BitsApiError && err.status === 401;
+const messageOf = (err: unknown) => (err instanceof Error ? err.message : 'Something went wrong. Please try again.');
 
 function formatCountdown(totalSec: number): string {
   const m = Math.floor(totalSec / 60);
@@ -164,6 +172,9 @@ export function App() {
 
   // Auth & Routing (/welcome, /connect/:code)
   const [booting, setBooting] = useState(true);
+  /** The server could not be reached at start. Trying again bumps `startAttempt`. */
+  const [unreachable, setUnreachable] = useState(false);
+  const [startAttempt, setStartAttempt] = useState(0);
   const [firstAccount, setFirstAccount] = useState(false);
   const [currentUser, setCurrentUser] = useState<ApiUser | null>(null);
   const [unauthedScreen, setUnauthedScreen] = useState<'landing' | 'auth'>(() =>
@@ -343,27 +354,89 @@ export function App() {
     [loadCircle, loadPrompt, applyNewestPage]
   );
 
-  // Boot: register the service worker and restore the session
-  useEffect(() => {
-    void registerBitsServiceWorker();
-    bitsApi
-      .health()
-      .then((h) => setFirstAccount(h.firstAccount === true))
-      .catch(() => {});
+  useEffect(() => void registerBitsServiceWorker(), []);
 
-    bitsApi
-      .me()
-      .then(async ({ user }) => {
-        await hydrateUserData(user);
+  // Restore the session. Only the server's own "not signed in" counts as signed out: without a connection
+  // the app waits and keeps trying, instead of showing the sign-in screen to someone who is signed in.
+  useEffect(() => {
+    if (!booting) return;
+    let active = true;
+    let timer = 0;
+    const attempt = async () => {
+      try {
+        const [health, user] = await Promise.all([
+          bitsApi.health().catch(() => null),
+          bitsApi
+            .me()
+            .then((me) => me.user)
+            .catch((err: unknown) => {
+              if (isSignedOut(err)) return null;
+              throw err;
+            }),
+        ]);
+        if (user) await hydrateUserData(user);
+        if (!active) return;
+        setFirstAccount(health?.firstAccount === true);
         setCurrentUser(user);
-      })
-      .catch(() => {
-        setCurrentUser(null);
-      })
-      .finally(() => {
         setBooting(false);
+      } catch {
+        if (!active) return;
+        setUnreachable(true);
+        timer = window.setTimeout(() => void attempt(), 5000);
+      }
+    };
+    void attempt();
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [booting, startAttempt, hydrateUserData]);
+
+  // "Just now" stops being true while the app stays open
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setPosts(freshPosts);
+      setOpenedPosts((prev) => {
+        const opened = Object.values(prev).filter((p): p is FeedPost => p !== null);
+        const fresh = freshPosts(opened);
+        return fresh === opened ? prev : { ...prev, ...Object.fromEntries(fresh.map((p) => [p.id, p])) };
       });
-  }, [hydrateUserData]);
+      setDailyPrompt(freshPrompt);
+    }, 30_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Fixes H-P2-5: completely clear all user-scoped in-memory state on logout so zero data flashes to next user!
+  const endSession = useCallback(() => {
+    getMediaCache().clearAll();
+    clearDrafts();
+    liveCursorRef.current = null;
+    prevSlideRef.current = 0;
+    setCurrentUser(null);
+    setFriends([]);
+    setPosts([]);
+    setFeedCursor(null);
+    setHasMoreFeed(false);
+    setActiveSlideIndex(0);
+    setActiveTab('today');
+    setPushedScreens([]);
+    setOpenedPosts({});
+    setCommentsPostId(null);
+    setPromptViewerIndex(null);
+    setPromptCaptureCtx(null);
+    setShowNfcSheet(false);
+    setShowSettingsSheet(false);
+    setComposeContext(null);
+    setStudioSession(null);
+    setNotifPrefs(DEFAULT_PREFS);
+    setDailyPrompt(null);
+    setPromptExpiresAt(0);
+    setUpdateReady(false);
+    setNewBitsReady(false);
+    setStudioSession(null);
+    setUnauthedScreen('auth');
+    setAuthInitialMode('login');
+  }, []);
 
   // GC Hub-style background /api/live poller for graceful update & version-change detection
   useEffect(() => {
@@ -414,8 +487,12 @@ export function App() {
         }
         // Only now: after a failed request the same events are handled again
         liveCursorRef.current = { bootId: res.bootId, seq: res.seq, version: res.version };
-      } catch {
-        // Silent retry on disconnect / restart drain
+      } catch (err) {
+        if (active && isSignedOut(err)) {
+          endSession(); // signed out on another phone, or the password changed
+          return;
+        }
+        // Otherwise no connection or a restart: try again quietly
       }
       if (active) {
         const delay = document.visibilityState === 'visible' ? 5000 : 30000;
@@ -436,7 +513,7 @@ export function App() {
       if (timer) window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [currentUser, loadCircle, loadPrompt, checkForNewBits, refreshAll, reloadPost, removePost, showToast]);
+  }, [currentUser, loadCircle, loadPrompt, checkForNewBits, refreshAll, reloadPost, removePost, endSession, showToast]);
 
   const friendsMap = useMemo(() => {
     const map: Record<string, Friend> = {};
@@ -653,7 +730,7 @@ export function App() {
       );
       return true;
     } catch (err: unknown) {
-      showToast(err instanceof Error ? err.message : 'Could not send your comment');
+      showToast(messageOf(err));
       return false;
     }
   };
@@ -683,7 +760,7 @@ export function App() {
       showOwnNewPost(res.post, 'Posted Talk to your circle');
       return true;
     } catch (err: unknown) {
-      showToast(err instanceof Error ? err.message : 'Could not post Talk');
+      showToast(messageOf(err));
       return false;
     }
   };
@@ -704,7 +781,7 @@ export function App() {
       showOwnNewPost(res.post, 'Posted photo');
       return true;
     } catch (err: unknown) {
-      showToast(err instanceof Error ? err.message : 'Could not post photo');
+      showToast(messageOf(err));
       return false;
     }
   };
@@ -730,7 +807,7 @@ export function App() {
       showOwnNewPost(res.post, replyingTo ? 'Posted video reply' : 'Posted video');
       return true;
     } catch (err: unknown) {
-      showToast(err instanceof Error ? err.message : 'Could not post video');
+      showToast(messageOf(err));
       return false;
     }
   };
@@ -762,7 +839,7 @@ export function App() {
       showOwnNewPost(res.post, 'Posted video');
       return true;
     } catch (err: unknown) {
-      showToast(err instanceof Error ? err.message : 'Could not post video');
+      showToast(messageOf(err));
       return false;
     }
   };
@@ -783,13 +860,10 @@ export function App() {
     openPost(post);
     try {
       await reloadPost(post.id); // the profile may have been open for a while
-    } catch (err: unknown) {
-      const status = err instanceof BitsApiError ? err.status : 0;
-      if (status === 404) showToast('This post was deleted');
-      if (status === 403) {
-        removePost(post.id);
-        showToast('This post is no longer shared with you');
-      }
+    } catch (err) {
+      if (!noAccess(err)) return; // without a connection, what is on the phone will do
+      removePost(post.id);
+      showToast(GONE);
     }
   }, [openPost, reloadPost, removePost, showToast]);
 
@@ -804,15 +878,8 @@ export function App() {
       const res = await bitsApi.getPost(postId);
       if (pushedScreensRef.current !== screens) return; // they went somewhere else meanwhile
       openPost({ ...res.post, replies: [], commentsLoaded: false }, true);
-    } catch (err: unknown) {
-      const status = err instanceof BitsApiError ? err.status : 0;
-      showToast(
-        status === 404
-          ? 'This post was deleted'
-          : status === 403
-            ? "Original post is private — you're not in their circle"
-            : 'Could not open the original. Check your connection and try again.'
-      );
+    } catch (err) {
+      showToast(noAccess(err) ? GONE : messageOf(err));
     }
   }, [openPost, showToast]);
 
@@ -876,7 +943,7 @@ export function App() {
       }
       return true;
     } catch (err: unknown) {
-      showToast(err instanceof Error ? err.message : 'Could not post moment');
+      showToast(messageOf(err));
       return false;
     }
   };
@@ -940,35 +1007,13 @@ export function App() {
     showToast(`Exported your account and ${yourPosts.length} ${yourPosts.length === 1 ? 'post' : 'posts'}`);
   };
 
-  // Fixes H-P2-5: completely clear all user-scoped in-memory state on logout so zero data flashes to next user!
   const handleLogout = async () => {
-    await bitsApi.logout().catch(() => {});
-    getMediaCache().clearAll();
-    liveCursorRef.current = null;
-    prevSlideRef.current = 0;
-    setCurrentUser(null);
-    setFriends([]);
-    setPosts([]);
-    setFeedCursor(null);
-    setHasMoreFeed(false);
-    setActiveSlideIndex(0);
-    setActiveTab('today');
-    setPushedScreens([]);
-    setOpenedPosts({});
-    setCommentsPostId(null);
-    setPromptViewerIndex(null);
-    setPromptCaptureCtx(null);
-    setShowNfcSheet(false);
-    setShowSettingsSheet(false);
-    setComposeContext(null);
-    setStudioSession(null);
-    setNotifPrefs(DEFAULT_PREFS);
-    setDailyPrompt(null);
-    setPromptExpiresAt(0);
-    setUpdateReady(false);
-    setNewBitsReady(false);
-    setUnauthedScreen('auth');
-    setAuthInitialMode('login');
+    try {
+      await bitsApi.logout();
+      endSession();
+    } catch (err) {
+      showToast(messageOf(err)); // still signed in: the server never heard about it
+    }
   };
 
   // Fixes F10: resolve comments for BOTH feed posts AND posts opened on their own!
@@ -1002,7 +1047,23 @@ export function App() {
             fontSize={36}
             accentColor={darkMode ? activePalette.accentDark : activePalette.accentLight}
           />
-          <Loader2 className="w-5 h-5 animate-spin text-[var(--warm-accent)]" />
+          {unreachable ? (
+            <div className="px-8 text-center space-y-1.5">
+              <p className="text-[16px] font-semibold text-[var(--label-primary)]">bits can&apos;t connect</p>
+              <p className="text-[13.5px] leading-snug text-[var(--label-secondary)]">
+                Check your internet. bits keeps trying by itself.
+              </p>
+              <button
+                type="button"
+                onClick={() => setStartAttempt((n) => n + 1)}
+                className="mt-3 h-11 px-6 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] text-[14.5px] font-semibold cursor-pointer"
+              >
+                Try again
+              </button>
+            </div>
+          ) : (
+            <Loader2 className="w-5 h-5 animate-spin text-[var(--warm-accent)]" />
+          )}
         </div>
       </MobileShell>
     );
@@ -1530,6 +1591,8 @@ export function App() {
         <AnimatePresence>
           {activeCommentsPost && (
             <CommentsSheet
+              key={activeCommentsPost.id}
+              draftKey={activeCommentsPost.id}
               authorFirstName={
                 activeCommentsAuthor?.isYou ? 'your' : activeCommentsAuthor?.firstName ?? 'your friend'
               }

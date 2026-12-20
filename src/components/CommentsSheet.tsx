@@ -4,12 +4,16 @@ import { Loader2, Mic, Send, Smile, Square, Video, X } from 'lucide-react';
 import { CommentGif, Friend, Reply } from '../types';
 import { AudioBubble, formatAudioTime } from './AudioBubble';
 import { Avatar } from './Avatar';
+import { useAskBeforeLeaving } from './DiscardDialog';
 import { AutoplayGif, GifKeyboardDrawer } from './GifKeyboardDrawer';
+import { useDraft } from '../utils/drafts';
 import { gifProvider } from '../utils/gifClient';
 import { playSoftTap } from '../utils/sound';
 import { useVoiceRecorder, VoiceRecording } from '../utils/useVoiceRecorder';
 
 interface CommentsSheetProps {
+  /** Unsent words are kept under this name, so they are there when the same comments open again. */
+  draftKey?: string;
   title?: string;
   authorFirstName: string;
   replies: Reply[];
@@ -66,6 +70,7 @@ function renderCommentTextWithMentions(
  * - Voice replies (NEVER auto-captioned!)
  */
 export const CommentsSheet: React.FC<CommentsSheetProps> = ({
+  draftKey,
   title = 'Comments',
   authorFirstName,
   replies,
@@ -80,7 +85,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
   onShowToast,
 }) => {
   const dragControls = useDragControls();
-  const [draftText, setDraftText] = useState('');
+  const [draftText, setDraftText] = useDraft(draftKey && `comment:${draftKey}`, '');
   const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
   const [expandedThreads, setExpandedThreads] = useState<Record<string, boolean>>({});
   const [showGifDrawer, setShowGifDrawer] = useState(false);
@@ -175,6 +180,18 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
   useEffect(() => {
     if (recorder.error) onShowToast(recorder.error);
   }, [recorder.error, onShowToast]);
+
+  // Typed words stay behind as a draft; only a voice comment would be gone
+  const { leave, question } = useAskBeforeLeaving(
+    recorder.recording || unsentVoice !== null,
+    "Your voice comment isn't posted yet, and it won't be kept.",
+    'Keep it'
+  );
+  const openProfile = (id: string) =>
+    leave(() => {
+      onClose();
+      onSelectFriend(id);
+    });
 
   const toggleRecord = () => {
     if (submitting || unsentVoice) return;
@@ -274,19 +291,13 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
         <Avatar
           friend={rAuthor}
           size={isNested ? 'xs' : 'sm'}
-          onClick={() => {
-            onClose();
-            onSelectFriend(rAuthor.id);
-          }}
+          onClick={() => openProfile(rAuthor.id)}
         />
         <div className="flex-1 min-w-0">
           <div className="flex items-baseline gap-1.5 flex-wrap">
             <button
               type="button"
-              onClick={() => {
-                onClose();
-                onSelectFriend(rAuthor.id);
-              }}
+              onClick={() => openProfile(rAuthor.id)}
               className={`${
                 isNested ? 'text-[13px]' : 'text-[13.5px]'
               } font-semibold text-[var(--label-primary)] cursor-pointer`}
@@ -302,10 +313,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
                 isNested ? 'text-[13.5px]' : 'text-[14.5px]'
               } leading-snug text-[var(--label-primary)] mt-0.5 break-words`}
             >
-              {renderCommentTextWithMentions(reply.text, friendsByHandle, (id) => {
-                onClose();
-                onSelectFriend(id);
-              })}
+              {renderCommentTextWithMentions(reply.text, friendsByHandle, openProfile)}
             </p>
           )}
 
@@ -351,7 +359,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
-      onClick={onClose}
+      onClick={() => leave(onClose)}
       className="absolute inset-0 z-[55] flex items-end justify-center bg-black/55 backdrop-blur-[3px]"
     >
       <motion.div
@@ -365,7 +373,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
         dragConstraints={{ top: 0, bottom: 0 }}
         dragElastic={{ top: 0, bottom: 0.45 }}
         onDragEnd={(_, info) => {
-          if (info.offset.y > 110 || info.velocity.y > 500) onClose();
+          if (info.offset.y > 110 || info.velocity.y > 500) leave(onClose);
         }}
         onClick={(e) => e.stopPropagation()}
         className="w-full h-[80dvh] rounded-t-[32px] bg-[var(--bg-grouped)] border-t border-[var(--glass-border)] shadow-2xl flex flex-col overflow-hidden"
@@ -397,8 +405,10 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
                   whileTap={{ scale: 0.94 }}
                   onClick={() => {
                     playSoftTap();
-                    onClose();
-                    onStartVideoReply();
+                    leave(() => {
+                      onClose();
+                      onStartVideoReply();
+                    });
                   }}
                   className="h-8 px-3 rounded-full bg-[var(--bg-secondary)] text-[var(--label-primary)] text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer"
                 >
@@ -410,7 +420,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
               <motion.button
                 type="button"
                 whileTap={{ scale: 0.9 }}
-                onClick={onClose}
+                onClick={() => leave(onClose)}
                 aria-label="Close comments"
                 className="w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer"
               >
@@ -643,6 +653,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
           </form>
         </div>
       </motion.div>
+      {question}
     </motion.div>
   );
 };

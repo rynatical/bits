@@ -53,6 +53,7 @@ export interface Reply {
   /** Official verified GIPHY / KLIPY inline autoplaying GIF */
   gif?: CommentGif;
   timestamp: string;
+  createdAt?: number;
 }
 
 export type AuthSource = 'bits-camera' | 'phone-camera' | 'bits-draft';
@@ -72,6 +73,7 @@ export interface PromptVisualReply {
   mediaUrl: string;
   videoUrl?: string;
   timestamp: string;
+  createdAt?: number;
 }
 
 export interface PromptResponse {
@@ -84,6 +86,7 @@ export interface PromptResponse {
   videoUrl?: string;
   durationSec?: number;
   timestamp: string;
+  createdAt?: number;
   /** Strictly photo or video replies — ephemeral (deleted at next prompt) & never shown on your account */
   visualReplies: PromptVisualReply[];
   isOwnPost?: boolean;
