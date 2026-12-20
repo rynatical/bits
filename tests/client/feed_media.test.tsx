@@ -111,6 +111,63 @@ describe('picture shape rule', () => {
   });
 });
 
+describe('FeedCard layout', () => {
+  beforeEach(() => {
+    globalThis.ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+  });
+  const talkPost = (over: Partial<FeedPost> = {}) =>
+    photoPost({ id: 'talk', type: 'discussion', mediaUrl: undefined, caption: undefined, text: 'Who is in?', ...over });
+  const voice = { audioUrl: '/media/memo.m4a', durationSec: 5, bars: [20, 40] };
+  const kinds: [string, FeedPost][] = [
+    ['text', talkPost()],
+    ['voice', talkPost({ text: undefined, voiceMemo: voice })],
+    ['text and voice', talkPost({ voiceMemo: voice })],
+    ['photo', photoPost()],
+    ['video', videoPost('clip')],
+    ['video reply', videoPost('answer', { type: 'video-reply', replyingTo: { postId: 'p', authorName: 'Kim', originalInCircle: true } as never })],
+  ];
+  // What may differ between a card on paper and one over a picture
+  const LOOK = /^(text-white.*|text-\[var.*|bg-.*|border-transparent|border-white.*|media-glass-btn|\[text-shadow.*|backdrop-.*)$/;
+  const bones = (el: Element): string =>
+    `${el.tagName}.${[...el.classList].filter((c) => !LOOK.test(c)).sort().join('.')}(${[...el.children].map(bones).join()})`;
+  const header = () => screen.getByTestId('card-header');
+  const actions = () => screen.getByTestId('card-actions');
+
+  it.each(kinds)('never says what kind of post it is: %s', (_kind, post) => {
+    render(card(post));
+    expect(header()).not.toHaveTextContent(/photo|video|talk|voice/i);
+    expect(header()).toHaveTextContent('Just now');
+  });
+
+  it('keeps the length of a video next to its time, and only there', () => {
+    const { rerender } = render(card(videoPost('clip', { timestamp: '2h ago', durationSec: 12 })));
+    expect(header()).toHaveTextContent('2h ago·0:12');
+    rerender(card(photoPost({ durationSec: 12 })));
+    expect(header()).not.toHaveTextContent('0:12');
+  });
+
+  it('says what a video reply answers', () => {
+    render(card(kinds[5][1]));
+    expect(screen.getByRole('button', { name: /Video reply to Kim/ })).toBeInTheDocument();
+  });
+
+  it.each(kinds)('draws the same header and buttons on every kind, also for an earlier post: %s', (_kind, post) => {
+    const plain = { ...post, durationSec: undefined, isOlder: true };
+    const { unmount } = render(card(talkPost({ isOlder: true }), { showSwipeHint: true }));
+    const [sameHeader, sameActions] = [bones(header()), bones(actions())];
+    unmount();
+    render(card(plain, { showSwipeHint: true }));
+    expect(header()).toHaveTextContent('Earlier');
+    expect(actions()).toHaveTextContent('Flick up for next bit');
+    expect(bones(header())).toBe(sameHeader);
+    expect(bones(actions())).toBe(sameActions);
+  });
+});
+
 describe('FeedCard picture', () => {
   it('decides from the tiny placeholder before the photo arrives, and keeps its blurred backdrop', () => {
     const { container } = render(card(photoPost({ proxyDataUrl: PROXY })));

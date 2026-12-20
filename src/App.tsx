@@ -639,6 +639,9 @@ export function App() {
     if (!el || activeTab !== 'today') return;
     const onWheel = (e: WheelEvent) => {
       if (Math.abs(e.deltaY) < 18) return;
+      const talk = (e.target as Element).closest('[data-talk-text]');
+      const unread = !talk ? 0 : e.deltaY > 0 ? talk.scrollHeight - talk.clientHeight - talk.scrollTop : talk.scrollTop;
+      if (unread > 1) return; // a long Talk is read to its end first
       e.preventDefault();
       const now = Date.now();
       if (now - wheelLockRef.current < 440) return;
