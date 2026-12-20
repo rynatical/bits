@@ -118,6 +118,7 @@ describe('Friends, invites, activity and live news', () => {
         label: 'Picnic',
         uses: 2,
         maxUses: 25,
+        waiting: 0,
         createdAt: expect.any(Number),
       });
       await w.call(null, 'get', '/api/nfc/invites').expect(401);

@@ -85,10 +85,14 @@ export class World {
     fs.rmSync(this.dir, { recursive: true, force: true });
   }
 
-  /** A request as this person, or signed out when `who` is null. */
+  /** A request as this person, or signed out when `who` is null. A new cookie in the answer is kept, as a phone does. */
   call(who: Person | null, method: 'get' | 'post' | 'patch' | 'put' | 'delete', url: string) {
     const req = request(this.srv.app)[method](url);
-    return who ? req.set('Cookie', who.cookies) : req;
+    if (!who) return req;
+    req.on('response', (res: request.Response) => {
+      if (cookiesOf(res)?.[0].match(/^bits_session=[^;]/)) who.cookies = cookiesOf(res);
+    });
+    return req.set('Cookie', who.cookies);
   }
 
   /**
