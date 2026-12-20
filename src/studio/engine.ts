@@ -1,6 +1,11 @@
 // The studio's player and renderer. It owns the canvas, the videos and the sounds, and plays the
 // edit on one clock. Making the finished file is the same playback, recorded.
-import { embedBitsSignatureInJpegDataUrl, stampBitsSignatureOnVideoBlob } from '../utils/mediaAuth';
+import {
+  chosenVideoProblem,
+  embedBitsSignatureInJpegDataUrl,
+  stampBitsSignatureOnVideoBlob,
+  verifyMediaAuthenticity,
+} from '../utils/mediaAuth';
 import { ClipLayer, openPicture, PictureSource } from './media';
 import { Mixer } from './mixer';
 import { drawFrame, frameSize, LayerPicture, Size } from './picture';
@@ -34,7 +39,10 @@ export class MakeError extends Error {
   }
 }
 
-interface EngineEvents {
+/** A file that may not be shared here. The message is for the person who chose it. */
+export class RefusedFile extends Error {}
+
+export interface EngineEvents {
   onTime: (t: number) => void;
   onPlaying: (playing: boolean) => void;
   /** Playback was stopped by the phone, not by the person. */
@@ -67,6 +75,8 @@ export class StudioEngine {
   private lastTimeEvent = 0;
   private making: { stop: (problem: MakeProblem) => void; finish: () => void } | null = null;
   private disposed = false;
+  /** The clip has sound, but this phone cannot play it. */
+  soundLost = false;
 
   constructor(
     private canvas: HTMLCanvasElement,
@@ -82,16 +92,23 @@ export class StudioEngine {
 
   // --- media -----------------------------------------------------------------------------------
 
-  /** Opens the person's clip or photo and returns the untouched edit. */
+  /** Phones only let sound run from a tap. Anything slow before the first sound needs this first. */
+  wake(): Promise<boolean> {
+    return this.mixer.wake();
+  }
+
+  /** Opens the person's clip or photo and returns the untouched edit. Rejects with a RefusedFile if it may not be shared. */
   async open(file: Blob): Promise<StudioProject> {
     void import('./tidyFile').catch(() => {}); // needed at the end, when the connection may be gone
     const sourceId = newId('source');
     const source = await this.keep(sourceId, file);
-    const hasSound = !source.photo && (await this.mixer.addClipSound(sourceId, source, file));
+    const sound = source.photo ? 'none' : await this.mixer.addClipSound(sourceId, source, file);
+    if (this.disposed) throw new Error('closed');
+    this.soundLost = sound === 'lost';
     this.frame = frameSize(source);
     this.canvas.width = this.frame.width;
     this.canvas.height = this.frame.height;
-    const project = createProject({ sourceId, durationSec: source.durationSec, hasSound });
+    const project = createProject({ sourceId, durationSec: source.durationSec, hasSound: sound === 'kept' });
     this.setProject(project);
     return project;
   }
@@ -103,11 +120,18 @@ export class StudioEngine {
     return { sourceId, sourceSec: source.durationSec };
   }
 
+  /**
+   * The one way for a file into an edit. The finished video is signed as made in bits, so nothing gets
+   * in here that could not be shared by itself.
+   */
   private async keep(sourceId: string, file: Blob): Promise<PictureSource> {
+    const check = await verifyMediaAuthenticity(file as File);
+    if (!check.ok) throw new RefusedFile(check.reason);
     const source = await openPicture(file);
-    if (this.disposed) {
+    const problem = source.photo ? null : chosenVideoProblem(file, source.durationSec);
+    if (this.disposed || problem) {
       if (source.url) URL.revokeObjectURL(source.url);
-      throw new Error('closed');
+      throw problem ? new RefusedFile(problem) : new Error('closed');
     }
     this.sources.set(sourceId, source);
     return source;

@@ -4,12 +4,21 @@ import { ClipLayer, PictureSource } from './media';
 import { SoundCue } from './timeline';
 
 const FADE_SEC = 0.006;
-/** Beyond this a clip's sound is played from the file instead of being unpacked into memory. */
-const UNPACK_MAX_BYTES = 100 * 1024 * 1024;
-const UNPACK_MAX_SEC = 90;
+/** The largest file that is read whole to get at its sound, when that cannot be copied out of it. */
+const READ_WHOLE_MAX_BYTES = 20 * 1024 * 1024;
+/** Encoders put a lead-in of up to this long before the sound. */
+const LEAD_IN_MAX_SEC = 0.15;
 
-type Sound = AudioBuffer | PictureSource;
-const isUnpacked = (sound: Sound): sound is AudioBuffer => 'sampleRate' in sound;
+interface UnpackedSound {
+  buffer: AudioBuffer;
+  /** The second of the clip at which the buffer begins. */
+  startSec: number;
+}
+/** Unpacked, or played from the clip's file. */
+type Sound = UnpackedSound | PictureSource;
+const isUnpacked = (sound: Sound): sound is UnpackedSound => 'buffer' in sound;
+
+const canPlay = (codec: string) => document.createElement('video').canPlayType(`video/mp4; codecs="${codec}"`) !== '';
 
 interface Voice {
   trackId: string;
@@ -89,24 +98,42 @@ export class Mixer {
   }
 
   addBuffer(sourceId: string, buffer: AudioBuffer) {
-    this.sounds.set(sourceId, buffer);
+    this.sounds.set(sourceId, { buffer, startSec: 0 });
   }
 
-  /** Takes the sound out of a clip. Resolves to false when it has none. */
-  async addClipSound(sourceId: string, clip: PictureSource, file: Blob): Promise<boolean> {
-    if (file.size <= UNPACK_MAX_BYTES && clip.durationSec <= UNPACK_MAX_SEC) {
-      try {
-        this.sounds.set(sourceId, await this.ctx.decodeAudioData(await file.arrayBuffer()));
-        return true;
-      } catch {
-        // Either the clip is silent, or this phone can only play the sound, not unpack it.
-        if (!clip.hasSound) return false;
+  /** Takes the sound out of a clip. 'lost' when it has sound that this phone cannot play. */
+  async addClipSound(sourceId: string, clip: PictureSource, file: Blob): Promise<'kept' | 'none' | 'lost'> {
+    try {
+      const { copySoundOut } = await import('./clipSound');
+      const sound = await copySoundOut(file);
+      if (sound.kind === 'none') return 'none';
+      if (sound.kind === 'copy') {
+        try {
+          const buffer = await this.ctx.decodeAudioData(await sound.file.arrayBuffer());
+          // Some browsers leave the lead-in out by themselves; then the buffer is that much shorter.
+          const leftOut = sound.sec - buffer.duration;
+          const isLeadIn = leftOut > 0.005 && leftOut < LEAD_IN_MAX_SEC;
+          this.sounds.set(sourceId, { buffer, startSec: sound.startSec + (isLeadIn ? leftOut : 0) });
+          return 'kept';
+        } catch {
+          // The phone may still be able to play it from the file.
+        }
       }
-    } else if (clip.hasSound === false) {
-      return false;
+      if (!canPlay(sound.codec)) return 'lost';
+    } catch {
+      // The copier could not be loaded, or does not know this kind of file.
+      if (file.size <= READ_WHOLE_MAX_BYTES) {
+        try {
+          this.addBuffer(sourceId, await this.ctx.decodeAudioData(await file.arrayBuffer()));
+          return 'kept';
+        } catch {
+          if (!clip.hasSound) return 'none';
+        }
+      }
+      if (clip.hasSound === false) return 'none';
     }
     this.sounds.set(sourceId, clip);
-    return true;
+    return 'kept';
   }
 
   private fileVoice(trackId: string, clip: PictureSource, volume: number): FileVoice {
@@ -140,10 +167,14 @@ export class Mixer {
     for (const cue of cues) {
       const sound = this.sounds.get(cue.sourceId);
       if (!sound || !isUnpacked(sound)) continue;
-      const start = when + cue.at;
-      const end = start + cue.duration;
+      // The sound may begin later than the picture.
+      const late = Math.max(0, sound.startSec - cue.offset);
+      const duration = cue.duration - late;
+      if (duration <= 0) continue;
+      const start = when + cue.at + late;
+      const end = start + duration;
       const node = this.ctx.createBufferSource();
-      node.buffer = sound;
+      node.buffer = sound.buffer;
       const edge = this.ctx.createGain();
       edge.gain.setValueAtTime(0, start);
       edge.gain.linearRampToValueAtTime(1, start + FADE_SEC);
@@ -152,7 +183,7 @@ export class Mixer {
       const volume = this.ctx.createGain();
       volume.gain.value = cue.volume;
       node.connect(edge).connect(volume).connect(this.mix);
-      node.start(start, cue.offset, cue.duration);
+      node.start(start, cue.offset + late - sound.startSec, duration);
       this.voices.push({ trackId: cue.trackId, node, volume });
     }
   }

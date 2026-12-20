@@ -1,17 +1,20 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { EngineEvents, FinishedVideo, MakeError, StudioEngine } from '../../src/studio/engine.ts';
+import type { ClipSound } from '../../src/studio/clipSound.ts';
+import { EngineEvents, FinishedVideo, MakeError, RefusedFile, StudioEngine } from '../../src/studio/engine.ts';
+import { makeSmaller } from '../../src/studio/makeSmaller.ts';
 import { addTrack, mainTrack, StudioProject, trimTrack, updateTrack } from '../../src/studio/timeline.ts';
 import { verifyMediaAuthenticity } from '../../src/utils/mediaAuth.ts';
 import { FakeAudioContext, fakeCanvas, FakeRecorder, installStudioFakes } from './fakeStudio.ts';
+import { box, bytesOf, hugeFile } from './hugeFile.ts';
 
 // The real engine, timeline, mixer and recorder, with the videos stood in for.
-const videos = vi.hoisted(() => ({ ready: true, layers: [] as { name: string; disposed: boolean; paused: boolean; at: number }[] }));
+const videos = vi.hoisted(() => ({ ready: true, sec: 12, hasSound: undefined as boolean | undefined, layers: [] as { name: string; disposed: boolean; paused: boolean; at: number }[] }));
 vi.mock('../../src/studio/media.ts', () => ({
   openPicture: async (file: File) =>
     file.type.startsWith('image/')
       ? { width: 600, height: 800, durationSec: Infinity, photo: { name: file.name } }
-      : { width: 1080, height: 1920, durationSec: 12, url: `blob:${file.name}` },
+      : { width: 1080, height: 1920, durationSec: videos.sec, hasSound: videos.hasSound, url: `blob:${file.name}` },
   ClipLayer: class {
     state: (typeof videos.layers)[number];
     video: { paused: boolean; currentTime: number };
@@ -42,7 +45,14 @@ vi.mock('../../src/studio/tidyFile.ts', () => {
   return { tidyVideoFile: async (b: Blob) => b };
 });
 
-const clip = new File(['clip'], 'clip', { type: 'video/mp4' });
+const copier = vi.hoisted(() => ({ copy: async (_file: Blob): Promise<unknown> => undefined }));
+vi.mock('../../src/studio/clipSound.ts', () => ({ copySoundOut: (file: Blob) => copier.copy(file) }));
+/** The clip's sound as the copier gives it. */
+const copied = (over: Partial<ClipSound> = {}): unknown => ({ kind: 'copy', file: new Blob(['sound']), startSec: 0, sec: 12, codec: 'mp4a.40.2', ...over });
+
+const PHONE = bytesOf(box('ftyp', 'qt  ', 4), box('moov', 'com.apple.quicktime.make Apple'));
+const clip = new File([PHONE as BlobPart], 'clip', { type: 'video/mp4' });
+const download = new File([box('ftyp', 'isom', 4) as BlobPart], 'download', { type: 'video/mp4' });
 let fakes: ReturnType<typeof installStudioFakes>;
 let canvas: ReturnType<typeof fakeCanvas>;
 let engine: StudioEngine;
@@ -68,8 +78,8 @@ function make() {
 beforeEach(() => {
   fakes = installStudioFakes();
   URL.revokeObjectURL = vi.fn();
-  videos.ready = true;
-  videos.layers = [];
+  Object.assign(videos, { ready: true, sec: 12, hasSound: undefined, layers: [] });
+  copier.copy = async () => copied();
   canvas = fakeCanvas();
   events = { onTime: vi.fn(), onPlaying: vi.fn(), onInterrupted: vi.fn() };
   engine = new StudioEngine(canvas as unknown as HTMLCanvasElement, document.createElement('div'), events);
@@ -78,6 +88,7 @@ afterEach(() => {
   engine.dispose();
   fakes.restore();
   Reflect.deleteProperty(document, 'hidden');
+  vi.restoreAllMocks();
 });
 
 describe('the preview', () => {
@@ -94,8 +105,86 @@ describe('the preview', () => {
   });
 
   it('opens a clip without sound as just the clip', async () => {
-    audio().decodeAudioData.mockRejectedValue(new Error('no audio'));
+    copier.copy = async () => ({ kind: 'none' });
     expect((await open()).tracks.map((t) => t.kind)).toEqual(['main']);
+    expect(engine.soundLost).toBe(false);
+  });
+
+  it('refuses a file that is neither from a phone camera nor from bits, as the clip and on top of it', async () => {
+    const opening = engine.open(download).catch((err) => err);
+    await fakes.settle();
+    expect(await opening).toBeInstanceOf(RefusedFile);
+    expect((await opening).message).toMatch(/phone camera/);
+    expect(videos.layers).toHaveLength(0);
+
+    await open();
+    const screenshot = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'shot.png', { type: 'image/png' });
+    for (const file of [download, screenshot]) {
+      const adding = engine.addPicture(file).catch((err) => err);
+      await fakes.settle();
+      expect(await adding).toBeInstanceOf(RefusedFile);
+    }
+  });
+
+  it('refuses a clip on top that is too long for a phone, in plain words', async () => {
+    await open();
+    videos.sec = 6 * 60;
+    const adding = engine.addPicture(clip).catch((err) => err);
+    await fakes.settle();
+    expect((await adding).message).toMatch(/up to 5 minutes/);
+  });
+
+  it('keeps the sound of a very large clip, without reading the file whole', async () => {
+    videos.sec = 240;
+    const { file, seen } = hugeFile(450 * 1024 * 1024, PHONE, undefined, 'video/mp4');
+    copier.copy = async () => copied({ sec: 240 });
+    audio().decodeAudioData.mockResolvedValue({ duration: 240 });
+    expect((await open(file)).tracks.map((t) => [t.kind, t.end])).toEqual([['main', 30], ['sound', 240]]);
+    expect(seen.bytes).toBeLessThan(2 * 1024 * 1024);
+  });
+
+  it('keeps the sound in step when it begins later than the picture, or has a lead-in', async () => {
+    copier.copy = async () => copied({ startSec: 0.5 });
+    await open();
+    void engine.play();
+    await fakes.advance(0.1);
+    const [late] = audio().played;
+    expect(late).toMatchObject({ offset: 0, duration: 11.5 });
+    expect(late.when).toBeCloseTo(100.5, 1);
+
+    engine.pause();
+    engine.seek(4);
+    void engine.play();
+    await fakes.advance(0.1);
+    expect(audio().played[1]).toMatchObject({ offset: 3.5, duration: 8 });
+  });
+
+  it('notices when the browser has already left out the lead-in of the sound', async () => {
+    copier.copy = async () => copied({ startSec: -0.044, sec: 12.044 });
+    await open(); // unpacked to 12 s: without the lead-in
+    void engine.play();
+    await fakes.advance(0.1);
+    expect(audio().played[0].offset).toBeCloseTo(0, 3);
+  });
+
+  it('plays the sound from the file when it cannot be unpacked but can be played', async () => {
+    audio().decodeAudioData.mockRejectedValue(new Error('no'));
+    vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('maybe');
+    expect((await open()).tracks.map((t) => t.kind)).toEqual(['main', 'sound']);
+    expect(engine.soundLost).toBe(false);
+  });
+
+  it('says so when a clip has sound this phone cannot play, instead of dropping it silently', async () => {
+    copier.copy = async () => ({ kind: 'other', codec: 'dtsc' });
+    vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('');
+    expect((await open()).tracks.map((t) => t.kind)).toEqual(['main']);
+    expect(engine.soundLost).toBe(true);
+  });
+
+  it('still opens a small clip with its sound when the copier is not there', async () => {
+    copier.copy = async () => Promise.reject(new Error('offline'));
+    expect((await open()).tracks.map((t) => t.kind)).toEqual(['main', 'sound']);
+    expect(audio().decodeAudioData).toHaveBeenCalledTimes(1);
   });
 
   it('runs picture, sound and position on one clock, and starts over at the end', async () => {
@@ -270,5 +359,65 @@ describe('the finished file', () => {
     expect(videos.layers.every((l) => l.disposed)).toBe(true);
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:clip');
     expect(FakeRecorder.all.every((r) => r.state === 'inactive')).toBe(true);
+  });
+});
+
+describe('making a large video smaller', () => {
+  beforeEach(() => {
+    const { getContext, captureStream, toDataURL } = canvas;
+    for (const [name, value] of Object.entries({ getContext, captureStream, toDataURL })) {
+      Object.defineProperty(HTMLCanvasElement.prototype, name, { configurable: true, writable: true, value });
+    }
+  });
+  const start = (goOnWithoutSound = vi.fn().mockResolvedValue(true)) => {
+    const abort = new AbortController();
+    const run = { abort, goOnWithoutSound, progress: [] as number[], video: undefined as FinishedVideo | undefined, problem: undefined as string | undefined };
+    makeSmaller(clip, { signal: abort.signal, onProgress: (p) => run.progress.push(p), goOnWithoutSound })
+      .then((video) => (run.video = video))
+      .catch((err) => (run.problem = err instanceof MakeError ? err.problem : String(err)));
+    return run;
+  };
+  const leftovers = () => document.body.childElementCount;
+
+  it('makes the same video again, small enough, and cleans up', async () => {
+    const before = leftovers();
+    const run = start();
+    expect(leftovers()).toBe(before + 1);
+    await fakes.advance(13);
+    expect(run.video).toMatchObject({ durationSec: 12, file: { type: 'video/mp4' } });
+    expect(audio().played).toEqual([expect.objectContaining({ offset: 0, duration: 12 })]);
+    expect(run.progress[run.progress.length - 1]).toBe(1);
+    expect(audio().close).toHaveBeenCalled();
+    expect(leftovers()).toBe(before);
+    expect(run.goOnWithoutSound).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['while the file opens', 0],
+    ['halfway', 5],
+  ])('stops at once when cancelled %s', async (_when, sec) => {
+    const before = leftovers();
+    const run = start();
+    await fakes.advance(sec);
+    run.abort.abort();
+    await fakes.settle();
+    expect(run.problem).toBe('cancelled');
+    expect(audio().close).toHaveBeenCalled();
+    expect(FakeRecorder.all.every((r) => r.state === 'inactive')).toBe(true);
+    expect(leftovers()).toBe(before);
+  });
+
+  it('asks before making a video without its sound', async () => {
+    copier.copy = async () => ({ kind: 'other', codec: 'dtsc' });
+    vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('');
+    const no = start(vi.fn().mockResolvedValue(false));
+    await fakes.advance(1);
+    expect(no.goOnWithoutSound).toHaveBeenCalledTimes(1);
+    expect(no.problem).toBe('cancelled');
+    expect(FakeRecorder.all).toHaveLength(0);
+
+    const yes = start();
+    await fakes.advance(13);
+    expect(yes.video).toBeDefined();
   });
 });

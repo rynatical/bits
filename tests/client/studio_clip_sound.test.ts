@@ -1,0 +1,74 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  ALL_FORMATS,
+  AudioCodec,
+  BlobSource,
+  BufferTarget,
+  EncodedAudioPacketSource,
+  EncodedPacket,
+  EncodedVideoPacketSource,
+  Input,
+  MovOutputFormat,
+  Output,
+} from 'mediabunny';
+import { copySoundOut } from '../../src/studio/clipSound.ts';
+
+const PACKET_SEC = 1024 / 48000;
+/** A short video file as phones write them, with the real library; `startSec` is when its sound begins. */
+async function clip({ sound = 'aac' as AudioCodec | null, startSec = 0 } = {}): Promise<File> {
+  const target = new BufferTarget();
+  const output = new Output({ target, format: new MovOutputFormat() });
+  const picture = new EncodedVideoPacketSource('vp9');
+  output.addVideoTrack(picture);
+  const audio = sound && new EncodedAudioPacketSource(sound);
+  if (audio) output.addAudioTrack(audio);
+  await output.start();
+  for (let i = 0; i < 30; i++) {
+    const meta = { decoderConfig: { codec: 'vp09.00.10.08', codedWidth: 64, codedHeight: 64 } };
+    await picture.add(new EncodedPacket(new Uint8Array(20_000).fill(7), 'key', i / 30, 1 / 30), meta);
+  }
+  const description = new Uint8Array([0x11, 0x90]);
+  const config = sound === 'aac' ? { codec: 'mp4a.40.2', description } : { codec: sound! };
+  for (let i = 0; audio && i < 40; i++) {
+    const data = new Uint8Array(sound === 'aac' ? 100 : 4096).fill(i + 1);
+    await audio.add(new EncodedPacket(data, 'key', startSec + i * PACKET_SEC, PACKET_SEC), {
+      decoderConfig: { ...config, sampleRate: 48000, numberOfChannels: 2 },
+    });
+  }
+  await output.finalize();
+  return new File([target.buffer!], 'clip.mov', { type: 'video/quicktime' });
+}
+const tracksOf = async (file: Blob) => (await new Input({ source: new BlobSource(file), formats: ALL_FORMATS }).getTracks()).map((t) => t.type);
+
+describe("copying a clip's sound out of its file", () => {
+  it('takes only the sound, and never reads the whole file at once', async () => {
+    const file = await clip();
+    const whole = vi.spyOn(file, 'arrayBuffer');
+    const copied = await copySoundOut(file);
+    expect(copied).toMatchObject({ kind: 'copy', startSec: 0 });
+    if (copied.kind !== 'copy') return;
+    expect(copied.sec).toBeCloseTo(40 * PACKET_SEC, 3);
+    expect(await tracksOf(copied.file)).toEqual(['audio']);
+    expect(copied.file.size).toBeLessThan(20_000);
+    expect(file.size).toBeGreaterThan(600_000);
+    expect(whole).not.toHaveBeenCalled();
+  });
+
+  it('tells when the sound begins, so it stays in step with the picture', async () => {
+    const late = await copySoundOut(await clip({ startSec: 0.4 }));
+    expect(late).toMatchObject({ kind: 'copy' });
+    if (late.kind === 'copy') expect(late.startSec).toBeCloseTo(0.4, 2);
+  });
+
+  it('copies uncompressed sound too, as professional phone video has', async () => {
+    expect(await copySoundOut(await clip({ sound: 'pcm-s16' }))).toMatchObject({ kind: 'copy', file: { type: 'audio/wav' } });
+  });
+
+  it('says when there is no sound', async () => {
+    expect(await copySoundOut(await clip({ sound: null }))).toEqual({ kind: 'none' });
+  });
+
+  it('does not mistake a file it cannot read for a silent one', async () => {
+    await expect(copySoundOut(new File(['not a video'], 'x.mov'))).rejects.toThrow();
+  });
+});
