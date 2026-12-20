@@ -94,11 +94,16 @@ export function useBitVideo({
   const goOnAtRef = useRef(0);
   /** Bumped on every start and stop, so a slow play() cannot act on a card that was left. */
   const runRef = useRef(0);
+  /** Last position seen, so a `timeupdate` without motion is not taken for new data. */
+  const lastTimeRef = useRef(0);
 
   useLayoutEffect(() => {
     if (!src || !host) return;
     const video = acquireVideo();
 
+    const syncTime = () => {
+      lastTimeRef.current = video.currentTime;
+    };
     const readSize = () => {
       if (video.videoWidth > 0 && video.videoHeight > 0) {
         setSize({ width: video.videoWidth, height: video.videoHeight });
@@ -107,6 +112,7 @@ export function useBitVideo({
     const goOn = () => {
       if (goOnAtRef.current > 0) video.currentTime = goOnAtRef.current;
       goOnAtRef.current = 0;
+      syncTime();
     };
     const readProgress = () => {
       const total = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : durationRef.current;
@@ -121,10 +127,28 @@ export function useBitVideo({
       else video.pause();
     };
     const onError = () => {
+      syncTime();
       setStarved(true);
       reportFailure(video.error?.code === NETWORK_ERROR);
     };
-    const onData = () => setStarved(false);
+    const onData = () => {
+      syncTime();
+      setStarved(false);
+    };
+    const onWaiting = () => {
+      syncTime();
+      setStarved(true);
+    };
+    // Chrome sends a timeupdate ~250 ms after waiting even while frozen; only actual motion means data arrived.
+    const onTimeUpdate = () => {
+      const time = video.currentTime;
+      if (Number.isFinite(time) && time !== lastTimeRef.current) {
+        lastTimeRef.current = time;
+        if (!video.seeking && !video.paused) setStarved(false);
+      }
+      readProgress();
+      setFoundSilent(hasNoSound(video));
+    };
 
     const events: Array<[string, () => void]> = [
       ['loadedmetadata', readSize],
@@ -132,12 +156,12 @@ export function useBitVideo({
       ['loadedmetadata', loaded],
       ['loadeddata', onData],
       ['playing', onData],
-      ['timeupdate', onData],
-      ['waiting', () => setStarved(true)],
+      ['waiting', onWaiting],
+      ['seeking', syncTime],
+      ['emptied', syncTime],
       ['progress', alive],
       ['resize', readSize],
-      ['timeupdate', readProgress],
-      ['timeupdate', () => setFoundSilent(hasNoSound(video))],
+      ['timeupdate', onTimeUpdate],
       ['pause', onPause],
       ['play', onPlay],
       ['error', onError],
@@ -147,12 +171,14 @@ export function useBitVideo({
     video.className = 'absolute inset-0 w-full h-full';
     video.preload = 'metadata';
     video.src = src;
+    syncTime();
     host.appendChild(video);
     setEl(video);
 
     return () => {
       runRef.current++;
       goOnAtRef.current = 0;
+      lastTimeRef.current = 0;
       events.forEach(([name, fn]) => video.removeEventListener(name, fn));
       releaseVideo(video);
       setEl(null);
@@ -208,6 +234,8 @@ export function useBitVideo({
     if (!el || !src) return;
     goOnAtRef.current = el.currentTime || goOnAtRef.current;
     el.src = src;
+    lastTimeRef.current = el.currentTime;
+    setStarved(true);
     if (onScreenRef.current && !pausedByPersonRef.current) void start(el);
   }, [round, el, src, start]);
 

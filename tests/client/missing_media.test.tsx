@@ -295,6 +295,86 @@ describe('a video whose line breaks', () => {
     expect(screen.queryByText('Loading bit…')).toBeNull();
   });
 
+  it('still recovers when Chrome sends timeupdate after waiting without moving', async () => {
+    const { container } = render(card(clip(1)));
+    await wait(300);
+    const video = videoIn(container);
+    video.currentTime = 2;
+    fireEvent(video, new Event('timeupdate'));
+    // Buffer runs dry slightly past the last timeupdate; Chrome still fires timeupdate ~250 ms later at the same spot
+    video.currentTime = 2.2;
+    const loads = files.loads.length;
+    fireEvent(video, new Event('waiting'));
+    await wait(250);
+    fireEvent(video, new Event('timeupdate'));
+    await wait(250);
+    fireEvent(video, new Event('timeupdate'));
+
+    await wait(1000);
+    expect(screen.getByText('Loading bit…')).toBeInTheDocument();
+
+    server.silent = true;
+    await wait(42_000);
+    expect(screen.getByText("This video hasn't loaded yet.")).toBeInTheDocument();
+    expect(tryAgain()).toBeInTheDocument();
+
+    worksAgain();
+    await online();
+    await wait(21_000);
+    expect(files.loads.length).toBeGreaterThan(loads);
+    expect(screen.queryByText(/hasn't loaded|Loading bit/)).toBeNull();
+    expect(video.currentTime).toBe(2.2);
+    expect(playback.playing.has(video)).toBe(true);
+  });
+
+  it('clears the wait once playback actually moves again, looping included, but not on a bare seek', async () => {
+    const { container } = render(card(clip(1)));
+    await wait(300);
+    const video = videoIn(container);
+    const loads = files.loads.length;
+
+    // Stall, get a stagnant timeupdate, then real forward motion clears the wait without refetching
+    video.currentTime = 2.2;
+    fireEvent(video, new Event('waiting'));
+    await wait(250);
+    fireEvent(video, new Event('timeupdate'));
+    await wait(1000);
+    expect(screen.getByText('Loading bit…')).toBeInTheDocument();
+
+    video.currentTime = 2.6;
+    fireEvent(video, new Event('timeupdate'));
+    expect(screen.queryByText('Loading bit…')).toBeNull();
+    await wait(22_000);
+    expect(files.loads).toHaveLength(loads);
+
+    // Looping back near the start still counts as moving
+    video.currentTime = 7.8;
+    fireEvent(video, new Event('timeupdate'));
+    fireEvent(video, new Event('waiting'));
+    await wait(250);
+    fireEvent(video, new Event('timeupdate'));
+    await wait(1000);
+    expect(screen.getByText('Loading bit…')).toBeInTheDocument();
+
+    video.currentTime = 0.2;
+    fireEvent(video, new Event('timeupdate'));
+    expect(screen.queryByText('Loading bit…')).toBeNull();
+    await wait(22_000);
+    expect(files.loads).toHaveLength(loads);
+
+    // Seeking to a new spot while stalled does not pretend data arrived
+    fireEvent(video, new Event('waiting'));
+    await wait(250);
+    video.currentTime = 5;
+    fireEvent(video, new Event('seeking'));
+    fireEvent(video, new Event('timeupdate'));
+    await wait(1000);
+    expect(screen.getByText('Loading bit…')).toBeInTheDocument();
+    await wait(22_000);
+    expect(files.loads.length).toBeGreaterThan(loads);
+    expect(screen.queryByText('Loading bit…')).toBeNull();
+  });
+
   it('never says "can\'t play" when only the line broke while trying again', async () => {
     const { container } = render(card(clip(1)));
     await wait(300);
