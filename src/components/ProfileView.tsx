@@ -122,7 +122,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               playSoftTap();
               onBack();
             }}
-            className="h-9 px-3 rounded-full bg-[var(--bg-card)] border border-[var(--separator)] text-[13.5px] font-semibold text-[var(--label-primary)] flex items-center gap-1 cursor-pointer shadow-2xs"
+            className="tap-area h-9 px-3 rounded-full bg-[var(--bg-card)] border border-[var(--separator)] text-[13.5px] font-semibold text-[var(--label-primary)] flex items-center gap-1 cursor-pointer shadow-2xs"
           >
             <ChevronLeft className="w-4 h-4 -ml-1" />
             <span>Back</span>
@@ -150,7 +150,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 onOpenSettings();
               }}
               aria-label="Preferences"
-              className="w-9 h-9 rounded-full bg-[var(--bg-card)] border border-[var(--separator)] text-[var(--label-primary)] flex items-center justify-center cursor-pointer shadow-2xs"
+              className="tap-area w-9 h-9 rounded-full bg-[var(--bg-card)] border border-[var(--separator)] text-[var(--label-primary)] flex items-center justify-center cursor-pointer shadow-2xs"
             >
               <Settings className="w-4 h-4" />
             </motion.button>
@@ -176,7 +176,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   <button
                     type="button"
                     onClick={startEditing}
-                    className="w-7 h-7 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer shrink-0"
+                    className="tap-area w-7 h-7 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer shrink-0"
                     aria-label="Edit profile"
                   >
                     <Pencil className="w-3.5 h-3.5" />
@@ -219,7 +219,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 <button
                   type="button"
                   onClick={() => leave(() => setDraft(null))}
-                  className="px-3 py-1 rounded-full text-[12px] font-semibold text-[var(--label-secondary)] cursor-pointer"
+                  className="tap-area px-3 py-1 rounded-full text-[12px] font-semibold text-[var(--label-secondary)] cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -227,7 +227,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   type="button"
                   disabled={saving}
                   onClick={() => void handleSaveProfile()}
-                  className="px-3 py-1 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] text-[12px] font-semibold flex items-center gap-1 cursor-pointer"
+                  className="tap-area px-3 py-1 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] text-[12px] font-semibold flex items-center gap-1 cursor-pointer"
                 >
                   <Check className="w-3 h-3" />
                   {saving ? 'Saving…' : 'Save'}
@@ -264,10 +264,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   playSoftTap();
                   onExportAllData();
                 }}
-                className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--bg-secondary)] text-[var(--label-primary)] text-[11.5px] font-semibold cursor-pointer"
+                className="tap-area shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--bg-secondary)] text-[var(--label-primary)] text-[11.5px] font-semibold cursor-pointer"
               >
                 <Download className="w-3 h-3" />
-                Export
+                Download
               </motion.button>
             )}
           </div>
@@ -297,7 +297,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                       playSoftTap();
                       onSelectFriend(m.id);
                     }}
-                    className="shrink-0 inline-flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-full bg-[var(--bg-secondary)] text-[12px] font-medium text-[var(--label-primary)] cursor-pointer"
+                    className="tap-area shrink-0 inline-flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-full bg-[var(--bg-secondary)] text-[12px] font-medium text-[var(--label-primary)] cursor-pointer"
                   >
                     <Avatar friend={m} size="xs" />
                     <span>{m.firstName}</span>
@@ -483,7 +483,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 playSoftTap();
                 void loadMore();
               }}
-              className="px-4 h-9 rounded-full bg-[var(--bg-secondary)] text-[var(--label-primary)] text-[12.5px] font-semibold cursor-pointer"
+              className="tap-area px-4 h-9 rounded-full bg-[var(--bg-secondary)] text-[var(--label-primary)] text-[12.5px] font-semibold cursor-pointer"
             >
               {status === 'failed' ? 'Try again' : 'Show older'}
             </button>

@@ -40,6 +40,8 @@ export const server = {
   events: [] as { seq: number; type: string; at: number; payload?: Record<string, unknown> }[],
   /** "METHOD /path?query" of every request, in order. */
   calls: [] as string[],
+  /** The last body sent to each path. */
+  sent: {} as Record<string, unknown>,
   signedIn: true,
   /** No connection at all: fetch itself fails, as it does on a phone without internet. */
   offline: false,
@@ -61,6 +63,7 @@ function answer(url: string, method: string, sent?: string): unknown {
   if (path === '/api/auth/me') return { user: person('sam', 'Sam') };
   if (path === '/healthz') return { version: '1', firstAccount: false };
   if (path === '/api/auth/logout') return { ok: true };
+  if (path === '/api/push/unsubscribe') return { removed: true };
   if (path === '/api/circle') return { friends: [{ ...person('kim', 'Kim'), metViaNfcDate: 'May 1', mutualFriendIds: [] }] };
   if (path === '/api/feed' && author) {
     const theirs = everything.filter((p) => p.authorId === author);
@@ -92,6 +95,7 @@ export function installServer() {
     prompt: null,
     events: [],
     calls: [],
+    sent: {},
     signedIn: true,
     offline: false,
     restarting: false,
@@ -107,6 +111,7 @@ export function installServer() {
     const url = String(input);
     const method = init?.method ?? 'GET';
     server.calls.push(`${method} ${url}`);
+    if (typeof init?.body === 'string') server.sent[url] = JSON.parse(init.body);
     if (server.offline) throw new TypeError('Failed to fetch');
     if (server.restarting) return new Response('<html>502 Bad Gateway</html>', { status: 502 });
     const json = (status: number, body: unknown) =>

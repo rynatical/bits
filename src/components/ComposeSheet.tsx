@@ -161,7 +161,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
           <button
             type="button"
             onClick={handleClose}
-            className="text-[15px] font-medium text-[var(--label-secondary)] px-1 cursor-pointer"
+            className="tap-area text-[15px] font-medium text-[var(--label-secondary)] px-1 cursor-pointer"
           >
             Cancel
           </button>
@@ -173,7 +173,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
             disabled={!canPost}
             whileTap={canPost ? { scale: 0.94 } : undefined}
             onClick={() => void handlePost()}
-            className={`px-3.5 py-1.5 rounded-full text-[14px] font-semibold transition-colors ${
+            className={`tap-area px-3.5 py-1.5 rounded-full text-[14px] font-semibold transition-colors ${
               canPost
                 ? 'bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer'
                 : 'bg-[var(--bg-tertiary)] text-[var(--label-tertiary)]'
@@ -221,7 +221,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
                         setVoiceMemo(null);
                       }}
                       aria-label="Remove voice memo"
-                      className="w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer"
+                      className="tap-area w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>

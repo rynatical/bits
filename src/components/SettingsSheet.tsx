@@ -65,7 +65,7 @@ const IosToggle: React.FC<{ checked: boolean; onChange: () => void; label: strin
       playSoftTap();
       onChange();
     }}
-    className={`relative w-[48px] h-[28px] rounded-full p-[2px] transition-colors duration-200 cursor-pointer shrink-0 ${
+    className={`tap-area relative w-[48px] h-[28px] rounded-full p-[2px] transition-colors duration-200 cursor-pointer shrink-0 ${
       checked ? 'bg-[var(--warm-accent)]' : 'bg-[var(--bg-tertiary)]'
     }`}
   >
@@ -210,7 +210,8 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
             type="button"
             whileTap={{ scale: 0.9 }}
             onClick={onClose}
-            className="w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer"
+            aria-label="Close"
+            className="tap-area w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer"
           >
             <X className="w-4 h-4" />
           </motion.button>
@@ -239,7 +240,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                     type="button"
                     disabled={pushBusy}
                     onClick={handleEnablePush}
-                    className="px-3 py-1.5 rounded-full bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] text-[11.5px] font-bold cursor-pointer shrink-0"
+                    className="tap-area px-3 py-1.5 rounded-full bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] text-[11.5px] font-bold cursor-pointer shrink-0"
                   >
                     {pushBusy ? 'Enabling…' : 'Enable'}
                   </button>
@@ -277,7 +278,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                           <button
                             type="button"
                             onClick={() => handleTestPush(d.id)}
-                            className="px-2 py-1 rounded-full bg-[var(--bg-card)] text-[11px] font-semibold text-[var(--warm-accent)] cursor-pointer"
+                            className="tap-area px-2 py-1 rounded-full bg-[var(--bg-card)] text-[11px] font-semibold text-[var(--warm-accent)] cursor-pointer"
                           >
                             Test
                           </button>
@@ -286,7 +287,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                           type="button"
                           onClick={() => handleRemoveDevice(d.id)}
                           aria-label="Remove device"
-                          className="w-7 h-7 rounded-full bg-[var(--bg-card)] text-[var(--label-tertiary)] flex items-center justify-center cursor-pointer"
+                          className="tap-area w-7 h-7 rounded-full bg-[var(--bg-card)] text-[var(--label-tertiary)] flex items-center justify-center cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -351,7 +352,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                       playSoftTap();
                       onChooseAppearance(id);
                     }}
-                    className={`py-1.5 rounded-[10px] text-[12.5px] font-semibold cursor-pointer transition-colors ${
+                    className={`tap-area py-1.5 rounded-[10px] text-[12.5px] font-semibold cursor-pointer transition-colors ${
                       appearance === id
                         ? 'bg-[var(--bg-card)] text-[var(--label-primary)] shadow-2xs'
                         : 'text-[var(--label-secondary)]'
@@ -396,7 +397,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                           URL.revokeObjectURL(url);
                           onShowToast('Downloaded TestFlight CSV (Apple IDs)');
                         }}
-                        className="px-3 py-1 rounded-full bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] text-[11.5px] font-bold cursor-pointer shrink-0"
+                        className="tap-area px-3 py-1 rounded-full bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] text-[11.5px] font-bold cursor-pointer shrink-0"
                       >
                         Export CSV
                       </button>
@@ -460,7 +461,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               className="h-11 rounded-full bg-[var(--bg-secondary)] text-[var(--label-primary)] text-[13px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <Download className="w-4 h-4" />
-              <span>Export JSON</span>
+              <span>Download my data</span>
             </motion.button>
 
             <motion.button

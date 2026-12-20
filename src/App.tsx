@@ -47,7 +47,7 @@ import {
   TabId,
 } from './types';
 import { FeedMediaCacheManager, getMountWindow } from './utils/mediaCache';
-import { registerBitsServiceWorker } from './utils/pushClient';
+import { getCurrentEndpoint, registerBitsServiceWorker } from './utils/pushClient';
 import { playDetentClick, playSoftTap } from './utils/sound';
 import { useAppearance } from './utils/useAppearance';
 import { readWaitlistClaim } from './utils/waitlistClaim';
@@ -1012,6 +1012,9 @@ export function App() {
 
   const handleLogout = async () => {
     try {
+      // Whoever holds this phone next must not see this account's notifications
+      const endpoint = await getCurrentEndpoint();
+      if (endpoint) await bitsApi.unsubscribePush({ endpoint });
       await bitsApi.logout();
       endSession();
     } catch (err) {
@@ -1168,7 +1171,7 @@ export function App() {
                     snapToSlide(0);
                   }}
                   aria-label="bits — scroll to top"
-                  className={`pointer-events-auto h-9 pl-3.5 pr-3 rounded-full backdrop-blur-xl border flex items-center gap-2 cursor-pointer transition-colors ${
+                  className={`tap-area pointer-events-auto h-9 pl-3.5 pr-3 rounded-full backdrop-blur-xl border flex items-center gap-2 cursor-pointer transition-colors ${
                     currentSlideIsDarkMedia
                       ? 'bg-black/42 border-white/15 text-white'
                       : 'bg-[var(--bg-card)]/84 border-[var(--separator)] text-[var(--label-primary)] shadow-2xs'
@@ -1209,7 +1212,7 @@ export function App() {
                       setComposeContext({ mode: 'discussion' });
                     }}
                     aria-label="Share a new Bit"
-                    className={`w-9 h-9 rounded-full flex items-center justify-center shadow-sm cursor-pointer ${
+                    className={`tap-area w-9 h-9 rounded-full flex items-center justify-center shadow-sm cursor-pointer ${
                       currentSlideIsDarkMedia
                         ? 'bg-white text-[#0a0a0a]'
                         : 'bg-[var(--accent)] text-[var(--accent-fg)]'

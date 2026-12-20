@@ -195,7 +195,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
                 type="button"
                 onClick={() => goTo(i)}
                 aria-label={`View answer ${i + 1}`}
-                className="h-[3px] flex-1 rounded-full bg-white/25 overflow-hidden cursor-pointer"
+                className="relative after:absolute after:-inset-y-3 after:inset-x-0 h-[3px] flex-1 rounded-full bg-white/25 cursor-pointer"
               >
                 <motion.div
                   className="h-full bg-white rounded-full"
@@ -266,7 +266,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
                 whileTap={{ scale: 0.9 }}
                 onClick={handleSaveTap}
                 aria-label="Save a copy"
-                className="w-8 h-8 rounded-full bg-white/15 backdrop-blur-md text-white flex items-center justify-center cursor-pointer"
+                className="tap-area w-8 h-8 rounded-full bg-white/15 backdrop-blur-md text-white flex items-center justify-center cursor-pointer"
               >
                 <Download className="w-4 h-4" />
               </motion.button>
@@ -276,7 +276,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
               whileTap={{ scale: 0.9 }}
               onClick={onClose}
               aria-label="Close prompt viewer"
-              className="w-8 h-8 rounded-full bg-white/15 backdrop-blur-md text-white flex items-center justify-center cursor-pointer"
+              className="tap-area w-8 h-8 rounded-full bg-white/15 backdrop-blur-md text-white flex items-center justify-center cursor-pointer"
             >
               <X className="w-4 h-4" />
             </motion.button>
@@ -385,7 +385,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
             type="button"
             onClick={() => goTo(index - 1)}
             aria-label="Previous answer"
-            className="absolute left-2 top-1/2 -translate-y-1/2 z-10 w-9 h-9 rounded-full bg-black/32 backdrop-blur-md text-white/90 flex items-center justify-center cursor-pointer"
+            className="tap-area absolute left-2 top-1/2 -translate-y-1/2 z-10 w-9 h-9 rounded-full bg-black/32 backdrop-blur-md text-white/90 flex items-center justify-center cursor-pointer"
           >
             <ChevronLeft className="w-5 h-5" />
           </button>
@@ -395,7 +395,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
             type="button"
             onClick={() => goTo(index + 1)}
             aria-label="Next answer"
-            className="absolute right-2 top-1/2 -translate-y-1/2 z-10 w-9 h-9 rounded-full bg-black/32 backdrop-blur-md text-white/90 flex items-center justify-center cursor-pointer"
+            className="tap-area absolute right-2 top-1/2 -translate-y-1/2 z-10 w-9 h-9 rounded-full bg-black/32 backdrop-blur-md text-white/90 flex items-center justify-center cursor-pointer"
           >
             <ChevronRight className="w-5 h-5" />
           </button>
