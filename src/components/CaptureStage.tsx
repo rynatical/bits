@@ -6,10 +6,12 @@ import { useBackLayer } from '../utils/backStack';
 import { CapturedPhoto, CapturedVideo, cannotOpen, prepareFile } from '../utils/captureFile';
 import { MAX_VIDEO_SEC, verifyMediaAuthenticity } from '../utils/mediaAuth';
 import { playSoftTap } from '../utils/sound';
+import { SendState } from '../utils/useSend';
 import { AuthenticityModal, AuthenticityModalState } from './AuthenticityModal';
 import { CaptureNote, CaptureTop, overPictureButton, PostButton } from './CaptureLayer';
 import { CapturePreview } from './CapturePreview';
 import { InlineCameraCaptureResult, InlineCameraViewfinder } from './InlineCameraViewfinder';
+import { SendCard } from './SendStatus';
 
 interface CaptureStageProps {
   kind: 'photo' | 'video';
@@ -20,6 +22,7 @@ interface CaptureStageProps {
   caption: string;
   onCaption: (caption: string) => void;
   posting: boolean;
+  sendStatus?: SendState;
   onPost: () => void;
   onCancel: () => void;
   onOpenStudio: () => void;
@@ -41,6 +44,7 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
   caption,
   onCaption,
   posting,
+  sendStatus,
   onPost,
   onCancel,
   onOpenStudio,
@@ -133,6 +137,7 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
           durationSec={kind === 'video' ? video?.durationSec : undefined}
           covered={posting}
         >
+          <SendCard status={sendStatus} onRetry={onPost} />
           <input
             type="text"
             value={caption}

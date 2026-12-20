@@ -67,6 +67,7 @@ import { clearDrafts } from './utils/drafts';
 import { freshPosts, freshPrompt } from './utils/timeLabels';
 import { uploadLocalMediaIfNeeded } from './utils/uploadMedia';
 import { useRefresh } from './utils/useRefresh';
+import { SendJob, useSend } from './utils/useSend';
 import { pauseVoicePlayback } from './utils/voicePlayback';
 import { VoiceRecording } from './utils/useVoiceRecorder';
 
@@ -252,6 +253,8 @@ export function App() {
   const [composeContext, setComposeContext] = useState<ComposeContext | null>(null);
   const [studioSession, setStudioSession] = useState<StudioSession | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  // One for all: only one of the sheets that send something is open
+  const { status: sendStatus, send, forget } = useSend();
 
   const toastTimerRef = useRef<number | null>(null);
   const feedRef = useRef<HTMLDivElement>(null);
@@ -513,6 +516,7 @@ export function App() {
     setUnread(0);
     setComposeContext(null);
     setStudioSession(null);
+    forget();
     setNotifPrefs(DEFAULT_PREFS);
     setDailyPrompt(null);
     setPromptExpiresAt(0);
@@ -521,7 +525,7 @@ export function App() {
     setStudioSession(null);
     setUnauthedScreen('auth');
     setAuthInitialMode('login');
-  }, []);
+  }, [forget]);
 
   // GC Hub-style background /api/live poller for graceful update & version-change detection
   useEffect(() => {
@@ -864,9 +868,17 @@ export function App() {
     showToast(message);
   };
 
-  const handlePublishDiscussion = async (text: string, voiceMemo?: VoiceRecording): Promise<boolean> => {
-    try {
-      const audio = await uploadLocalMediaIfNeeded(voiceMemo?.audioUrl, 'audio');
+  /** Uploads what exists only on this phone: once, also when sending has to be tried again. */
+  const uploadOnce = (job: SendJob, url: string | undefined, kind: 'photo' | 'video' | 'audio', more: {
+    proxyDataUrl?: string;
+    onProgress?: (fraction: number) => void;
+  } = {}) =>
+    job.once(`${kind} ${url}`, () => uploadLocalMediaIfNeeded(url, kind, more.proxyDataUrl, more.onProgress));
+
+  // Each of these resolves to whether it went out. If not, the open sheet says why and offers to try again.
+  const handlePublishDiscussion = (text: string, voiceMemo?: VoiceRecording) =>
+    send({ text, voice: voiceMemo?.audioUrl }, async (job) => {
+      const audio = await uploadOnce(job, voiceMemo?.audioUrl, 'audio', job);
       const res = await bitsApi.createPost({
         type: 'discussion',
         text: text || undefined,
@@ -875,45 +887,33 @@ export function App() {
           durationSec: voiceMemo.durationSec,
           bars: voiceMemo.bars,
         },
+        clientId: job.clientId,
       });
       showOwnNewPost(res.post, 'Posted Talk to your circle');
-      return true;
-    } catch (err: unknown) {
-      showToast(messageOf(err));
-      return false;
-    }
-  };
+    });
 
-  const handlePublishPhoto = async (
-    mediaUrl: string,
-    caption: string,
-    proxyDataUrl?: string
-  ): Promise<boolean> => {
-    try {
-      const uploaded = await uploadLocalMediaIfNeeded(mediaUrl, 'photo', proxyDataUrl);
+  const handlePublishPhoto = (mediaUrl: string, caption: string, proxyDataUrl?: string) =>
+    send({ mediaUrl, caption }, async (job) => {
+      const uploaded = await uploadOnce(job, mediaUrl, 'photo', { proxyDataUrl, onProgress: job.onProgress });
       const res = await bitsApi.createPost({
         type: 'photo',
         mediaKey: uploaded.mediaKey,
         proxyDataUrl,
         caption: caption || undefined,
+        clientId: job.clientId,
       });
       showOwnNewPost(res.post, 'Posted photo');
-      return true;
-    } catch (err: unknown) {
-      showToast(messageOf(err));
-      return false;
-    }
-  };
+    });
 
-  const handlePublishVideoQuick = async (
+  const handlePublishVideoQuick = (
     video: CapturedVideo,
     caption: string,
     replyingTo?: ComposeContext['replyingTo']
-  ): Promise<boolean> => {
-    try {
+  ) =>
+    send({ video: video.videoUrl, caption, replyingTo: replyingTo?.postId }, async (job) => {
       const [posterUp, videoUp] = await Promise.all([
-        uploadLocalMediaIfNeeded(video.posterUrl, 'photo'),
-        uploadLocalMediaIfNeeded(video.videoUrl, 'video'),
+        uploadOnce(job, video.posterUrl, 'photo'),
+        uploadOnce(job, video.videoUrl, 'video', job),
       ]);
       const res = await bitsApi.createPost({
         type: replyingTo ? 'video-reply' : 'video',
@@ -922,28 +922,31 @@ export function App() {
         durationSec: video.durationSec,
         caption: caption || undefined,
         replyingToPostId: replyingTo?.postId,
+        clientId: job.clientId,
       });
       showOwnNewPost(res.post, replyingTo ? 'Posted video reply' : 'Posted video');
-      return true;
-    } catch (err: unknown) {
-      showToast(messageOf(err));
-      return false;
-    }
-  };
+    });
 
   const handleStudioPublish = async (edits: StudioEdits): Promise<boolean> => {
     if (!studioSession) return false;
-    try {
+    const { videoUrl, posterUrl, durationSec, replyingTo } = studioSession;
+    const layer = edits.secondLayer;
+    const posted = await send({ videoUrl, edits, replyingTo: replyingTo?.postId }, async (job) => {
+      const done = { video: 0, layer: 0 };
+      const report = (part: keyof typeof done) => (fraction: number) => {
+        done[part] = fraction;
+        job.onProgress(layer ? (done.video + done.layer) / 2 : done.video);
+      };
       const [posterUp, videoUp, layerUp] = await Promise.all([
-        uploadLocalMediaIfNeeded(studioSession.posterUrl, 'photo'),
-        uploadLocalMediaIfNeeded(studioSession.videoUrl, 'video'),
-        uploadLocalMediaIfNeeded(edits.secondLayer?.url, edits.secondLayer?.kind ?? 'photo'),
+        uploadOnce(job, posterUrl, 'photo'),
+        uploadOnce(job, videoUrl, 'video', { onProgress: report('video') }),
+        uploadOnce(job, layer?.url, layer?.kind ?? 'photo', { onProgress: report('layer') }),
       ]);
       const res = await bitsApi.createPost({
-        type: studioSession.replyingTo ? 'video-reply' : 'video',
+        type: replyingTo ? 'video-reply' : 'video',
         mediaKey: posterUp.mediaKey,
         videoKey: videoUp.mediaKey,
-        durationSec: studioSession.durationSec,
+        durationSec,
         caption: edits.caption || undefined,
         videoEdit: {
           brightness: edits.brightness,
@@ -952,15 +955,13 @@ export function App() {
           overlayTextY: edits.overlayTextY,
           secondLayerUrl: layerUp.mediaUrl,
         },
-        replyingToPostId: studioSession.replyingTo?.postId,
+        replyingToPostId: replyingTo?.postId,
+        clientId: job.clientId,
       });
-      setStudioSession(null);
       showOwnNewPost(res.post, 'Posted video');
-      return true;
-    } catch (err: unknown) {
-      showToast(messageOf(err));
-      return false;
-    }
+    });
+    if (posted) setStudioSession(null);
+    return posted;
   };
 
   const commentsRefresh = useRefresh(async () => {
@@ -1155,45 +1156,44 @@ export function App() {
     durationSec?: number;
   }): Promise<boolean> => {
     if (!promptCaptureCtx || !dailyPrompt) return false;
-    try {
+    const target = promptCaptureCtx.mode === 'answer' ? null : promptCaptureCtx.responseId;
+    return send({ ...payload, target, prompt: dailyPrompt.id }, async (job) => {
       const [photoUp, videoUp] = await Promise.all([
-        uploadLocalMediaIfNeeded(payload.mediaUrl, 'photo'),
-        uploadLocalMediaIfNeeded(payload.videoUrl, 'video'),
+        uploadOnce(job, payload.mediaUrl, 'photo', payload.videoUrl ? {} : job),
+        uploadOnce(job, payload.videoUrl, 'video', job),
       ]);
-
-      if (promptCaptureCtx.mode === 'answer') {
-        const res = await bitsApi.postPromptResponse(dailyPrompt.id, {
-          mediaType: payload.mediaType,
-          mediaKey: photoUp.mediaKey,
-          videoKey: videoUp.mediaKey,
+      const media = {
+        mediaType: payload.mediaType,
+        mediaKey: photoUp.mediaKey,
+        videoKey: videoUp.mediaKey,
+        clientId: job.clientId,
+      };
+      if (target === null) {
+        const { response } = await bitsApi.postPromptResponse(dailyPrompt.id, {
+          ...media,
           durationSec: payload.durationSec && Math.max(1, Math.round(payload.durationSec)),
         });
-        setDailyPrompt((prev) => prev && { ...prev, responses: [res.response, ...prev.responses.filter((r) => r.id !== res.response.id)] });
+        setDailyPrompt(
+          (prev) => prev && { ...prev, responses: [response, ...prev.responses.filter((r) => r.id !== response.id)] }
+        );
         setPromptViewer({ key: ++screenKeyRef.current, index: 0 });
         showToast('Moment posted · Not added to your profile');
       } else {
-        const targetId = promptCaptureCtx.responseId;
-        const res = await bitsApi.postPromptVisualReply(targetId, {
-          mediaType: payload.mediaType,
-          mediaKey: photoUp.mediaKey,
-          videoKey: videoUp.mediaKey,
-        });
+        const { reply } = await bitsApi.postPromptVisualReply(target, media);
         setDailyPrompt(
           (prev) =>
             prev && {
               ...prev,
               responses: prev.responses.map((r) =>
-                r.id === targetId ? { ...r, visualReplies: [...r.visualReplies.filter((v) => v.id !== res.reply.id), res.reply] } : r
+                r.id === target
+                  ? { ...r, visualReplies: [...r.visualReplies.filter((v) => v.id !== reply.id), reply] }
+                  : r
               ),
             }
         );
         showToast('Reply sent · Deletes at next prompt');
       }
-      return true;
-    } catch (err: unknown) {
-      showToast(messageOf(err));
-      return false;
-    }
+    });
   };
 
   const showOwnProfile = (user: ApiUser) => {
@@ -1884,7 +1884,11 @@ export function App() {
               }
               question={dailyPrompt.question}
               expiresAt={promptExpiresAt}
-              onClose={() => setPromptCaptureCtx(null)}
+              sendStatus={sendStatus}
+              onClose={() => {
+                setPromptCaptureCtx(null);
+                forget();
+              }}
               onSeeAnswers={() => {
                 setPromptCaptureCtx(null);
                 openPromptViewer();
@@ -2010,12 +2014,17 @@ export function App() {
           {composeContext && (
             <ComposeSheet
               context={composeContext}
-              onClose={() => setComposeContext(null)}
+              onClose={() => {
+                setComposeContext(null);
+                forget();
+              }}
+              sendStatus={sendStatus}
               onPublishDiscussion={handlePublishDiscussion}
               onPublishPhoto={handlePublishPhoto}
               onPublishVideoQuick={handlePublishVideoQuick}
               onOpenVideoStudio={(init) => {
                 setComposeContext(null);
+                forget();
                 setStudioSession({ ...init });
               }}
             />
@@ -2030,7 +2039,11 @@ export function App() {
               posterUrl={studioSession.posterUrl}
               durationSec={studioSession.durationSec}
               initialCaption={studioSession.caption}
-              onBack={() => setStudioSession(null)}
+              onBack={() => {
+                setStudioSession(null);
+                forget();
+              }}
+              sendStatus={sendStatus}
               onPublish={handleStudioPublish}
               onShowToast={showToast}
             />

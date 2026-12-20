@@ -6,14 +6,18 @@ import { AudioBubble, formatAudioTime } from './AudioBubble';
 import { CaptureStage } from './CaptureStage';
 import { useAskBeforeLeaving } from './DiscardDialog';
 import { Segments } from './Segments';
+import { SendCard } from './SendStatus';
 import { useBackLayer } from '../utils/backStack';
 import { CapturedPhoto, CapturedVideo } from '../utils/captureFile';
 import { playSoftTap } from '../utils/sound';
+import { SendState } from '../utils/useSend';
 import { MAX_VOICE_SEC, useVoiceRecorder, VoiceRecording } from '../utils/useVoiceRecorder';
 
 interface ComposeSheetProps {
   context: ComposeContext;
   onClose: () => void;
+  /** How far sending is, or why it failed. */
+  sendStatus?: SendState;
   /** The publish callbacks resolve to whether the post went out; the sheet stays open if it did not. */
   onPublishDiscussion: (text: string, voiceMemo?: VoiceRecording) => Promise<boolean>;
   onPublishPhoto: (mediaUrl: string, caption: string, proxyDataUrl?: string) => Promise<boolean>;
@@ -36,6 +40,7 @@ const TABS: { id: ComposeMode; label: string }[] = [
 export const ComposeSheet: React.FC<ComposeSheetProps> = ({
   context,
   onClose,
+  sendStatus,
   onPublishDiscussion,
   onPublishPhoto,
   onPublishVideoQuick,
@@ -120,6 +125,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
           caption={caption}
           onCaption={setCaption}
           posting={posting}
+          sendStatus={sendStatus}
           onPost={() => void handlePost()}
           onCancel={handleClose}
           onOpenStudio={handleEnterStudio}
@@ -191,6 +197,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
 
         <div className="overflow-y-auto no-scrollbar px-4 pb-7 safe-bottom">
           <div className="space-y-3">
+            <SendCard status={sendStatus} onRetry={() => void handlePost()} />
             <div className="ios-card rounded-[22px] p-4 space-y-3">
               <div className="flex items-center gap-2 text-[12px] font-semibold text-[var(--warm-accent)]">
                 <MessageSquareText className="w-4 h-4" />

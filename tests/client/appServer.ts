@@ -71,6 +71,15 @@ function answer(url: string, method: string, sent?: string): unknown {
   if (path === '/api/notifications/read') return { unread: (server.unread = 0) };
   if (path === '/api/auth/logout') return { ok: true };
   if (path === '/api/push/unsubscribe') return { removed: true };
+  if (path === '/api/posts' && sent) {
+    const post = talk(`p${server.calls.length + 50}`, '', { authorId: 'sam', isOwnPost: true, ...JSON.parse(sent) });
+    server.posts = [post, ...posts];
+    return { post };
+  }
+  if (path.startsWith('/api/prompt/') && sent) {
+    const item = { authorId: 'sam', timestamp: 'now', mediaUrl: '/media/k.jpg', visualReplies: [], ...JSON.parse(sent) };
+    return path.endsWith('/replies') ? { reply: { ...item, id: 'v9' } } : { response: { ...item, id: 'a9' } };
+  }
   if (path.startsWith('/api/circle/') && method === 'DELETE') {
     const gone = path.split('/').pop();
     server.circle = server.circle.filter((f) => f.id !== gone);

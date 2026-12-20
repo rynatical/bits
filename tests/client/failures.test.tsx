@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MotionGlobalConfig } from 'framer-motion';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../../src/App.tsx';
@@ -120,7 +120,8 @@ describe('trouble while the app is open', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Preferences' }));
     await wait(500);
     fireEvent.click(screen.getByRole('button', { name: 'Sign Out' }));
-    await wait(100);
+    // Hashing the address of the subscription takes real time, which the test's own clock knows nothing about
+    await act(() => vi.waitFor(() => expect(server.calls).toContain('POST /api/auth/logout')));
     Reflect.deleteProperty(navigator, 'serviceWorker');
 
     const order = server.calls.filter((c) => /unsubscribe|logout/.test(c));
