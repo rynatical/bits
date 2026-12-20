@@ -41,6 +41,8 @@ export interface Outgoing {
   /** From before the app was closed, and not looked into yet */
   restored?: boolean;
   audioKey?: string;
+  /** What there is to say about it before it is sent */
+  note?: string;
 }
 
 /** What somebody has not posted yet under one post. */
@@ -165,9 +167,9 @@ export class CommentOutbox {
   }
 
   /** A recording or a GIF, shown above the field. It is not sent by that. */
-  attach(postId: string, content: CommentContent) {
+  attach(postId: string, content: CommentContent, note?: string) {
     release(this.of(postId).extra);
-    this.update(postId, { extra: { content, status: { kind: 'idle' } } });
+    this.update(postId, { extra: { content, note, status: { kind: 'idle' } } });
   }
 
   isSending(postId: string, part: Part) {
