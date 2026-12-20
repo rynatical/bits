@@ -1,13 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
-import { Camera, Clock, Flame, Loader2, Video, X } from 'lucide-react';
-import { downscaleImageTo720p, readCapturedVideo, videoLimitReason } from '../utils/mediaAuth';
-import {
-  canUseInlineCamera,
-  InlineCameraCaptureResult,
-  InlineCameraViewfinder,
-} from './InlineCameraViewfinder';
+import { Clock, Loader2, RotateCcw, X } from 'lucide-react';
+import { CapturedPhoto, CapturedVideo, prepareFile } from '../utils/captureFile';
 import { playSoftTap } from '../utils/sound';
+import { CaptureNote, CaptureTop, overPictureButton, PostButton } from './CaptureLayer';
+import { CapturePreview } from './CapturePreview';
+import { useAskBeforeLeaving } from './DiscardDialog';
+import { InlineCameraCaptureResult, InlineCameraViewfinder } from './InlineCameraViewfinder';
+import { Segments } from './Segments';
 
 interface PromptAnswerSheetProps {
   /** Either answering today's Daily Prompt OR replying visually (photo/video) to a friend's prompt bit */
@@ -25,6 +25,13 @@ interface PromptAnswerSheetProps {
   }) => Promise<boolean | void> | boolean | void;
 }
 
+type MediaType = 'photo' | 'video';
+const MEDIA_TYPES: { id: MediaType; label: string }[] = [
+  { id: 'photo', label: 'Photo' },
+  { id: 'video', label: 'Video' },
+];
+const MAX_ANSWER_SEC = 15;
+
 function formatCountdown(totalSec: number): string {
   const m = Math.floor(totalSec / 60);
   const s = totalSec % 60;
@@ -32,7 +39,7 @@ function formatCountdown(totalSec: number): string {
 }
 
 /**
- * Pure In-The-Moment Daily Prompt Capture:
+ * Pure In-The-Moment Daily Prompt Capture, over the whole screen:
  * - Live Camera ONLY (Photo or Video)
  * - ZERO captions/notes, ZERO library imports, ZERO editing tools
  * - Answers close with the 10-minute window, even while this sheet is open; replies do not
@@ -47,17 +54,17 @@ export const PromptAnswerSheet: React.FC<PromptAnswerSheetProps> = ({
   onSeeAnswers,
   onCaptureComplete,
 }) => {
-  const [mediaType, setMediaType] = useState<'photo' | 'video'>('photo');
-  const [capturedUrl, setCapturedUrl] = useState<string | undefined>(undefined);
-  const [capturedVideoUrl, setCapturedVideoUrl] = useState<string | undefined>(undefined);
-  const [capturedSec, setCapturedSec] = useState<number | undefined>(undefined);
+  const [mediaType, setMediaType] = useState<MediaType>('photo');
+  const [photo, setPhoto] = useState<CapturedPhoto | null>(null);
+  const [video, setVideo] = useState<CapturedVideo | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const [inlineCamOpen, setInlineCamOpen] = useState<boolean>(() => canUseInlineCamera());
+  const [preparing, setPreparing] = useState(false);
+  const [recording, setRecording] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [secondsRemaining, setSecondsRemaining] = useState(() =>
     Math.max(0, Math.floor((expiresAt - Date.now()) / 1000))
   );
-  const cameraInputRef = useRef<HTMLInputElement>(null);
+  const phoneCameraRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const sync = () => setSecondsRemaining(Math.max(0, Math.floor((expiresAt - Date.now()) / 1000)));
@@ -67,267 +74,164 @@ export const PromptAnswerSheet: React.FC<PromptAnswerSheetProps> = ({
     return () => window.clearInterval(id);
   }, [expiresAt]);
 
-  const hasCaptured = Boolean(capturedUrl || capturedVideoUrl);
+  const captured = photo !== null || video !== null;
   const tooLate = mode === 'answer' && secondsRemaining === 0 && !submitting;
+  const { leave, question: leaveQuestion } = useAskBeforeLeaving(
+    captured && !tooLate,
+    "It isn't sent yet, and it won't be kept.",
+    'Keep it'
+  );
 
-  const handleCameraCapture = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const handlePhoneCamera = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const input = e.target;
+    const file = input.files?.[0];
     if (!file) return;
     setProblem(null);
-    if (file.type.startsWith('video/')) {
-      const { posterUrl, durationSec } = await readCapturedVideo(file);
-      const reason = videoLimitReason(file, durationSec);
-      if (reason) {
-        setProblem(reason);
-      } else {
-        setCapturedVideoUrl(URL.createObjectURL(file));
-        setCapturedUrl(posterUrl);
-        setCapturedSec(durationSec);
-        setMediaType('video');
-      }
-    } else {
-      setCapturedUrl(await downscaleImageTo720p(file));
-      setCapturedVideoUrl(undefined);
-      setMediaType('photo');
-    }
-    e.target.value = '';
+    setPreparing(true);
+    const result = await prepareFile(file, mediaType);
+    setPreparing(false);
+    input.value = '';
+    if ('reason' in result) setProblem(`${result.title}. ${result.reason}`);
+    else if ('photo' in result) setPhoto(result.photo);
+    else setVideo(result.video);
   };
 
   const handleInlineCapture = (res: InlineCameraCaptureResult) => {
-    setInlineCamOpen(false);
-    setMediaType(res.kind);
-    setCapturedUrl(res.mediaUrl || undefined);
-    setCapturedVideoUrl(res.kind === 'video' ? res.videoUrl : undefined);
-    setCapturedSec(res.kind === 'video' ? res.durationSec : undefined);
+    if (res.kind === 'photo') setPhoto({ url: res.mediaUrl, proxyUrl: res.proxyDataUrl });
+    else setVideo({ videoUrl: res.videoUrl, posterUrl: res.mediaUrl, durationSec: res.durationSec });
+  };
+
+  const handleRetake = () => {
+    playSoftTap();
+    setPhoto(null);
+    setVideo(null);
   };
 
   const handleSend = async () => {
-    if (!hasCaptured || submitting) return;
+    if (!captured || submitting) return;
     playSoftTap();
     setSubmitting(true);
     try {
-      const ok = await onCaptureComplete({
-        mediaType,
-        mediaUrl: capturedUrl,
-        videoUrl: capturedVideoUrl,
-        durationSec: mediaType === 'video' ? capturedSec : undefined,
-      });
-      if (ok !== false) {
-        onClose();
-      }
+      const ok = await onCaptureComplete(
+        video
+          ? { mediaType: 'video', mediaUrl: video.posterUrl, videoUrl: video.videoUrl, durationSec: video.durationSec }
+          : { mediaType: 'photo', mediaUrl: photo?.url }
+      );
+      if (ok !== false) onClose();
     } finally {
       setSubmitting(false);
     }
   };
+
+  const onlyCamera = recording && !captured && !tooLate;
+  const heading = (
+    <>
+      {mode === 'answer' && (
+        <p className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[var(--warm-accent-dark)] tabular-nums">
+          <Clock className="w-3.5 h-3.5" />
+          {formatCountdown(secondsRemaining)} left
+        </p>
+      )}
+      <h3 className="font-display text-[20px] font-bold leading-snug">
+        {mode === 'answer' ? question : `Reply to ${targetFriendName} with a photo or video`}
+      </h3>
+    </>
+  );
 
   return (
     <motion.div
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
-      onClick={() => {
-        if (!submitting) onClose();
-      }}
-      className="absolute inset-0 z-[58] flex items-end justify-center bg-black/72 backdrop-blur-md"
+      className="absolute inset-0 z-[58] bg-black text-white overflow-hidden"
     >
-      <motion.div
-        initial={{ y: '100%' }}
-        animate={{ y: 0 }}
-        exit={{ y: '100%' }}
-        transition={{ type: 'spring', stiffness: 360, damping: 34 }}
-        onClick={(e) => e.stopPropagation()}
-        className="w-full rounded-t-[32px] bg-[#141413] text-white border-t border-white/12 shadow-2xl overflow-hidden px-5 pt-3 pb-7 safe-bottom space-y-4"
-      >
-        <div className="flex justify-center">
-          <div className="w-9 h-1 rounded-full bg-white/25" />
-        </div>
+      <input
+        ref={phoneCameraRef}
+        type="file"
+        accept={mediaType === 'video' ? 'video/*' : 'image/*'}
+        capture="environment"
+        onChange={(e) => void handlePhoneCamera(e)}
+        className="hidden"
+      />
 
-        <div className="flex items-center justify-between gap-2">
-          {mode === 'answer' ? (
-            <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--warm-accent-dark)] tabular-nums">
-              <Clock className="w-3.5 h-3.5" />
-              {formatCountdown(secondsRemaining)} left
-            </span>
-          ) : (
-            <span className="text-[12.5px] font-semibold text-[var(--warm-accent-dark)]">
-              Photo / Video reply to {targetFriendName}
-            </span>
-          )}
-
+      {tooLate ? (
+        <div className="absolute inset-0 px-8 flex flex-col items-center justify-center text-center gap-4">
+          <Clock className="w-7 h-7 text-[var(--warm-accent-dark)]" />
+          <div className="space-y-1">
+            <p className="text-[17px] font-semibold">The 10 minutes are up</p>
+            <p className="text-[13.5px] text-white/75 leading-snug max-w-[280px]">
+              You can still look at your friends&apos; answers and reply with a photo or video.
+            </p>
+          </div>
           <motion.button
             type="button"
-            whileTap={{ scale: 0.9 }}
-            disabled={submitting}
-            onClick={onClose}
-            aria-label="Close capture"
-            className="w-8 h-8 rounded-full bg-white/12 text-white flex items-center justify-center cursor-pointer"
+            whileTap={{ scale: 0.96 }}
+            onClick={onSeeAnswers}
+            className="h-12 px-8 rounded-full bg-white text-[#141413] text-[14.5px] font-bold cursor-pointer"
           >
-            <X className="w-4 h-4" />
+            See answers
           </motion.button>
         </div>
-
-        <div>
-          <p className="text-[10.5px] font-semibold uppercase tracking-[0.07em] text-white/45">
-            {mode === 'answer' ? 'In-the-moment prompt' : 'Visual reply only'}
+      ) : captured ? (
+        <CapturePreview
+          photoUrl={video ? video.posterUrl : photo?.url}
+          videoUrl={video?.videoUrl}
+          durationSec={video?.durationSec}
+          covered={submitting}
+        >
+          <p className="text-center text-[12px] text-white/85">
+            Won&apos;t appear on your profile · Deleted when the next prompt drops
           </p>
-          <h3 className="font-display text-[19px] font-bold leading-snug text-white mt-0.5">
-            {mode === 'answer'
-              ? question
-              : `Send ${targetFriendName} a live photo or video back`}
-          </h3>
-        </div>
-
-        {tooLate ? (
-          <div className="rounded-[24px] bg-white/[0.07] border border-white/12 px-6 py-8 text-center space-y-4">
-            <Clock className="w-6 h-6 text-[var(--warm-accent-dark)] mx-auto" />
-            <div className="space-y-1">
-              <p className="text-[15px] font-semibold text-white">The 10 minutes are up</p>
-              <p className="text-[12.5px] text-white/60 leading-snug">
-                You can still look at your friends&apos; answers and reply with a photo or video.
-              </p>
-            </div>
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.96 }}
-              onClick={onSeeAnswers}
-              className="w-full h-11 rounded-full bg-white text-[#141413] text-[14px] font-bold cursor-pointer"
-            >
-              See answers
-            </motion.button>
-          </div>
-        ) : (
-          <>
-            {!hasCaptured && inlineCamOpen ? (
-              <InlineCameraViewfinder
-                mode={mediaType}
-                maxVideoSec={15}
-                onCapture={handleInlineCapture}
-                onFallbackNativeCamera={() => {
-                  setInlineCamOpen(false);
-                  cameraInputRef.current?.click();
-                }}
-              />
-            ) : (
-              <div className="relative rounded-[24px] overflow-hidden aspect-[4/3] bg-black border border-white/12 flex flex-col items-center justify-center">
-                {hasCaptured ? (
-                  mediaType === 'video' && capturedVideoUrl ? (
-                    <video
-                      src={capturedVideoUrl}
-                      poster={capturedUrl}
-                      muted
-                      loop
-                      playsInline
-                      autoPlay
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    capturedUrl && (
-                      <img src={capturedUrl} alt="Captured moment" className="w-full h-full object-cover" />
-                    )
-                  )
-                ) : (
-                  <div className="text-center px-6 space-y-2">
-                    <div className="w-12 h-12 rounded-full bg-white/10 text-white/80 flex items-center justify-center mx-auto">
-                      {mediaType === 'video' ? <Video className="w-5 h-5" /> : <Camera className="w-5 h-5" />}
-                    </div>
-                    <p className="text-[13.5px] font-semibold text-white">Live Camera Only</p>
-                    <p className="text-[12px] text-white/55 leading-snug">
-                      No notes, no filters, no library picks — just this moment.
-                    </p>
-                  </div>
-                )}
-
-                {hasCaptured && !submitting && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      playSoftTap();
-                      setCapturedUrl(undefined);
-                      setCapturedVideoUrl(undefined);
-                      if (canUseInlineCamera()) setInlineCamOpen(true);
-                    }}
-                    className="absolute top-3 right-3 px-2.5 py-1 rounded-full bg-black/60 backdrop-blur-md text-[11px] font-semibold text-white cursor-pointer"
-                  >
-                    Retake
-                  </button>
-                )}
-              </div>
-            )}
-
-            <div className="grid grid-cols-2 p-1 rounded-full bg-white/10">
-              {(['photo', 'video'] as const).map((t) => (
-                <button
-                  key={t}
-                  type="button"
-                  disabled={submitting}
-                  onClick={() => {
-                    playSoftTap();
-                    setMediaType(t);
-                    setCapturedUrl(undefined);
-                    setCapturedVideoUrl(undefined);
-                  }}
-                  className={`py-1.5 rounded-full text-[13px] font-semibold capitalize cursor-pointer transition-colors ${
-                    mediaType === t ? 'bg-white text-[#141413]' : 'text-white/65'
-                  }`}
-                >
-                  {t}
-                </button>
-              ))}
-            </div>
-
-            <input
-              ref={cameraInputRef}
-              type="file"
-              accept={mediaType === 'video' ? 'video/*' : 'image/*'}
-              capture="environment"
-              onChange={handleCameraCapture}
-              className="hidden"
+          <div className="flex items-center gap-2">
+            <button type="button" disabled={submitting} onClick={handleRetake} className={overPictureButton}>
+              <RotateCcw className="w-4 h-4" />
+              Retake
+            </button>
+            <PostButton
+              busy={submitting}
+              label={mode === 'answer' ? 'Post' : 'Send'}
+              busyLabel={mode === 'answer' ? 'Posting…' : 'Sending…'}
+              onClick={() => void handleSend()}
             />
+          </div>
+        </CapturePreview>
+      ) : preparing ? (
+        <div className="absolute inset-0 flex items-center justify-center gap-2 text-white/85 text-[14px] font-medium">
+          <Loader2 className="w-4 h-4 animate-spin" />
+          One moment…
+        </div>
+      ) : (
+        <>
+          <InlineCameraViewfinder
+            mode={mediaType}
+            maxVideoSec={MAX_ANSWER_SEC}
+            onCapture={handleInlineCapture}
+            onFallbackNativeCamera={() => phoneCameraRef.current?.click()}
+            onRecordingChange={setRecording}
+            heading={heading}
+          />
+          {!recording && (
+            <CaptureNote>
+              {problem ?? <>Won&apos;t appear on your profile · Deleted when the next prompt drops</>}
+            </CaptureNote>
+          )}
+        </>
+      )}
 
-            {!hasCaptured ? (
-              <div className="space-y-2">
-                {!inlineCamOpen && (
-                  <motion.button
-                    type="button"
-                    whileTap={{ scale: 0.96 }}
-                    onClick={() => {
-                      if (canUseInlineCamera()) setInlineCamOpen(true);
-                      else cameraInputRef.current?.click();
-                    }}
-                    className="w-full h-12 rounded-full bg-white text-[#141413] text-[14.5px] font-bold flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    {mediaType === 'video' ? <Video className="w-4 h-4" /> : <Camera className="w-4 h-4" />}
-                    <span>{mediaType === 'video' ? 'Record Live Video' : 'Snap Live Photo'}</span>
-                  </motion.button>
-                )}
-                {problem && <p className="text-[12.5px] leading-snug text-white/75 text-center">{problem}</p>}
-              </div>
-            ) : (
-              <motion.button
-                type="button"
-                disabled={submitting}
-                whileTap={{ scale: 0.96 }}
-                onClick={() => void handleSend()}
-                className="w-full h-12 rounded-full bg-[var(--warm-accent-dark)] text-[var(--warm-accent-dark-fg)] text-[15px] font-bold flex items-center justify-center gap-2 cursor-pointer shadow-md"
-              >
-                {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
-                <span>
-                  {submitting
-                    ? 'Uploading…'
-                    : mode === 'answer'
-                      ? 'Post Moment'
-                      : 'Send Visual Reply'}
-                </span>
-              </motion.button>
-            )}
-          </>
-        )}
-
-        <p className="text-[11px] text-white/45 text-center flex items-center justify-center gap-1.5 leading-snug">
-          <Flame className="w-3.5 h-3.5 text-[var(--warm-accent-dark)] shrink-0" />
-          <span>Won&apos;t appear on your profile · Deleted when the next prompt drops</span>
-        </p>
-      </motion.div>
+      {!onlyCamera && (
+        <CaptureTop
+          leaveLabel="Close"
+          leave={<X className="w-5 h-5" />}
+          onLeave={() => leave(onClose)}
+          disabled={submitting}
+          below={
+            captured && !tooLate && <div className="text-center">{heading}</div>
+          }
+        >
+          {!captured && !tooLate && <Segments options={MEDIA_TYPES} value={mediaType} onChoose={setMediaType} overPicture />}
+        </CaptureTop>
+      )}
+      {leaveQuestion}
     </motion.div>
   );
 };

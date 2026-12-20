@@ -3,11 +3,12 @@ import { motion } from 'framer-motion';
 import { MessageSquareText, Mic, Square, Trash2 } from 'lucide-react';
 import { ComposeContext, ComposeMode } from '../types';
 import { AudioBubble, formatAudioTime } from './AudioBubble';
-import { CapturedPhoto, CapturedVideo, CaptureStage } from './CaptureStage';
+import { CaptureStage } from './CaptureStage';
+import { useAskBeforeLeaving } from './DiscardDialog';
+import { Segments } from './Segments';
+import { CapturedPhoto, CapturedVideo } from '../utils/captureFile';
 import { playSoftTap } from '../utils/sound';
 import { MAX_VOICE_SEC, useVoiceRecorder, VoiceRecording } from '../utils/useVoiceRecorder';
-
-export type { CapturedVideo } from './CaptureStage';
 
 interface ComposeSheetProps {
   context: ComposeContext;
@@ -25,55 +26,11 @@ interface ComposeSheetProps {
   ) => void;
 }
 
-const SEGMENTS: { id: ComposeMode; label: string }[] = [
+const TABS: { id: ComposeMode; label: string }[] = [
   { id: 'discussion', label: 'Talk' },
   { id: 'photo', label: 'Photo' },
   { id: 'video', label: 'Video' },
 ];
-
-const ComposeTabs: React.FC<{
-  mode: ComposeMode;
-  onChoose: (mode: ComposeMode) => void;
-  disabled?: boolean;
-  /** Drawn over the camera or a picture, which is dark in every appearance. */
-  overPicture?: boolean;
-}> = ({ mode, onChoose, disabled, overPicture = false }) => (
-  <div
-    className={`relative grid grid-cols-3 p-1 ${
-      overPicture ? 'rounded-full bg-black/45 backdrop-blur-md' : 'rounded-[14px] bg-[var(--bg-secondary)]'
-    }`}
-  >
-    {SEGMENTS.map((seg) => {
-      const active = mode === seg.id;
-      const colour = overPicture
-        ? active ? 'text-[#141413]' : 'text-white/85'
-        : active ? 'text-[var(--label-primary)]' : 'text-[var(--label-secondary)]';
-      return (
-        <button
-          key={seg.id}
-          type="button"
-          disabled={disabled}
-          aria-pressed={active}
-          onClick={() => onChoose(seg.id)}
-          className={`relative z-10 text-[13px] font-semibold transition-colors cursor-pointer ${
-            overPicture ? 'px-3.5 py-1 rounded-full' : 'py-1.5 rounded-[10px]'
-          } ${colour}`}
-        >
-          {active && (
-            <motion.span
-              layoutId={overPicture ? 'capture-segment-pill' : 'compose-segment-pill'}
-              transition={{ type: 'spring', stiffness: 480, damping: 34 }}
-              className={`absolute inset-0 -z-10 ${
-                overPicture ? 'rounded-full bg-white' : 'rounded-[10px] bg-[var(--bg-card)] shadow-2xs'
-              }`}
-            />
-          )}
-          {seg.label}
-        </button>
-      );
-    })}
-  </div>
-);
 
 export const ComposeSheet: React.FC<ComposeSheetProps> = ({
   context,
@@ -102,7 +59,6 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
   };
 
   const chooseMode = (next: ComposeMode) => {
-    playSoftTap();
     recorder.stop();
     setMode(next);
   };
@@ -130,8 +86,12 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
     if (posted) onClose();
   };
 
+  const { leave, question } = useAskBeforeLeaving(
+    recorder.recording || voiceMemo !== null || photo !== null || video !== null || `${text}${caption}`.trim() !== '',
+    "It isn't posted yet, and it won't be kept."
+  );
   const handleClose = () => {
-    if (!posting) onClose();
+    if (!posting) leave(onClose);
   };
 
   const handleEnterStudio = () => {
@@ -166,10 +126,11 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
             mode === 'video-reply' ? (
               <h3 className="text-[15.5px] font-semibold">Video Reply</h3>
             ) : (
-              <ComposeTabs mode={mode} onChoose={chooseMode} disabled={posting} overPicture />
+              <Segments options={TABS} value={mode} onChoose={chooseMode} disabled={posting} overPicture />
             )
           }
         />
+        {question}
       </motion.div>
     );
   }
@@ -223,7 +184,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
         </div>
 
         <div className="px-4 pb-3 shrink-0">
-          <ComposeTabs mode={mode} onChoose={chooseMode} disabled={posting} />
+          <Segments options={TABS} value={mode} onChoose={chooseMode} disabled={posting} />
         </div>
 
         <div className="overflow-y-auto no-scrollbar px-4 pb-7 safe-bottom">
@@ -314,6 +275,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
           </div>
         </div>
       </motion.div>
+      {question}
     </motion.div>
   );
 };

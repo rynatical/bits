@@ -1844,6 +1844,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
         videoUrl: (r.video_url as string | null) ?? undefined,
         durationSec: (r.duration_sec as number | null) ?? undefined,
         timestamp: relativeTimeLabel(Number(r.created_at)),
+        createdAt: Number(r.created_at),
         isOwnPost: r.author_id === myId,
         visualReplies: vrs.map((v) => ({
           id: v.id as string,
@@ -1852,6 +1853,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
           mediaUrl: v.media_url as string,
           videoUrl: (v.video_url as string | null) ?? undefined,
           timestamp: relativeTimeLabel(Number(v.created_at)),
+          createdAt: Number(v.created_at),
         })),
       };
     });
@@ -1944,6 +1946,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
         videoUrl: videoRef.url ?? undefined,
         durationSec: durationSec ?? undefined,
         timestamp: 'Just now',
+        createdAt: now,
         isOwnPost: true,
         visualReplies: [],
       },
@@ -2026,6 +2029,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
         mediaUrl: resolvedMediaUrl,
         videoUrl: videoRef.url ?? undefined,
         timestamp: 'Just now',
+        createdAt: now,
       },
     });
   });

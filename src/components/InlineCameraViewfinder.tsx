@@ -33,6 +33,8 @@ interface InlineCameraViewfinderProps {
   onUpload?: () => void;
   /** So the parent can clear its own buttons away while a recording runs. */
   onRecordingChange?: (recording: boolean) => void;
+  /** Shown below the free row at the top, such as the Daily Prompt's question. Cleared away while recording. */
+  heading?: React.ReactNode;
 }
 
 export function canUseInlineCamera(): boolean {
@@ -96,6 +98,7 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
   onUnavailable,
   onUpload,
   onRecordingChange,
+  heading,
 }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -359,20 +362,28 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
     </button>
   );
 
+  const headingBlock = heading && (
+    <div className="w-full text-center [text-shadow:0_1px_4px_rgb(0_0_0/0.6)]">{heading}</div>
+  );
+
   if (problem) {
     return (
-      <div className="absolute inset-0 overflow-hidden bg-black px-8 flex flex-col items-center justify-center text-center gap-5">
-        <p className="text-[15px] text-white/85 leading-snug max-w-[290px]">{CAMERA_PROBLEM_TEXT[problem]}</p>
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={onFallbackNativeCamera}
-            className="h-14 px-5 rounded-[18px] bg-[var(--warm-accent-dark)] text-[var(--warm-accent-dark-fg)] text-[14px] font-bold flex items-center gap-2 cursor-pointer"
-          >
-            {mode === 'video' ? <Video className="w-4.5 h-4.5" /> : <Camera className="w-4.5 h-4.5" />}
-            <span>Open phone camera</span>
-          </button>
-          {uploadButton}
+      <div className="absolute inset-0 overflow-hidden bg-black text-white px-6 safe-top safe-bottom flex flex-col items-center text-center">
+        <div className="h-11 mb-2.5 shrink-0" />
+        {headingBlock}
+        <div className="flex-1 flex flex-col items-center justify-center gap-5">
+          <p className="text-[15px] text-white/85 leading-snug max-w-[290px]">{CAMERA_PROBLEM_TEXT[problem]}</p>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={onFallbackNativeCamera}
+              className="h-14 px-5 rounded-[18px] bg-[var(--warm-accent-dark)] text-[var(--warm-accent-dark-fg)] text-[14px] font-bold flex items-center gap-2 cursor-pointer"
+            >
+              {mode === 'video' ? <Video className="w-4.5 h-4.5" /> : <Camera className="w-4.5 h-4.5" />}
+              <span>Open phone camera</span>
+            </button>
+            {uploadButton}
+          </div>
         </div>
       </div>
     );
@@ -400,8 +411,12 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
           />
         </div>
       </div>
-      <div className="pointer-events-none absolute inset-x-0 top-0 h-36 bg-gradient-to-b from-black/55 to-transparent" />
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-56 bg-gradient-to-t from-black/65 via-black/35 to-transparent" />
+      <div
+        className={`pointer-events-none absolute inset-x-0 top-0 bg-gradient-to-b to-transparent ${
+          heading && !recording ? 'h-64 from-black/75 via-black/60' : 'h-36 from-black/55'
+        }`}
+      />
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-72 bg-gradient-to-t from-black/75 via-black/60 to-transparent" />
 
       {!ready && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
@@ -428,7 +443,8 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
             </button>
           )}
         </div>
-        <div className="mt-2.5 px-4 flex flex-col items-center gap-2">
+        <div className="mt-2.5 px-4 flex flex-col items-center gap-2.5">
+          {!recording && headingBlock}
           {recording && (
             <span className="px-3 py-1.5 rounded-full bg-[var(--warm-accent-dark)] text-[var(--warm-accent-dark-fg)] text-[13px] font-bold tabular-nums flex items-center gap-2">
               <span className="w-2 h-2 rounded-full bg-current animate-pulse" />

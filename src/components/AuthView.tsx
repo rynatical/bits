@@ -272,7 +272,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             [
               { id: 'login', label: 'Sign In' },
               ...(canCreateAccount ? [{ id: 'register', label: 'Create' } as const] : []),
-              { id: 'recover', label: 'Forgot PW' },
+              { id: 'recover', label: 'Forgot password' },
             ] satisfies { id: AuthScreenMode; label: string }[]
           ).map((tab) => (
             <button

@@ -80,15 +80,19 @@ export async function registerBitsServiceWorker(): Promise<ServiceWorkerRegistra
   }
 }
 
-export async function getCurrentEndpointKey(): Promise<string | null> {
+/** Where this device receives its notifications, if they are on. */
+export async function getCurrentEndpoint(): Promise<string | null> {
   try {
     const reg = await navigator.serviceWorker?.getRegistration('/');
-    const sub = await reg?.pushManager?.getSubscription();
-    if (!sub?.endpoint) return null;
-    return sha256Hex16(sub.endpoint);
+    return (await reg?.pushManager?.getSubscription())?.endpoint ?? null;
   } catch {
     return null;
   }
+}
+
+export async function getCurrentEndpointKey(): Promise<string | null> {
+  const endpoint = await getCurrentEndpoint();
+  return endpoint && sha256Hex16(endpoint);
 }
 
 /**
