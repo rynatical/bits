@@ -150,6 +150,39 @@ describe('conversations', () => {
     expect(screen.getByText('Words of r3')).toBeInTheDocument();
   });
 
+  describe('whose first comment is deleted', () => {
+    /** The server calls the conversation something else then, because nobody can see its first comment any more. */
+    const left = (id: string) => comment(id, { threadId: 'thread_0123456789ab', replyTo: { kind: 'deleted' } });
+    const answers = ['r1', 'r2', 'r3', 'r4'];
+    const all = [comment('c1'), ...answers.map((id) => comment(id, inThread('c1', 'c1', 'maya'))), comment('c9')];
+    const shown = () => [...document.querySelectorAll<HTMLElement>('[data-row]')].map((el) => el.dataset.row);
+
+    it('stay unfolded for somebody who reads them', async () => {
+      const { change } = open(all);
+      tap('View 4 replies');
+      change({ replies: [...answers.map(left), comment('c9')] });
+      await waitFor(() => expect(shown()).toEqual([...answers, 'c9']));
+      expect(screen.getByRole('button', { name: 'Hide replies' })).toBeInTheDocument();
+    });
+
+    it('stay folded when they were', async () => {
+      const { change } = open(all);
+      change({ replies: [...answers.map(left), comment('c9')] });
+      await waitFor(() => expect(shown()).toEqual(['r1', 'c9']));
+      expect(screen.getByRole('button', { name: 'View 3 replies' })).toBeInTheDocument();
+    });
+
+    it('unfold when you answer in them, as any other', async () => {
+      const { change, props } = open([...answers.map(left), comment('c9')]);
+      fireEvent.click(within(row('r1')).getByRole('button', { name: 'Reply' }));
+      fireEvent.change(box(), { target: { value: 'Me too' } });
+      tap('Post comment');
+      await waitFor(() => expect(props.onAddReply).toHaveBeenCalled());
+      change({});
+      await waitFor(() => expect(shown()).toEqual([...answers, 'c9']));
+    });
+  });
+
   it('keeps answers to somebody outside the circle together, the first of them on top', () => {
     open([
       comment('h1', { threadId: 'hidden', replyTo: { kind: 'hidden' } }),

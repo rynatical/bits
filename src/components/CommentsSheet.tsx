@@ -14,7 +14,7 @@ import { SheetGuard } from './Guard';
 import { PullToRefresh, RefreshTitle } from './PullToRefresh';
 import { SendStatus } from './SendStatus';
 import { useBackLayer } from '../utils/backStack';
-import { groupComments } from '../utils/commentThreads';
+import { useThreads } from '../utils/commentThreads';
 import { useDraft } from '../utils/drafts';
 import { gifProvider } from '../utils/gifClient';
 import { playSoftTap } from '../utils/sound';
@@ -112,7 +112,8 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
     [currentUserId, friendsMap]
   );
 
-  const threads = useMemo(() => groupComments(replies.filter((r) => friendsMap[r.authorId])), [replies, friendsMap]);
+  const visible = useMemo(() => replies.filter((r) => friendsMap[r.authorId]), [replies, friendsMap]);
+  const { threads, threadOf } = useThreads(visible);
 
   // What was unfolded at first stays so, also when another answer comes in
   const [unfolded, setUnfolded] = useState<Record<string, boolean>>({});
@@ -210,7 +211,8 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
       const sent = await onAddReply({ ...comment, job });
       if (sent === false) throw new Error('Your comment was not sent. Please try again.');
       if (!replyTarget) return;
-      setUnfolded((prev) => ({ ...prev, [replyTarget.rootCommentId]: true }));
+      const thread = threadOf(replyTarget.commentId);
+      if (thread) setUnfolded((prev) => ({ ...prev, [thread]: true }));
       setReplyTarget((now) => (now === replyTarget ? null : now)); // unless another one was chosen meanwhile
     });
   };
