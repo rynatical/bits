@@ -1,4 +1,4 @@
-import { downscaleImageTo720p, readCapturedVideo, videoLimitReason } from './mediaAuth';
+import { downscaleImageTo720p, readCapturedVideo, verifyMediaAuthenticity, videoLimitReason } from './mediaAuth';
 import { generateLowResProxyDataUrl } from './mediaCache';
 
 export interface CapturedPhoto {
@@ -42,4 +42,22 @@ export async function prepareFile(file: File, wanted: Kind): Promise<PreparedFil
   } catch {
     return cannotOpen(isVideo ? 'video' : 'photo');
   }
+}
+
+/**
+ * Whether a file button with `capture` opens the phone's own camera. Browsers only know the attribute on
+ * phones and tablets. On a computer the same button lets people pick any file, however the page names itself.
+ */
+const opensCameraApp = () => 'capture' in HTMLInputElement.prototype;
+
+/**
+ * What came from the "phone camera" button. A phone's camera is believed, as its pictures can arrive without
+ * camera data. Where the button only picked a file, the file has to pass the same check as an upload.
+ */
+export async function prepareFromPhoneCamera(file: File, wanted: Kind): Promise<PreparedFile> {
+  if (!opensCameraApp()) {
+    const check = await verifyMediaAuthenticity(file);
+    if (!check.ok) return { title: `This ${wanted} can't be shared`, reason: check.reason! };
+  }
+  return prepareFile(file, wanted);
 }

@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import { Clock, Loader2, RotateCcw, X } from 'lucide-react';
 import { useBackLayer } from '../utils/backStack';
-import { CapturedPhoto, CapturedVideo, prepareFile } from '../utils/captureFile';
+import { CapturedPhoto, CapturedVideo, prepareFromPhoneCamera } from '../utils/captureFile';
 import { playSoftTap } from '../utils/sound';
 import { SendState } from '../utils/useSend';
 import { CaptureNote, CaptureTop, overPictureButton, PostButton } from './CaptureLayer';
@@ -108,7 +108,7 @@ export const PromptAnswerSheet: React.FC<PromptAnswerSheetProps> = ({
     if (!file) return;
     setProblem(null);
     setPreparing(true);
-    const result = await prepareFile(file, mediaType);
+    const result = await prepareFromPhoneCamera(file, mediaType);
     setPreparing(false);
     input.value = '';
     if ('reason' in result) setProblem(`${result.title}. ${result.reason}`);

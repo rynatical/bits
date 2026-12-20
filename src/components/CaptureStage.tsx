@@ -3,7 +3,7 @@ import { AnimatePresence } from 'framer-motion';
 import { CornerDownRight, Loader2, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { ComposeContext } from '../types';
 import { useBackLayer } from '../utils/backStack';
-import { CapturedPhoto, CapturedVideo, cannotOpen, prepareFile } from '../utils/captureFile';
+import { CapturedPhoto, CapturedVideo, cannotOpen, PreparedFile, prepareFile, prepareFromPhoneCamera } from '../utils/captureFile';
 import { MAX_VIDEO_SEC, verifyMediaAuthenticity } from '../utils/mediaAuth';
 import { playSoftTap } from '../utils/sound';
 import { isTooLong, TEXT_LIMITS } from '../utils/textLimits';
@@ -66,8 +66,7 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
   const captionTooLong = isTooLong(caption, TEXT_LIMITS.caption);
 
   /** Takes the file, or puts the reason it cannot be used on screen. */
-  const takeFile = async (file: File) => {
-    const result = await prepareFile(file, kind);
+  const takeFile = (result: PreparedFile) => {
     if ('reason' in result) {
       setAuthModal({ phase: 'failed', ...result });
     } else if ('photo' in result) {
@@ -84,7 +83,7 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
     const file = input.files?.[0];
     if (!file) return;
     setPreparing(true);
-    await takeFile(file);
+    takeFile(await prepareFromPhoneCamera(file, kind));
     setPreparing(false);
     input.value = '';
   };
@@ -96,7 +95,7 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
     setAuthModal({ phase: 'checking' });
     try {
       const check = await verifyMediaAuthenticity(file);
-      if (check.ok) await takeFile(file);
+      if (check.ok) takeFile(await prepareFile(file, kind));
       else setAuthModal({ phase: 'failed', reason: check.reason });
     } catch {
       setAuthModal({ phase: 'failed', ...cannotOpen(kind) });
