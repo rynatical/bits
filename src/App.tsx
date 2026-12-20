@@ -21,7 +21,7 @@ import { AuthView } from './components/AuthView';
 import { BitsWordmark } from './components/BitsLogos';
 import { CircleTab } from './components/CircleTab';
 import { CommentsSheet } from './components/CommentsSheet';
-import { ComposeSheet } from './components/ComposeSheet';
+import { CapturedVideo, ComposeSheet } from './components/ComposeSheet';
 import { DailyPromptViewer } from './components/DailyPromptViewer';
 import { FeedCard } from './components/FeedCard';
 import { LandingPage } from './components/LandingPage';
@@ -31,7 +31,7 @@ import { NfcInviteView } from './components/NfcInviteView';
 import { ProfileView } from './components/ProfileView';
 import { PromptAnswerSheet } from './components/PromptAnswerSheet';
 import { SettingsSheet } from './components/SettingsSheet';
-import { StudioPublishPayload, VideoStudioPage } from './components/VideoStudioPage';
+import { StudioEdits, VideoStudioPage } from './components/VideoStudioPage';
 import { establishPqcSession } from './crypto/pqcClient';
 import {
   applyBitsThemeToRoot,
@@ -42,7 +42,6 @@ import {
   SurfaceMode,
 } from './theme';
 import {
-  AuthSource,
   ComposeContext,
   DailyPrompt,
   FeedPost,
@@ -55,52 +54,13 @@ import {
 import { FeedMediaCacheManager, getMountWindow } from './utils/mediaCache';
 import { registerBitsServiceWorker } from './utils/pushClient';
 import { playDetentClick, playNfcSuccessChime, playSoftTap } from './utils/sound';
+import { uploadLocalMediaIfNeeded } from './utils/uploadMedia';
+import { VoiceRecording } from './utils/useVoiceRecorder';
 
 function formatCountdown(totalSec: number): string {
   const m = Math.floor(totalSec / 60);
   const s = totalSec % 60;
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-}
-
-function blobToBase64(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      const res = typeof reader.result === 'string' ? reader.result : '';
-      const idx = res.indexOf(',');
-      resolve(idx >= 0 ? res.slice(idx + 1) : res);
-    };
-    reader.onerror = () => reject(new Error('Failed to read media blob'));
-    reader.readAsDataURL(blob);
-  });
-}
-
-/**
- * Uploads any local data: or blob: media to /api/media/upload so raw blob: URLs are NEVER persisted to server (fixes F1/F2!).
- */
-async function uploadLocalMediaIfNeeded(
-  url: string | undefined,
-  kind: 'photo' | 'video',
-  proxyDataUrl?: string
-): Promise<{ mediaKey?: string; mediaUrl?: string }> {
-  if (!url) return {};
-  if (url.startsWith('data:image/')) {
-    const comma = url.indexOf(',');
-    const header = url.slice(5, comma);
-    const mimeType = header.split(';')[0] || 'image/jpeg';
-    const dataBase64 = url.slice(comma + 1);
-    const up = await bitsApi.uploadMedia({ kind: 'photo', mimeType, dataBase64, proxyDataUrl });
-    return { mediaKey: up.mediaKey, mediaUrl: up.mediaUrl };
-  }
-  if (url.startsWith('blob:')) {
-    const res = await fetch(url);
-    const blob = await res.blob();
-    const dataBase64 = await blobToBase64(blob);
-    const mimeType = blob.type || (kind === 'video' ? 'video/mp4' : 'image/jpeg');
-    const up = await bitsApi.uploadMedia({ kind, mimeType, dataBase64, proxyDataUrl });
-    return { mediaKey: up.mediaKey, mediaUrl: up.mediaUrl };
-  }
-  return { mediaUrl: url };
 }
 
 /**
@@ -179,13 +139,8 @@ type PromptCaptureContext =
   | { mode: 'answer' }
   | { mode: 'visual-reply'; responseId: string; targetFriendName: string };
 
-interface StudioSession {
-  mediaUrl: string;
-  videoUrl?: string;
-  isVideoBlob: boolean;
-  durationSec: number;
+interface StudioSession extends CapturedVideo {
   caption: string;
-  authSource: AuthSource;
   replyingTo?: ComposeContext['replyingTo'];
 }
 
@@ -610,11 +565,13 @@ export function App() {
     reply: Omit<Reply, 'id' | 'timestamp'>
   ): Promise<boolean> => {
     try {
+      const audio = await uploadLocalMediaIfNeeded(reply.audioUrl, 'audio');
       const res = await bitsApi.addComment(postId, {
         type: reply.type,
         text: reply.text,
         replyToCommentId: reply.replyToCommentId,
         replyToName: reply.replyToName,
+        audioKey: audio.mediaKey,
         audioDurationSec: reply.audioDurationSec,
         audioBars: reply.audioBars,
         gif: reply.gif,
@@ -632,136 +589,116 @@ export function App() {
       setViewingOriginalPost((prev) => (prev ? apply(prev) : null));
       return true;
     } catch (err: unknown) {
-      showToast(err instanceof Error ? err.message : 'Comment blocked');
+      showToast(err instanceof Error ? err.message : 'Could not send your comment');
       return false;
     }
   };
 
-  const handlePublishDiscussion = async (
-    text: string,
-    voiceMemo?: { durationSec: number; bars: number[]; autoCaption?: string }
-  ) => {
+  /** Puts a post that was just shared at the top of the feed and shows it. */
+  const showOwnNewPost = (post: FeedPost, message: string) => {
+    setPosts((prev) => [{ ...post, replies: [], commentsLoaded: true }, ...prev]);
+    setActiveTab('today');
+    setDockVisible(true);
+    window.setTimeout(() => snapToSlide(0), 60);
+    showToast(message);
+  };
+
+  const handlePublishDiscussion = async (text: string, voiceMemo?: VoiceRecording): Promise<boolean> => {
     try {
+      const audio = await uploadLocalMediaIfNeeded(voiceMemo?.audioUrl, 'audio');
       const res = await bitsApi.createPost({
         type: 'discussion',
         text: text || undefined,
-        voiceMemo,
+        voiceMemo: voiceMemo && {
+          audioKey: audio.mediaKey,
+          durationSec: voiceMemo.durationSec,
+          bars: voiceMemo.bars,
+        },
       });
-      setPosts((prev) => [{ ...res.post, replies: [], commentsLoaded: true }, ...prev]);
-      setActiveTab('today');
-      setDockVisible(true);
-      window.setTimeout(() => snapToSlide(0), 60);
-      showToast(
-        voiceMemo && !text
-          ? 'Posted audio Talk with on-device auto-caption'
-          : voiceMemo
-            ? 'Posted Talk with text + voice memo'
-            : 'Posted Talk to your circle'
-      );
+      showOwnNewPost(res.post, 'Posted Talk to your circle');
+      return true;
     } catch (err: unknown) {
       showToast(err instanceof Error ? err.message : 'Could not post Talk');
+      return false;
     }
   };
 
   const handlePublishPhoto = async (
-    mediaUrl720p: string,
+    mediaUrl: string,
     caption: string,
-    authSource: AuthSource,
-    _sizeKb?: number,
     proxyDataUrl?: string
-  ) => {
+  ): Promise<boolean> => {
     try {
-      const uploaded = await uploadLocalMediaIfNeeded(mediaUrl720p, 'photo', proxyDataUrl);
+      const uploaded = await uploadLocalMediaIfNeeded(mediaUrl, 'photo', proxyDataUrl);
       const res = await bitsApi.createPost({
         type: 'photo',
         mediaKey: uploaded.mediaKey,
-        mediaUrl: uploaded.mediaUrl,
         proxyDataUrl,
         caption: caption || undefined,
-        authSource,
       });
-      setPosts((prev) => [{ ...res.post, replies: [], commentsLoaded: true }, ...prev]);
-      setActiveTab('today');
-      setDockVisible(true);
-      window.setTimeout(() => snapToSlide(0), 60);
-      showToast('Posted 720p photo');
+      showOwnNewPost(res.post, 'Posted photo');
+      return true;
     } catch (err: unknown) {
-      showToast(err instanceof Error ? err.message : 'Photo upload failed');
+      showToast(err instanceof Error ? err.message : 'Could not post photo');
+      return false;
     }
   };
 
   const handlePublishVideoQuick = async (
-    mediaUrl: string,
-    videoUrl720p: string | undefined,
-    durationSec: number,
+    video: CapturedVideo,
     caption: string,
-    authSource: AuthSource,
     replyingTo?: ComposeContext['replyingTo']
-  ) => {
+  ): Promise<boolean> => {
     try {
-      // Upload real captured blobs before posting — NEVER send blob: URLs to server (fixes F1!)
       const [posterUp, videoUp] = await Promise.all([
-        uploadLocalMediaIfNeeded(mediaUrl, 'photo'),
-        uploadLocalMediaIfNeeded(videoUrl720p, 'video'),
+        uploadLocalMediaIfNeeded(video.posterUrl, 'photo'),
+        uploadLocalMediaIfNeeded(video.videoUrl, 'video'),
       ]);
       const res = await bitsApi.createPost({
         type: replyingTo ? 'video-reply' : 'video',
         mediaKey: posterUp.mediaKey,
-        mediaUrl: posterUp.mediaUrl,
         videoKey: videoUp.mediaKey,
-        videoUrl: videoUp.mediaUrl,
-        durationSec,
+        durationSec: video.durationSec,
         caption: caption || undefined,
-        authSource,
         replyingToPostId: replyingTo?.postId,
-        videoEdit: { brightness: 0, contrast: 0, resolutionLabel: '720p' },
       });
-      setPosts((prev) => [{ ...res.post, replies: [], commentsLoaded: true }, ...prev]);
-      setActiveTab('today');
-      setDockVisible(true);
-      window.setTimeout(() => snapToSlide(0), 60);
-      showToast(replyingTo ? 'Posted video reply' : 'Posted 720p video');
+      showOwnNewPost(res.post, replyingTo ? 'Posted video reply' : 'Posted video');
+      return true;
     } catch (err: unknown) {
       showToast(err instanceof Error ? err.message : 'Could not post video');
+      return false;
     }
   };
 
-  const handleStudioPublish = async (payload: StudioPublishPayload) => {
-    if (!studioSession) return;
+  const handleStudioPublish = async (edits: StudioEdits): Promise<boolean> => {
+    if (!studioSession) return false;
     try {
       const [posterUp, videoUp, layerUp] = await Promise.all([
-        uploadLocalMediaIfNeeded(payload.mediaUrl, 'photo'),
-        uploadLocalMediaIfNeeded(payload.videoUrl, 'video'),
-        payload.videoEdit.secondLayerUrl
-          ? uploadLocalMediaIfNeeded(
-              payload.videoEdit.secondLayerUrl,
-              payload.videoEdit.secondLayerUrl.startsWith('data:image/') ? 'photo' : 'video'
-            )
-          : Promise.resolve<{ mediaKey?: string; mediaUrl?: string }>({}),
+        uploadLocalMediaIfNeeded(studioSession.posterUrl, 'photo'),
+        uploadLocalMediaIfNeeded(studioSession.videoUrl, 'video'),
+        uploadLocalMediaIfNeeded(edits.secondLayer?.url, edits.secondLayer?.kind ?? 'photo'),
       ]);
       const res = await bitsApi.createPost({
         type: studioSession.replyingTo ? 'video-reply' : 'video',
         mediaKey: posterUp.mediaKey,
-        mediaUrl: posterUp.mediaUrl,
         videoKey: videoUp.mediaKey,
-        videoUrl: videoUp.mediaUrl,
-        durationSec: payload.durationSec,
-        caption: payload.caption || undefined,
+        durationSec: studioSession.durationSec,
+        caption: edits.caption || undefined,
         videoEdit: {
-          ...payload.videoEdit,
-          secondLayerUrl: layerUp.mediaUrl ?? payload.videoEdit.secondLayerUrl,
+          brightness: edits.brightness,
+          contrast: edits.contrast,
+          overlayText: edits.overlayText,
+          overlayTextY: edits.overlayTextY,
+          secondLayerUrl: layerUp.mediaUrl,
         },
-        authSource: studioSession.authSource,
         replyingToPostId: studioSession.replyingTo?.postId,
       });
-      setPosts((prev) => [{ ...res.post, replies: [], commentsLoaded: true }, ...prev]);
       setStudioSession(null);
-      setActiveTab('today');
-      setDockVisible(true);
-      window.setTimeout(() => snapToSlide(0), 60);
-      showToast('Published 720p video from Studio');
+      showOwnNewPost(res.post, 'Posted video');
+      return true;
     } catch (err: unknown) {
-      showToast(err instanceof Error ? err.message : 'Studio publish failed');
+      showToast(err instanceof Error ? err.message : 'Could not post video');
+      return false;
     }
   };
 
@@ -1638,10 +1575,9 @@ export function App() {
         <AnimatePresence>
           {studioSession && (
             <VideoStudioPage
-              initialMediaUrl={studioSession.mediaUrl}
-              initialVideoUrl={studioSession.videoUrl}
-              initialIsVideoBlob={studioSession.isVideoBlob}
-              initialDurationSec={studioSession.durationSec}
+              videoUrl={studioSession.videoUrl}
+              posterUrl={studioSession.posterUrl}
+              durationSec={studioSession.durationSec}
               initialCaption={studioSession.caption}
               onBack={() => setStudioSession(null)}
               onPublish={handleStudioPublish}

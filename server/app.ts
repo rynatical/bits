@@ -1220,7 +1220,8 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     }
 
     const kind = req.body?.kind;
-    const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType : '';
+    // Recorders add their codecs: "audio/mp4;codecs=mp4a.40.2". The checks below want the bare type.
+    const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType.split(';')[0].trim() : '';
     const dataBase64 = typeof req.body?.dataBase64 === 'string' ? req.body.dataBase64 : '';
     const proxyDataUrl = validateProxyDataUrl(req.body?.proxyDataUrl) ?? undefined;
 
@@ -1356,12 +1357,18 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       proxyDataUrl: (row.proxy_data_url as string | null) ?? undefined,
       videoUrl: (row.video_url as string | null) ?? (row.video_key ? `/media/${row.video_key}` : undefined),
       durationSec: (row.duration_sec as number | null) ?? undefined,
-      voiceMemo: row.voice_memo_json ? JSON.parse(row.voice_memo_json as string) : undefined,
+      voiceMemo: row.voice_memo_json ? readVoiceMemo(row.voice_memo_json as string) : undefined,
       videoEdit: row.video_edit_json ? JSON.parse(row.video_edit_json as string) : undefined,
       replyingTo,
       commentCount,
       isOwnPost: row.author_id === viewerId,
     };
+  }
+
+  /** Older versions stored words nobody said as an "auto-caption"; those never leave the server. */
+  function readVoiceMemo(json: string) {
+    const { autoCaption: _invented, ...memo } = JSON.parse(json);
+    return memo;
   }
 
   app.get('/api/feed', requireAuth, (req: AuthedRequest, res) => {
@@ -1473,11 +1480,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       const bars = Array.isArray(vm.bars)
         ? vm.bars.slice(0, 48).map((n: unknown) => Math.max(10, Math.min(100, Number(n) || 40)))
         : [30, 50, 75, 45, 80, 60];
-      const autoCaption =
-        !text && typeof vm.autoCaption === 'string' && vm.autoCaption.trim()
-          ? vm.autoCaption.trim().slice(0, 600)
-          : undefined;
-      voiceMemoJson = JSON.stringify({ audioUrl: audioRef.url, durationSec: Math.round(dur), bars, autoCaption });
+      voiceMemoJson = JSON.stringify({ audioUrl: audioRef.url, durationSec: Math.round(dur), bars });
     }
 
     if (type === 'discussion' && !text && !voiceMemoJson) {

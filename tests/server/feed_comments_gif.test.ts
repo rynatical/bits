@@ -183,7 +183,7 @@ describe('Feed, Lazy Comments, @Mentions, GIF Allowlist, Video Reply Privacy & M
     expect(good.body.comment.gif.mp4Url).toContain('giphy.com');
   });
 
-  it('enforces Talk 60s audio cap and strips autoCaption on audio comment replies', async () => {
+  it('enforces Talk 60s audio cap and never keeps an auto-caption, which nothing in the app really makes', async () => {
     const audioKey = await uploadVoice(srv, ryanCookies);
 
     // Talk > 60s MUST be rejected
@@ -196,7 +196,7 @@ describe('Feed, Lazy Comments, @Mentions, GIF Allowlist, Video Reply Privacy & M
       })
       .expect(400);
 
-    // Audio-only Talk <= 60s with autoCaption succeeds
+    // Audio-only Talk <= 60s succeeds, without the words an old app version sends along
     const audioTalk = await request(srv.app)
       .post('/api/posts')
       .set('Cookie', ryanCookies)
@@ -205,7 +205,16 @@ describe('Feed, Lazy Comments, @Mentions, GIF Allowlist, Video Reply Privacy & M
         voiceMemo: { audioKey, durationSec: 45, bars: [30, 70, 50], autoCaption: 'Heading over soon!' },
       })
       .expect(201);
-    expect(audioTalk.body.post.voiceMemo.autoCaption).toBe('Heading over soon!');
+    expect(audioTalk.body.post.voiceMemo).toMatchObject({ audioUrl: `/media/${audioKey}`, durationSec: 45 });
+    expect(audioTalk.body.post.voiceMemo).not.toHaveProperty('autoCaption');
+
+    // Nor does one stored by an older server version ever reach a phone
+    srv.db
+      .prepare('UPDATE posts SET voice_memo_json = ? WHERE id = ?')
+      .run(JSON.stringify({ durationSec: 45, bars: [30], autoCaption: 'Invented' }), audioTalk.body.post.id);
+    const feed = await request(srv.app).get('/api/feed').set('Cookie', mayaCookies).expect(200);
+    const old = feed.body.posts.find((p: { id: string }) => p.id === audioTalk.body.post.id);
+    expect(old.voiceMemo).toEqual({ durationSec: 45, bars: [30] });
 
     // Audio comment reply NEVER stores autoCaption
     const audioComment = await request(srv.app)
@@ -257,6 +266,25 @@ describe('Feed, Lazy Comments, @Mentions, GIF Allowlist, Video Reply Privacy & M
       .set('Cookie', ryanCookies)
       .expect(200);
     expect(listed.body.comments[0].audioUrl).toBe(`/media/${mayaAudio}`);
+  });
+
+  it('accepts the codec list a recorder adds to the file type, and still checks the type and the bytes', async () => {
+    const upload = (kind: string, mimeType: string, bytes: Buffer) =>
+      request(srv.app)
+        .post('/api/media/upload')
+        .set('Cookie', ryanCookies)
+        .send({ kind, mimeType, dataBase64: bytes.toString('base64') });
+    const mp4 = Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from('ftypisom00000000 BITS_VERIFIED_V1|', 'ascii')]);
+
+    const voice = await upload('audio', 'audio/mp4;codecs=mp4a.40.2', mp4).expect(201);
+    expect(voice.body.mediaKey).toMatch(/\.m4a$/);
+    const clip = await upload('video', 'video/mp4;codecs=avc1.42001f,mp4a.40.2', mp4).expect(201);
+    const served = await request(srv.app).get(`/media/${clip.body.mediaKey}`).set('Cookie', ryanCookies).expect(200);
+    expect(served.headers['content-type']).toBe('video/mp4');
+
+    await upload('audio', 'audio/ogg;codecs=opus', mp4).expect(400);
+    await upload('audio', 'text/html;audio/mp4', mp4).expect(400);
+    await upload('audio', 'audio/webm;codecs=opus', mp4).expect(400); // the bytes are not WebM
   });
 
   it('redacts video reply original poster when original poster is outside viewer circle', async () => {
