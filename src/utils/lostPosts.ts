@@ -43,7 +43,7 @@ export class LostPosts {
       return sent;
     } catch (err) {
       if (post.replyingToPostId && err instanceof BitsApiError && (err.status === 403 || err.status === 404)) {
-        throw new BitsApiError("The bit you're replying to isn't available any more, so your video wasn't posted.", 410);
+        throw new BitsApiError('This post is gone.', 410); // the one it replies to
       }
       if (isUnclear(err)) {
         this.latest ??= { clientId, type, words: wordsOf(post), before: new Set(feed.map((p) => p.id)) };

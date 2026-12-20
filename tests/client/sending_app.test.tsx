@@ -7,6 +7,7 @@ import { bitsApi } from '../../src/api/client.ts';
 import { App } from '../../src/App.tsx';
 import type { InlineCameraViewfinder } from '../../src/components/InlineCameraViewfinder.tsx';
 import { clearDrafts } from '../../src/utils/drafts.ts';
+import * as saving from '../../src/utils/saveToPhone.ts';
 import { installServer, lost, server, wait } from './appServer.ts';
 
 const PICTURE = 'data:image/jpeg;base64,/9j/real';
@@ -259,13 +260,19 @@ describe('sending', () => {
     expect(screen.getByTestId('pushed-screen')).toHaveTextContent('Dinner?');
   });
 
-  it.each(cases.filter((c) => c.name === 'a video reply'))('$name to a bit that is gone meanwhile says so, without another try', async ({ make, send }) => {
+  it.each(cases.filter((c) => c.name === 'a video reply'))('$name to a post that is gone meanwhile says so, and can only be saved', async ({ make, send }) => {
+    vi.spyOn(saving, 'fetchForSaving').mockResolvedValue(new File(['v'], 'bits.mp4'));
+    vi.spyOn(saving, 'saveToPhone').mockResolvedValue('saved');
     await start();
     await make();
     server.posts = [];
     await tap(send);
-    expect(screen.getByRole('alert')).toHaveTextContent("The bit you're replying to isn't available any more, so your video wasn't posted.");
+    expect(screen.getByRole('alert')).toHaveTextContent('This post is gone.');
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    expect(screen.getByRole('button', { name: send })).toBeDisabled();
+    await tap('Save your video');
+    expect(saving.saveToPhone).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Video saved')).toBeInTheDocument();
   });
 
   it('forgets a failure together with what was thrown away', async () => {

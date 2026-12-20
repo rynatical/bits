@@ -34,6 +34,7 @@ interface ComposeSheetProps {
   onOpenVideoStudio: (
     init: CapturedVideo & { caption: string; replyingTo?: ComposeContext['replyingTo'] }
   ) => void;
+  onShowToast: (message: string) => void;
 }
 
 const TABS: { id: ComposeMode; label: string }[] = [
@@ -51,6 +52,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
   onPublishPhoto,
   onPublishVideoQuick,
   onOpenVideoStudio,
+  onShowToast,
 }) => {
   const [mode, setMode] = useState<ComposeMode>(context.mode);
   const [text, setText] = useState('');
@@ -180,6 +182,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
           onCancel={handleClose}
           onOpenStudio={handleEnterStudio}
           replyingTo={mode === 'video-reply' ? context.replyingTo : undefined}
+          onShowToast={onShowToast}
           heading={
             mode === 'video-reply' ? (
               <h3 className="text-[15.5px] font-semibold">Video Reply</h3>
