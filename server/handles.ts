@@ -24,6 +24,8 @@ interface Written {
   letters: string;
   /** Between a mailbox name and a domain ending, as in mail@letters.example */
   inAddress: boolean;
+  /** As in mail@letters-more.example */
+  goesOn: boolean;
   /** Letters stand right before the @ */
   glued: boolean;
 }
@@ -52,12 +54,13 @@ function findWritten(text: string): Written[] {
   return [...plain.matchAll(/(?:@|%40)([a-z0-9_]{2,})/g)].map((m) => {
     const last = m.index + m[0].length;
     const before = plain[m.index - 1] ?? '';
+    const domain = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2}/.test(m[1] + plain.slice(last));
     return {
       start: start[m.index],
       end: end[last - 1],
       letters: m[1],
-      inAddress:
-        /[a-z0-9._+-]/.test(before) && !m[1].includes('_') && /^[a-z0-9-]*(?:\.[a-z0-9-]+)*\.[a-z]{2}/.test(plain.slice(last)),
+      inAddress: domain && /[a-z0-9._+-]/.test(before),
+      goesOn: plain[last] === '-',
       glued: /[a-z0-9_]/.test(before),
     };
   });
@@ -69,8 +72,8 @@ const hashOf = (handle: string) => crypto.createHash('sha256').update(`bits-hand
  * Whose handle these letters are, or begin with: "@quill_" and "@quillhello" still name @quill.
  * The longest handle counts. Domains of mail addresses have to match as a whole.
  */
-function whoIs(db: DatabaseSync, { letters, inAddress }: Written): Person | undefined {
-  if (inAddress && MAIL_PROVIDERS.has(letters)) return undefined;
+function whoIs(db: DatabaseSync, { letters, inAddress, goesOn }: Written): Person | undefined {
+  if (inAddress && (goesOn || MAIL_PROVIDERS.has(letters))) return undefined;
   const possible: string[] = [];
   for (let length = Math.min(letters.length, 24); length >= 2; length--) possible.push(letters.slice(0, length));
   if (inAddress) possible.splice(letters.length > 24 ? 0 : 1);

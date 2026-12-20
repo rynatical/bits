@@ -86,6 +86,7 @@ describe('People outside your circle', () => {
     it.each([
       'Meet @ 5, 3 @ 2 euros, or @home',
       'me@example.com, first.last+tag@mail.example.org',
+      'jane@quillon-mail.example and jane@quillons.example',
       '@ana_ and @nobody_here and \uff20ana',
       'x@y',
       '50% @100%',
@@ -113,7 +114,8 @@ describe('People outside your circle', () => {
 
   it('never appear in any answer, live event or push, whoever asks and whatever was written about them', async () => {
     const routes = (w.srv.app as unknown as { router: { stack: Array<{ route?: any }> } }).router.stack
-      .filter((layer) => layer.route && typeof layer.route.path === 'string')
+      // The one route that is no plain path is the app itself: one file, the same for everybody
+      .filter((layer) => layer.route && !(layer.route.path instanceof RegExp && layer.route.path.test('/connect/x')))
       .flatMap((layer) => Object.keys(layer.route.methods).map((m) => `${m.toUpperCase()} ${layer.route.path}`));
     const asked = new Set<string>();
     const found: string[] = [];
