@@ -184,7 +184,9 @@ describe('Friends, invites, activity and live news', () => {
         replyingToPostId: postId,
       });
       await w.startPrompt();
-      const answer = await w.answer(w.ana, await w.startPrompt());
+      const promptId = await w.startPrompt();
+      const answer = await w.answer(w.ana, promptId);
+      w.closePrompt(promptId);
       const toAnswer = await w.replyToAnswer(w.cleo, answer.id);
       const eva = await w.join('eva', 'Eva New');
       await w.befriend(w.ana, eva);
@@ -230,7 +232,9 @@ describe('Friends, invites, activity and live news', () => {
     });
 
     it('drops a prompt reply once the next prompt has cleared it away', async () => {
-      const answer = await w.answer(w.ana, await w.startPrompt());
+      const promptId = await w.startPrompt();
+      const answer = await w.answer(w.ana, promptId);
+      w.closePrompt(promptId);
       await w.replyToAnswer(w.ben, answer.id);
       expect((await w.activity(w.ana)).notifications.map((n) => n.kind)).toContain('comment_reply');
       await w.startPrompt();
@@ -247,7 +251,9 @@ describe('Friends, invites, activity and live news', () => {
 
   it('does not make a comment or a prompt reply wait for the phone it is announced on', async () => {
     const postId = await w.post(w.ana, { type: 'discussion', text: 'Hello' });
-    const answer = await w.answer(w.ana, await w.startPrompt());
+    const promptId = await w.startPrompt();
+    const answer = await w.answer(w.ana, promptId);
+    w.closePrompt(promptId);
     const arrived = w.phones([w.ana, w.cleo], () => new Promise(() => {}));
     const top = await w.comment(w.cleo, postId, 'Hi');
     await w.comment(w.ben, postId, { type: 'text', text: 'Yes @ana', replyToCommentId: top });
@@ -260,7 +266,9 @@ describe('Friends, invites, activity and live news', () => {
     const sent = w.phones([w.ana]);
     const postId = await w.post(w.ana, { type: 'discussion', text: 'Hello' });
     const comment = await w.comment(w.ben, postId, 'Hi');
-    const answer = await w.answer(w.ana, await w.startPrompt());
+    const promptId = await w.startPrompt();
+    const answer = await w.answer(w.ana, promptId);
+    w.closePrompt(promptId);
     const reply = await w.replyToAnswer(w.ben, answer.id);
 
     expect(sent.map((p) => p.url)).toEqual([

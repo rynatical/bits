@@ -49,7 +49,7 @@ import { mountDeletionRoutes } from './deletion.ts';
 import { inviteIsFromBeforeRemoval, mountFriendRoutes } from './friends.ts';
 import { announcePost, mountNewPostRoutes, postsOffFor } from './newPosts.ts';
 import { validateOfficialGifPayload } from './gifValidator.ts';
-import { DailyPromptScheduler } from './promptScheduler.ts';
+import { currentPrompt, DailyPromptScheduler, isOnlyInPrompt, isPromptLockedFor } from './promptScheduler.ts';
 import { CaptionWriter } from './captions.ts';
 import { computeEndpointKey, WebPushManager } from './push.ts';
 import { MediaStorageManager, verifyUploadedBufferAuthenticity } from './storage.ts';
@@ -256,6 +256,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       options.enablePromptScheduler ??
       (process.env.VITEST ? false : process.env.BITS_PROMPT_ENABLED !== '0'),
   });
+  const clearingEarlierAnswers = promptScheduler.deleteEarlierAnswers().catch((err) => console.error('[prompt]', err));
   promptScheduler.start();
 
   const captions = new CaptionWriter({
@@ -1358,6 +1359,11 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       res.status(403).json({ error: 'You are not connected with this media owner' });
       return;
     }
+    const isOwn = meta.owner_id === req.user!.id;
+    if (!isOwn && isPromptLockedFor(db, req.user!.id) && isOnlyInPrompt(db, mediaKey, meta.owner_id)) {
+      res.status(403).json({ error: "Answer today's prompt first to see this" });
+      return;
+    }
     await storage.serveMedia(mediaKey, req, res);
   });
 
@@ -1860,11 +1866,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   // 8. DAILY PROMPT (10-Minute Window, Ephemeral Visual Replies, Full Persistence - H2/H3)
   // =========================================================================
   app.get('/api/prompt/today', requireAuth, (req: AuthedRequest, res) => {
-    const prompt = db
-      .prepare('SELECT * FROM daily_prompts ORDER BY triggered_at DESC LIMIT 1')
-      .get() as
-      | { id: string; question: string; window_minutes: number; triggered_at: number; expires_at: number }
-      | undefined;
+    const prompt = currentPrompt(db);
     if (!prompt) {
       res.json({ prompt: null, scheduler: promptScheduler.getPublicStatus() });
       return;
@@ -1879,33 +1881,23 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       )
       .all(prompt.id, ...visibleAuthors) as Record<string, unknown>[];
 
-    const mapped = responses.map((r) => {
-      const vrs = db
+    // Until you have answered you learn who did, and nothing more
+    const locked = isPromptLockedFor(db, myId);
+    const answeredBy = db
+      .prepare(
+        `SELECT u.id FROM users u JOIN prompt_responses r ON r.author_id = u.id
+         WHERE r.prompt_id = ? AND u.id IN (${ph}) ORDER BY u.display_name COLLATE NOCASE, u.id`
+      )
+      .all(prompt.id, ...visibleAuthors) as { id: string }[];
+
+    const toAnswerWithReplies = (r: Record<string, unknown>) => {
+      const replies = db
         .prepare(
           `SELECT * FROM prompt_visual_replies WHERE response_id = ? AND author_id IN (${ph}) ORDER BY created_at ASC`
         )
         .all(r.id as string, ...visibleAuthors) as Record<string, unknown>[];
-      return {
-        id: r.id as string,
-        authorId: r.author_id as string,
-        mediaType: r.media_type as 'photo' | 'video',
-        mediaUrl: r.media_url as string,
-        videoUrl: (r.video_url as string | null) ?? undefined,
-        durationSec: (r.duration_sec as number | null) ?? undefined,
-        timestamp: relativeTimeLabel(Number(r.created_at)),
-        createdAt: Number(r.created_at),
-        isOwnPost: r.author_id === myId,
-        visualReplies: vrs.map((v) => ({
-          id: v.id as string,
-          authorId: v.author_id as string,
-          mediaType: v.media_type as 'photo' | 'video',
-          mediaUrl: v.media_url as string,
-          videoUrl: (v.video_url as string | null) ?? undefined,
-          timestamp: relativeTimeLabel(Number(v.created_at)),
-          createdAt: Number(v.created_at),
-        })),
-      };
-    });
+      return toPromptAnswer(r, myId, replies);
+    };
 
     res.json({
       prompt: {
@@ -1913,10 +1905,29 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
         question: prompt.question,
         windowMinutes: prompt.window_minutes,
         secondsRemaining: Math.max(0, Math.floor((prompt.expires_at - Date.now()) / 1000)),
-        responses: mapped,
+        locked,
+        answeredBy: answeredBy.map((u) => u.id),
+        responses: locked ? [] : responses.map(toAnswerWithReplies),
       },
       scheduler: promptScheduler.getPublicStatus(),
     });
+  });
+
+  const toPromptReply = (r: Record<string, unknown>) => ({
+    id: r.id as string,
+    authorId: r.author_id as string,
+    mediaType: r.media_type as 'photo' | 'video',
+    mediaUrl: r.media_url as string,
+    videoUrl: (r.video_url as string | null) ?? undefined,
+    timestamp: relativeTimeLabel(Number(r.created_at)),
+    createdAt: Number(r.created_at),
+  });
+
+  const toPromptAnswer = (r: Record<string, unknown>, viewerId: string, replies: Record<string, unknown>[]) => ({
+    ...toPromptReply(r),
+    durationSec: (r.duration_sec as number | null) ?? undefined,
+    isOwnPost: r.author_id === viewerId,
+    visualReplies: replies.map(toPromptReply),
   });
 
   // Fixes H3: Real persisted Daily Prompt answer endpoint (enforces 10-min expiry & 1 per user!)
@@ -1933,6 +1944,10 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       res.status(410).json({ error: 'The 10 minutes are up, so answers are closed' });
       return;
     }
+    if (prompt.id !== currentPrompt(db)?.id) {
+      res.status(410).json({ error: 'The next prompt has started, so this one is closed' });
+      return;
+    }
 
     const mediaType = req.body?.mediaType;
     if (mediaType !== 'photo' && mediaType !== 'video') {
@@ -1941,8 +1956,14 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     }
 
     const existing = db
-      .prepare('SELECT 1 FROM prompt_responses WHERE prompt_id = ? AND author_id = ?')
-      .get(prompt.id, req.user!.id);
+      .prepare('SELECT * FROM prompt_responses WHERE prompt_id = ? AND author_id = ?')
+      .get(prompt.id, req.user!.id) as Record<string, unknown> | undefined;
+    const sentKey = mediaType === 'video' ? req.body?.videoKey : req.body?.mediaKey;
+    const keptUrl = existing?.[mediaType === 'video' ? 'video_url' : 'media_url'];
+    if (existing && sentKey && keptUrl === `/media/${sentKey}`) {
+      res.json({ response: toPromptAnswer(existing, req.user!.id, []) }); // sent again: the phone got no answer
+      return;
+    }
     if (existing) {
       res.status(409).json({ error: 'You already answered today’s prompt' });
       return;
@@ -1988,20 +2009,8 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     markPromptSeen(db, req.user!.id);
     bus.publish('prompt.answers', { promptId: prompt.id, authorId: req.user!.id });
 
-    res.status(201).json({
-      response: {
-        id,
-        authorId: req.user!.id,
-        mediaType,
-        mediaUrl: resolvedMediaUrl,
-        videoUrl: videoRef.url ?? undefined,
-        durationSec: durationSec ?? undefined,
-        timestamp: 'Just now',
-        createdAt: now,
-        isOwnPost: true,
-        visualReplies: [],
-      },
-    });
+    const created = db.prepare('SELECT * FROM prompt_responses WHERE id = ?').get(id) as Record<string, unknown>;
+    res.status(201).json({ response: toPromptAnswer(created, req.user!.id, []) });
   });
 
   // Fixes H3 & M-P2-6: Real persisted ephemeral visual reply with rate limit!
@@ -2016,11 +2025,15 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       .prepare('SELECT id, prompt_id, author_id FROM prompt_responses WHERE id = ?')
       .get(responseId) as { id: string; prompt_id: string; author_id: string } | undefined;
     if (!parent) {
-      res.status(404).json({ error: 'Prompt answer not found' });
+      res.status(404).json({ error: "This answer isn't available any more." }); // such as one to an earlier prompt
       return;
     }
     if (!areConnected(db, req.user!.id, parent.author_id)) {
       res.status(403).json({ error: 'You are not connected with this friend' });
+      return;
+    }
+    if (isPromptLockedFor(db, req.user!.id)) {
+      res.status(403).json({ error: "Answer today's prompt first, then you can reply" });
       return;
     }
 
@@ -2030,18 +2043,9 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       return;
     }
 
-    const toReply = (r: Record<string, unknown>) => ({
-      id: r.id as string,
-      authorId: r.author_id as string,
-      mediaType: r.media_type as 'photo' | 'video',
-      mediaUrl: r.media_url as string,
-      videoUrl: (r.video_url as string | null) ?? undefined,
-      timestamp: relativeTimeLabel(Number(r.created_at)),
-      createdAt: Number(r.created_at),
-    });
     const sentBefore = findSentBefore('prompt_visual_replies', req);
     if (sentBefore) {
-      res.json({ reply: toReply(sentBefore) });
+      res.json({ reply: toPromptReply(sentBefore) });
       return;
     }
 
@@ -2090,7 +2094,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     }
 
     const created = db.prepare('SELECT * FROM prompt_visual_replies WHERE id = ?').get(id);
-    res.status(201).json({ reply: toReply(created as Record<string, unknown>) });
+    res.status(201).json({ reply: toPromptReply(created as Record<string, unknown>) });
   });
 
   // Fixes H2 & H3: Admin-only + cooldown + delegates to DailyPromptScheduler.triggerNow()!
@@ -2229,6 +2233,8 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
         if (ev.involves?.some((id) => !circleSet.has(id))) return false;
         if (ev.type === 'prompt.triggered' || ev.type === 'hub.update_ready') return true;
         if (ev.type.startsWith('hub.')) return isAdmin;
+        // `involves` is the friend who replied to an answer, or took the reply back
+        if (ev.type === 'prompt.answers' && ev.involves && isPromptLockedFor(db, myId)) return false;
         if (AUTHOR_EVENTS.has(ev.type)) {
           const authorId = typeof ev.payload?.authorId === 'string' ? ev.payload.authorId : '';
           return circleSet.has(authorId);
@@ -2342,6 +2348,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     clearInterval(healthTimer);
     clearInterval(cleanupTimer);
     promptScheduler.stop();
+    await clearingEarlierAnswers;
     await captions.stop();
     for (const v of pqcSessions.values()) {
       v.key.fill(0);
