@@ -6,7 +6,6 @@ import { bitsApi } from '../../src/api/client.ts';
 import { CapturePreview } from '../../src/components/CapturePreview.tsx';
 import { DailyPromptViewer } from '../../src/components/DailyPromptViewer.tsx';
 import { FeedCard } from '../../src/components/FeedCard.tsx';
-import { ProfileView } from '../../src/components/ProfileView.tsx';
 import { DailyPrompt, FeedPost, Friend } from '../../src/types.ts';
 import { pictureFit } from '../../src/utils/pictureShape.ts';
 import { setSoundChoice } from '../../src/utils/videoStage.ts';
@@ -311,38 +310,6 @@ describe('other full-screen places', () => {
     expect(audible()).toEqual([]);
   });
 
-  it('gives the profile lightbox the same shape rule and sound button', async () => {
-    const post = videoPost('clip');
-    vi.spyOn(bitsApi, 'getPostsBy').mockResolvedValue({
-      posts: [post],
-      nextCursor: null,
-      hasMore: false,
-      counts: { bits: 1, talk: 0 },
-    });
-    const { container } = render(
-      <ProfileView
-        profile={ROBIN}
-        friendsMap={FRIENDS}
-        isOwnProfile={false}
-        onSelectFriend={vi.fn()}
-        onShowToast={vi.fn()}
-      />
-    );
-    await settle();
-    fireEvent.click(container.querySelector('.grid button.protected-media')!);
-    await settle();
-    const el = videoOf(container, post.videoUrl!);
-    expect(playing.has(el)).toBe(true);
-    expect(el.muted).toBe(true);
-    fireEvent.click(screen.getByRole('button', { name: 'Turn sound on' }));
-    expect(el.muted).toBe(false);
-
-    Object.defineProperty(el, 'videoWidth', { value: 1280, configurable: true });
-    Object.defineProperty(el, 'videoHeight', { value: 960, configurable: true });
-    fireEvent(el, new Event('loadedmetadata'));
-    expect(fitOf(container)).toBe('full-width');
-  });
-
   const prompt: DailyPrompt = {
     id: 'p',
     question: 'What is in front of you?',
@@ -397,5 +364,21 @@ describe('other full-screen places', () => {
     fireEvent.click(screen.getByAltText('Reply from Robin'));
     await settle();
     expect([...playing]).toEqual([videoOf(container, '/media/reply.mp4')]);
+  });
+
+  it('gives a visual reply the same shape rule and sound button', async () => {
+    const { container } = render(viewer());
+    await settle();
+    fireEvent.click(screen.getByAltText('Reply from Robin'));
+    await settle();
+    const el = videoOf(container, '/media/reply.mp4');
+    Object.defineProperty(el, 'videoWidth', { value: 1280, configurable: true });
+    Object.defineProperty(el, 'videoHeight', { value: 960, configurable: true });
+    fireEvent(el, new Event('loadedmetadata'));
+    expect(el.closest('[data-fit]')?.getAttribute('data-fit')).toBe('full-width');
+
+    expect(el.muted).toBe(false);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Turn sound off' }).at(-1)!);
+    expect(el.muted).toBe(true);
   });
 });

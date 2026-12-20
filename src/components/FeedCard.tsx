@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { motion } from 'framer-motion';
+import { motion, useIsPresent } from 'framer-motion';
 import {
   ChevronDown,
   CornerDownRight,
@@ -52,7 +52,7 @@ const SecondLayerClip: React.FC<{ src: string; playing: boolean; filter?: string
 export const FeedCard: React.FC<FeedCardProps> = React.memo(({
   post,
   friendsMap,
-  isActive,
+  isActive: isActiveCard,
   covered = false,
   dockVisible,
   showSwipeHint = false,
@@ -62,6 +62,7 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
   onStartVideoReply,
   onShowToast,
 }) => {
+  const isActive = useIsPresent() && isActiveCard; // silent as soon as its screen starts closing
   const author = friendsMap[post.authorId];
   const isDiscussion = post.type === 'discussion';
   const activeVideoSrc = post.type === 'video' || post.type === 'video-reply' ? post.videoUrl : undefined;

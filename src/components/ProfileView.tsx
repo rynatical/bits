@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import { motion } from 'framer-motion';
 import {
   Check,
   ChevronLeft,
@@ -11,14 +11,11 @@ import {
   Pencil,
   Play,
   Settings,
-  Shield,
   Users,
-  X,
 } from 'lucide-react';
-import { Friend } from '../types';
+import { FeedPost, Friend } from '../types';
 import { AudioBubble, formatAudioTime } from './AudioBubble';
 import { Avatar } from './Avatar';
-import { MediaLightbox } from './MediaLightbox';
 import { playSoftTap } from '../utils/sound';
 import { useAuthorPosts } from '../utils/useAuthorPosts';
 
@@ -27,6 +24,9 @@ interface ProfileViewProps {
   friendsMap: Record<string, Friend>;
   isOwnProfile: boolean;
   onBack?: () => void;
+  /** The newest state of posts opened since; null once a post is gone. */
+  openedPosts?: Record<string, FeedPost | null>;
+  onOpenPost?: (post: FeedPost) => void;
   onSelectFriend: (friendId: string) => void;
   onOpenSettings?: () => void;
   /** Resolves to whether it was saved; the editor stays open if not. */
@@ -42,6 +42,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   profile,
   friendsMap,
   isOwnProfile,
+  openedPosts,
+  onOpenPost,
   onBack,
   onSelectFriend,
   onOpenSettings,
@@ -55,18 +57,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [bioDraft, setBioDraft] = useState('');
   const [vibeDraft, setVibeDraft] = useState('');
   const [saving, setSaving] = useState(false);
-  const [lightboxMedia, setLightboxMedia] = useState<{
-    url?: string;
-    proxyUrl?: string;
-    videoUrl?: string;
-    durationSec?: number;
-    caption?: string;
-    timestamp: string;
-  } | null>(null);
   // Ref instead of state to avoid 120Hz scroll re-renders (Fixes M-P2-2!)
   const lastScrollTopRef = useRef(0);
 
-  const { posts, counts, status, hasMore, loadMore } = useAuthorPosts(profile.id);
+  const { posts: loadedPosts, counts, status, hasMore, loadMore } = useAuthorPosts(profile.id);
+  const posts = loadedPosts.flatMap((p) => (openedPosts?.[p.id] === null ? [] : openedPosts?.[p.id] ?? p));
   const mediaPosts = posts.filter((p) => p.type !== 'discussion' && (p.mediaUrl || p.videoUrl));
   const discussionPosts = posts.filter((p) => p.type === 'discussion');
 
@@ -366,16 +361,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     whileTap={{ scale: 0.96 }}
                     onClick={() => {
                       playSoftTap();
-                      if (resolvedPhotoUrl || resolvedVideoUrl) {
-                        setLightboxMedia({
-                          url: resolvedPhotoUrl,
-                          proxyUrl: p.proxyDataUrl,
-                          videoUrl: isVid ? resolvedVideoUrl : undefined,
-                          durationSec: p.durationSec,
-                          caption: p.caption,
-                          timestamp: p.timestamp,
-                        });
-                      }
+                      onOpenPost?.(p);
                     }}
                     className="relative aspect-[4/5] rounded-[20px] overflow-hidden bg-[var(--bg-secondary)] border border-[var(--separator)] cursor-pointer protected-media text-left"
                   >
@@ -425,7 +411,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           ) : (
             <div className="space-y-2.5">
               {discussionPosts.map((p) => (
-                <div key={p.id} className="ios-card rounded-[22px] p-4 space-y-2">
+                <div key={p.id} className="relative ios-card rounded-[22px] p-4 space-y-2">
+                  <button
+                    type="button"
+                    aria-label={`Open: ${p.text || 'Voice memo'}`}
+                    onClick={() => {
+                      playSoftTap();
+                      onOpenPost?.(p);
+                    }}
+                    className="absolute inset-0 rounded-[22px] cursor-pointer"
+                  />
                   <div className="flex items-center justify-between text-[11.5px]">
                     <span className="inline-flex items-center gap-1 font-semibold text-[var(--warm-accent)]">
                       <MessageSquareText className="w-3.5 h-3.5" />
@@ -437,7 +432,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     <p className="text-[15px] leading-snug text-[var(--label-primary)]">{p.text}</p>
                   )}
                   {p.voiceMemo?.audioUrl ? (
-                    <div className="pt-0.5">
+                    <div className="relative pt-0.5">
                       <AudioBubble
                         audioUrl={p.voiceMemo.audioUrl}
                         durationSec={p.voiceMemo.durationSec}
@@ -491,75 +486,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </div>
         ) : null}
       </div>
-
-      {/* Full-screen photo or video opened from the grid */}
-      <AnimatePresence>
-        {lightboxMedia && (
-          <MediaLightbox
-            photoUrl={lightboxMedia.url}
-            proxyUrl={lightboxMedia.proxyUrl}
-            videoUrl={lightboxMedia.videoUrl}
-            durationSec={lightboxMedia.durationSec}
-            alt={lightboxMedia.caption ?? ''}
-            onClose={() => setLightboxMedia(null)}
-            header={
-              <>
-                <span className="text-[13px] font-medium text-white/90 truncate">
-                  {profile.name} · {lightboxMedia.timestamp}
-                </span>
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (isOwnProfile) {
-                        const a = document.createElement('a');
-                        const targetHref = lightboxMedia.videoUrl ?? lightboxMedia.url;
-                        if (targetHref) {
-                          a.href = targetHref;
-                          a.download = `bits-original${targetHref.match(/\.[a-z0-9]+$/i)?.[0] ?? ''}`;
-                          a.click();
-                          onShowToast(
-                            lightboxMedia.videoUrl ? 'Saved your original video' : 'Saved your original photo'
-                          );
-                        }
-                      } else {
-                        onShowToast(`Protected · Only ${profile.firstName} can save this`);
-                      }
-                    }}
-                    className="h-8 px-3 rounded-full media-glass-btn text-white text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer"
-                  >
-                    {isOwnProfile ? (
-                      <>
-                        <Download className="w-3.5 h-3.5" />
-                        Save
-                      </>
-                    ) : (
-                      <>
-                        <Shield className="w-3.5 h-3.5" />
-                        Protected
-                      </>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setLightboxMedia(null)}
-                    aria-label="Close"
-                    className="w-8 h-8 rounded-full media-glass-btn text-white flex items-center justify-center cursor-pointer"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-              </>
-            }
-            footer={
-              lightboxMedia.caption && (
-                <p className="text-[14.5px] text-white/90 text-center">{lightboxMedia.caption}</p>
-              )
-            }
-          />
-        )}
-      </AnimatePresence>
     </div>
   );
 };
