@@ -9,6 +9,7 @@ import { CommentRow } from './CommentRow';
 import { useAskBeforeLeaving } from './DiscardDialog';
 import { CharactersLeft, LoadFailed } from './FormParts';
 import { GifKeyboardDrawer } from './GifKeyboardDrawer';
+import { SheetGuard } from './Guard';
 import { PullToRefresh, RefreshTitle } from './PullToRefresh';
 import { SendStatus } from './SendStatus';
 import { useBackLayer } from '../utils/backStack';
@@ -486,10 +487,12 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
         {/* In-App Official GIPHY/KLIPY GIF Keyboard Drawer */}
         <AnimatePresence>
           {showGifDrawer && (
-            <GifKeyboardDrawer
-              onSelectGif={(gif) => void sendGif(gif)}
-              onClose={() => setShowGifDrawer(false)}
-            />
+            <SheetGuard onClose={() => setShowGifDrawer(false)}>
+              <GifKeyboardDrawer
+                onSelectGif={(gif) => void sendGif(gif)}
+                onClose={() => setShowGifDrawer(false)}
+              />
+            </SheetGuard>
           )}
         </AnimatePresence>
 
@@ -627,13 +630,15 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
       {question}
       <AnimatePresence>
         {menuFor && postId && (
-          <CommentMenu
-            postId={postId}
-            comment={menuFor}
-            myId={resolvedAuthorId}
-            onClose={() => setMenuFor(null)}
-            onDeleted={(id, count) => onDeleted?.(id, count)}
-          />
+          <SheetGuard onClose={() => setMenuFor(null)}>
+            <CommentMenu
+              postId={postId}
+              comment={menuFor}
+              myId={resolvedAuthorId}
+              onClose={() => setMenuFor(null)}
+              onDeleted={(id, count) => onDeleted?.(id, count)}
+            />
+          </SheetGuard>
         )}
       </AnimatePresence>
     </motion.div>

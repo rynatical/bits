@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readdirSync, readFileSync } from 'node:fs';
 import React, { act } from 'react';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MotionGlobalConfig } from 'framer-motion';
@@ -112,6 +113,41 @@ describe('when one thing cannot be drawn', () => {
     expect(screen.queryByText(/can't be shown/)).toBeNull();
     await openComments();
     expect(screen.getByPlaceholderText(/Add a comment/i)).toHaveValue('Half a thought');
+  });
+});
+
+describe('every screen, sheet and menu', () => {
+  const source = (file: string) => readFileSync(`src/${file}`, 'utf8');
+  const components = readdirSync('src/components')
+    .filter((file) => file.endsWith('.tsx'))
+    .map((file) => file.slice(0, -4));
+  /** Not a thing of their own, so what they are part of has the guard. */
+  const without = [
+    ...['Sheet', 'ItemMenu', 'ConfirmDialog', 'DiscardDialog', 'Guard'], // what the others are made of
+    ...['CaptureStage', 'AuthenticityModal'], // the camera page of ComposeSheet
+    'EditPostSheet', // takes the place of PostMenu
+    ...['AuthView', 'LandingPage', 'NfcInviteView'], // alone on the screen: the guard around the app is theirs
+  ];
+  const layers = components
+    .filter((name) => !without.includes(name))
+    .filter(
+      (name) =>
+        /(Sheet|Menu|View|Viewer|Page|Tab|Card|Drawer|Lightbox|Modal)$/.test(name) ||
+        /useBackLayer\(|<(BackLayer|Sheet|ItemMenu)\b/.test(source(`components/${name}.tsx`))
+    );
+
+  it('has an error screen of its own: from guarded.tsx, or with a SheetGuard right around it', () => {
+    expect(layers.length).toBeGreaterThan(15);
+    const bare = ['App.tsx', ...components.filter((c) => c !== 'guarded').map((c) => `components/${c}.tsx`)].flatMap((file) => {
+      const text = source(file);
+      const fromList = /import \{([^}]*)\} from '\.\/(?:components\/)?guarded'/.exec(text)?.[1].split(/[\s,]+/) ?? [];
+      const count = (pattern: string) => (text.match(new RegExp(pattern, 'g')) ?? []).length;
+      return layers
+        .filter((name) => !fromList.includes(name))
+        .filter((name) => count(`<${name}\\b`) > count(`<SheetGuard\\b(?:=>|[^>])*>\\s*<${name}\\b`))
+        .map((name) => `${file} shows ${name} without a guard`);
+    });
+    expect(bare).toEqual([]);
   });
 });
 
