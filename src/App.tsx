@@ -28,6 +28,7 @@ import {
   CommentsSheet,
   ComposeSheet,
   DailyPromptViewer,
+  EditAvatarSheet,
   FeedCard,
   FriendMenu,
   NfcConnectSheet,
@@ -260,6 +261,7 @@ export function App() {
   /** New entries in the activity list */
   const [unread, setUnread] = useState(0);
   const [showSettingsSheet, setShowSettingsSheet] = useState(false);
+  const [showAvatarSheet, setShowAvatarSheet] = useState(false);
   const [composeContext, setComposeContext] = useState<ComposeContext | null>(null);
   const [studioSession, setStudioSession] = useState<StudioSession | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -532,6 +534,7 @@ export function App() {
     setShowActivity(false);
     setShowAccount(false);
     setShowSettingsSheet(false);
+    setShowAvatarSheet(false);
     setMenu(null);
     setUnread(0);
     setComposeContext(null);
@@ -1258,6 +1261,12 @@ export function App() {
     }
   };
 
+  const handleAvatarSaved = (user: ApiUser) => {
+    showOwnProfile(user);
+    setShowAvatarSheet(false);
+    showToast(user.avatarUrl ? 'Profile picture saved' : 'Profile picture removed');
+  };
+
   const handleUpdateNotifPrefs = async (patch: Partial<NotificationPrefs>) => {
     const before = notifPrefs;
     setNotifPrefs({ ...before, ...patch });
@@ -1335,6 +1344,7 @@ export function App() {
     Boolean(menuPost ?? menuFriend) ||
     composeContext !== null ||
     showSettingsSheet ||
+    showAvatarSheet ||
     promptCaptureCtx !== null ||
     commentsPostId !== null;
 
@@ -1757,6 +1767,7 @@ export function App() {
                 onOpenActivity={() => setShowActivity(true)}
                 unread={unread}
                 onRefresh={() => loadCircle(currentUser)}
+                onEditAvatar={() => setShowAvatarSheet(true)}
                 onUpdateProfile={handleUpdateOwnProfile}
                 onExportAllData={() => void handleExportAllData()}
                 onShowToast={showToast}
@@ -1882,6 +1893,7 @@ export function App() {
                   onBack={() => closeScreen(screen.key)}
                   onOpenMenu={() => setMenu({ friendId: screen.friendId })}
                   onRefresh={() => loadCircle(currentUser)}
+                  onEditAvatar={() => setShowAvatarSheet(true)}
                   onSelectFriend={handleSelectFriend}
                   onShowToast={showToast}
                 />
@@ -2063,6 +2075,14 @@ export function App() {
                 showToast('Your account was deleted');
               }}
               onShowToast={showToast}
+            />
+          )}
+          {showAvatarSheet && (
+            <EditAvatarSheet
+              key="avatar"
+              person={you}
+              onClose={() => setShowAvatarSheet(false)}
+              onSaved={handleAvatarSaved}
             />
           )}
         </AnimatePresence>

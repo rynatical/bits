@@ -70,7 +70,8 @@ export function openBitsDatabase(dataDir: string): DatabaseSync {
       recovery_code_hash TEXT NOT NULL,
       role TEXT NOT NULL DEFAULT 'member',
       notif_prefs_json TEXT NOT NULL,
-      created_at INTEGER NOT NULL
+      created_at INTEGER NOT NULL,
+      avatar_key TEXT -- media_objects key of the profile picture; NULL shows initials
     );
 
     CREATE TABLE IF NOT EXISTS sessions (
@@ -139,7 +140,8 @@ export function openBitsDatabase(dataDir: string): DatabaseSync {
       mime_type TEXT NOT NULL,
       auth_source TEXT NOT NULL,
       size_bytes INTEGER NOT NULL,
-      created_at INTEGER NOT NULL
+      created_at INTEGER NOT NULL,
+      client_id TEXT -- made up by the phone for one save of a profile picture, to recognise it by
     );
     CREATE INDEX IF NOT EXISTS idx_media_owner ON media_objects(owner_id);
 
@@ -290,15 +292,17 @@ export function openBitsDatabase(dataDir: string): DatabaseSync {
   if (!referralColumns.some((c) => c.name === 'claim_token_hash')) {
     db.exec('ALTER TABLE waitlist_referrals ADD COLUMN claim_token_hash TEXT;');
   }
-  addEverydayColumns(db);
+  addNewColumns(db);
 
-  db.exec('PRAGMA user_version = 4;');
+  db.exec('PRAGMA user_version = 6;'); // 5 was two different things while this was being built
   return db;
 }
 
 /** Columns added after version 4. Each is added only when missing, so this may run on every start. */
-function addEverydayColumns(db: DatabaseSync) {
+function addNewColumns(db: DatabaseSync) {
   const added: Array<[table: string, column: string, type: string]> = [
+    ['users', 'avatar_key', 'TEXT'],
+    ['media_objects', 'client_id', 'TEXT'],
     ['posts', 'edited_at', 'INTEGER'],
     // Made up by the phone for one send, so that repeating the send does not post twice
     ['posts', 'client_id', 'TEXT'],

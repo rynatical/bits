@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
 import { CheckCircle2, Loader2 } from 'lucide-react';
 import { bitsApi, BitsApiError } from '../api/client';
+import { Avatar } from './Avatar';
 import { BitsWordmark } from './BitsLogos';
 import { playNfcSuccessChime, playSoftTap } from '../utils/sound';
 import { readWaitlistClaim, saveWaitlistClaim } from '../utils/waitlistClaim';
@@ -12,6 +13,7 @@ interface Inviter {
   displayName: string;
   initials: string;
   avatarGradient: string;
+  avatarUrl?: string;
 }
 
 interface NfcInviteViewProps {
@@ -46,14 +48,8 @@ const secondButton =
 const heading = 'font-display text-[22px] font-bold leading-tight text-balance [overflow-wrap:anywhere]';
 const paragraph = 'text-[14px] leading-relaxed text-[var(--label-secondary)]';
 
-const Avatar: React.FC<{ inviter: Inviter }> = ({ inviter }) => (
-  <span
-    className="w-20 h-20 mx-auto rounded-full flex items-center justify-center text-[24px] font-bold text-white shadow-lg"
-    style={{ background: inviter.avatarGradient }}
-    aria-hidden
-  >
-    {inviter.initials}
-  </span>
+const Picture: React.FC<{ inviter: Inviter }> = ({ inviter }) => (
+  <Avatar friend={{ ...inviter, name: inviter.displayName }} size="xl" className="mx-auto" />
 );
 
 /** For people on an iPhone who would rather have an app from the App Store. Nobody needs this to get in. */
@@ -238,13 +234,13 @@ export const NfcInviteView: React.FC<NfcInviteViewProps> = ({
           </>
         ) : isOver ? (
           <>
-            <Avatar inviter={inviter} />
+            <Picture inviter={inviter} />
             <h2 className={heading}>You and {inviter.displayName} are already friends</h2>
             {goToBits}
           </>
         ) : myId !== null ? (
           <>
-            <Avatar inviter={inviter} />
+            <Picture inviter={inviter} />
             <div className="space-y-2">
               <h2 className={heading}>{inviter.displayName} wants to be friends on bits</h2>
               <p className={paragraph}>Friends see each other&apos;s posts. Nobody else does.</p>
@@ -263,7 +259,7 @@ export const NfcInviteView: React.FC<NfcInviteViewProps> = ({
           </>
         ) : (
           <>
-            <Avatar inviter={inviter} />
+            <Picture inviter={inviter} />
             <div className="space-y-2">
               <h2 className={heading}>{inviter.displayName} invited you to bits</h2>
               <p className={paragraph}>

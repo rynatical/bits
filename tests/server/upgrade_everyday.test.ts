@@ -74,7 +74,7 @@ describe('Upgrading a database people already use', () => {
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bits-upgrade-'));
     const db = new DatabaseSync(path.join(dir, 'bits.db'));
-    db.exec(V4);
+    db.exec(`PRAGMA synchronous = OFF; BEGIN; ${V4} COMMIT;`); // in one go, or a busy disk takes many seconds
     for (const person of ['a', 'b']) {
       db.prepare("INSERT INTO sessions VALUES (?, ?, 'Mozilla/5.0 (iPhone; CPU', 1, ?, 1)").run(
         hashSessionToken(`token-${person}`),

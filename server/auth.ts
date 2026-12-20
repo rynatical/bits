@@ -130,6 +130,7 @@ export interface SessionUserRow {
   bio: string;
   current_vibe: string;
   avatar_gradient: string;
+  avatar_key: string | null;
   role: string;
   notif_prefs_json: string;
   created_at: number;
@@ -145,7 +146,7 @@ export function getAuthenticatedUser(db: DatabaseSync, req: Request): SessionUse
   const now = Date.now();
   const row = db
     .prepare(
-      `SELECT u.id, u.handle, u.display_name, u.bio, u.current_vibe, u.avatar_gradient,
+      `SELECT u.id, u.handle, u.display_name, u.bio, u.current_vibe, u.avatar_gradient, u.avatar_key,
               u.role, u.notif_prefs_json, u.created_at, s.expires_at AS session_expires_at
        FROM sessions s
        JOIN users u ON u.id = s.user_id

@@ -15,11 +15,14 @@ export class BitsApiError extends Error {
   status: number;
   code?: string;
   reason?: string;
-  constructor(message: string, status: number, code?: string, reason?: string) {
+  /** The message is the server's own, not something in front of it or this app. */
+  fromBits: boolean;
+  constructor(message: string, status: number, code?: string, reason?: string, fromBits = false) {
     super(message);
     this.status = status;
     this.code = code;
     this.reason = reason;
+    this.fromBits = fromBits;
   }
 }
 
@@ -45,12 +48,14 @@ async function readJson<T>(res: Response): Promise<T> {
     }
   }
   if (!res.ok) {
+    // A plain 500 is a fault nobody planned for: its text is for the log, not for a person
+    const fromBits = isBitsApp && typeof parsed.error === 'string' && res.status !== 500;
     throw new BitsApiError(
-      // A plain 500 is a fault nobody planned for: its text is for the log, not for a person
-      typeof parsed.error === 'string' && res.status !== 500 ? parsed.error : WENT_WRONG,
+      fromBits ? (parsed.error as string) : WENT_WRONG,
       res.status,
       typeof parsed.code === 'string' ? parsed.code : undefined,
-      typeof parsed.reason === 'string' ? parsed.reason : undefined
+      typeof parsed.reason === 'string' ? parsed.reason : undefined,
+      fromBits
     );
   }
   return parsed as T;
@@ -106,8 +111,16 @@ export interface ApiUser {
   bio: string;
   currentVibe?: string;
   avatarGradient: string;
+  avatarUrl?: string;
   role: string;
   notifPrefs?: NotificationPrefs;
+}
+
+/** You, with the profile picture the server has now. */
+export interface AvatarAnswer {
+  user: ApiUser;
+  /** The id a phone made up for the save this picture came from. */
+  saveId?: string;
 }
 
 export function apiUserToFriend(u: ApiUser, isYou = false): Friend {
@@ -120,6 +133,7 @@ export function apiUserToFriend(u: ApiUser, isYou = false): Friend {
     bio: u.bio || '',
     currentVibe: u.currentVibe,
     avatarGradient: u.avatarGradient,
+    avatarUrl: u.avatarUrl,
     metViaNfcDate: '',
     mutualFriendIds: [],
     role: u.role,
@@ -157,6 +171,16 @@ export const bitsApi = {
   logout: () => apiFetch<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
   updateProfile: (body: { displayName?: string; bio?: string; currentVibe?: string }) =>
     apiFetch<{ user: ApiUser }>('/api/profile', { method: 'PATCH', body: JSON.stringify(body) }),
+  getAvatar: () => apiFetch<AvatarAnswer>('/api/profile/avatar', { cache: 'no-store' }),
+  setAvatar: (jpeg: Blob, saveId: string, signal?: AbortSignal) =>
+    apiFetch<AvatarAnswer>('/api/profile/avatar', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'image/jpeg', 'X-Bits-Save-Id': saveId },
+      body: jpeg,
+      signal,
+    }),
+  removeAvatar: (signal?: AbortSignal) =>
+    apiFetch<AvatarAnswer>('/api/profile/avatar', { method: 'DELETE', signal }),
 
   // Circle & NFC
   getCircle: () =>
@@ -175,7 +199,14 @@ export const bitsApi = {
     apiFetch<{
       code: string;
       label: string;
-      inviter: { id: string; handle: string; displayName: string; initials: string; avatarGradient: string };
+      inviter: {
+        id: string;
+        handle: string;
+        displayName: string;
+        initials: string;
+        avatarGradient: string;
+        avatarUrl?: string;
+      };
     }>(`/api/nfc/invites/${encodeURIComponent(code)}`),
   acceptNfcInvite: (code: string) =>
     apiFetch<{ ok: boolean; connectedWith: { id: string; handle: string; displayName: string } }>(

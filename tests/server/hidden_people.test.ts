@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { jpeg } from './helpers.ts';
 import { holdNext, PASSWORD, Person, World } from './world.ts';
 
 /** Ways to write @quillon that people use, or that somebody might try. */
@@ -203,16 +204,17 @@ describe('People outside your circle', () => {
       [name, who]: [string, Person | null],
       route: string,
       fill: Record<string, string> = {},
-      body?: object,
+      body?: object | Buffer,
       query = ''
     ) => {
       asked.add(route);
       const [method, path] = route.split(' ');
       const url = path.replace(/:(\w+)/g, (_, key: string) => fill[key]) + query;
       const req = w.call(who, method.toLowerCase() as 'get', url);
+      if (Buffer.isBuffer(body)) req.set('Content-Type', 'image/jpeg');
       const res = await (body ? req.send(body) : req);
       const isJson = String(res.headers['content-type']).includes('json');
-      const answer = isJson ? res.body : [res.text ?? ''];
+      const answer = isJson ? res.body : [Buffer.isBuffer(res.body) ? res.body.toString('latin1') : res.text ?? ''];
       for (const leak of [...traces(answer), ...stringsIn(answer).filter((text) => his.some((id) => text.includes(id)))]) found.push(`${name}: ${route}${query}: ${leak}`);
       return res;
     };
@@ -228,7 +230,13 @@ describe('People outside your circle', () => {
     const bensAnswer = await w.answer(w.ben, promptId);
     const quillsReply = await w.replyToAnswer(quill, bensAnswer.id);
     const quillsInvite = await w.invite(quill, 'From @quillon');
-    his.push(photo, quillsPost, quillsAnswer.id, quillsAnswer.mediaKey, quillsReply.id, quillsReply.mediaKey, quillsInvite);
+    const setPicture = async (who: Person, note: string): Promise<string> =>
+      (await w.call(who, 'put', '/api/profile/avatar').set('Content-Type', 'image/jpeg').send(jpeg({ note })).expect(200)).body
+        .user.avatarUrl;
+    const quillsFace = (await setPicture(quill, 'the face of Quillon')).replace('/media/', '');
+    expect((await w.call(w.ben, 'get', '/api/circle').expect(200)).text).toContain(quillsFace); // his friend does see it
+    await setPicture(w.ben, 'Ben');
+    his.push(quillsFace, photo, quillsPost, quillsAnswer.id, quillsAnswer.mediaKey, quillsReply.id, quillsReply.mediaKey, quillsInvite);
 
     // Ben writes about him in every field there is, and goes by a name with his handle in it
     await w
@@ -308,6 +316,11 @@ describe('People outside your circle', () => {
       await ask(person, 'POST /api/posts', {}, { type: 'video-reply', replyingToPostId: quillsPost });
       await ask(person, 'POST /api/posts', {}, { type: 'photo', mediaKey: photo });
       await ask(person, 'GET /media/:mediaKey', { mediaKey: photo });
+      await ask(person, 'GET /media/:mediaKey', { mediaKey: quillsFace });
+      await ask(person, 'PUT /api/profile/avatar', {}, jpeg({ note: 'me' }));
+      await ask(person, 'GET /api/profile/avatar');
+      await ask(person, 'DELETE /api/profile/avatar');
+      await ask(person, 'GET /api/nfc/invites/:code/avatar', { code: invite });
       await ask(person, 'POST /api/media/upload', {}, { kind: 'photo', mimeType: 'image/png', dataBase64: 'AAAA' });
       if (who) expect(await askAboutThePrompt(person)).toMatchObject({ locked: true, answeredBy: [w.ben.id], responses: [] });
       else await askAboutThePrompt(person);
