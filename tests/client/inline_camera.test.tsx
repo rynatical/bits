@@ -329,6 +329,29 @@ describe('recording in the app', () => {
     expect(screen.getByRole('button', { name: 'Open phone camera' })).toBeInTheDocument();
   });
 
+  it('shows the heading above its own messages, also without a camera, and clears it away while recording', async () => {
+    getUserMedia.mockImplementation(async (c: MediaStreamConstraints) => {
+      if (c.audio) throw new DOMException('denied', 'NotAllowedError');
+      return stream(false);
+    });
+    const heading = <h3>What is in front of you?</h3>;
+    const { container, unmount } = render(viewfinder({ heading }));
+    await pictureArrives(container);
+    const before = (a: HTMLElement, b: HTMLElement) =>
+      Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(before(screen.getByText('What is in front of you?'), screen.getByText(/Microphone is off/))).toBe(true);
+
+    tap('Record video');
+    expect(screen.queryByText('What is in front of you?')).toBeNull();
+    expect(screen.getByText(/Microphone is off/)).toBeInTheDocument();
+    unmount();
+
+    getUserMedia.mockRejectedValue(new DOMException('denied', 'NotAllowedError'));
+    render(viewfinder({ heading }));
+    const reason = await screen.findByText(/Allow it in your browser settings/);
+    expect(before(screen.getByText('What is in front of you?'), reason)).toBe(true);
+  });
+
   it('does not end a recording on the second half of a double tap', async () => {
     getUserMedia.mockResolvedValue(stream(true));
     const onCapture = vi.fn();
