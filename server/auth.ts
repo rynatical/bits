@@ -64,8 +64,31 @@ export function generateRecoveryCode(): string {
     .join('')}-${chars.slice(12, 16).join('')}`;
 }
 
+const RECOVERY_PATTERNS = [
+  // Dashed (ASCII or Unicode dashes, optional spaces around dashes), e.g. BITS-ABCD-EFGH-JKLM-NPQR
+  /(?<![A-Z0-9])BITS(?:\s*[-\u2010-\u2015\u2212]\s*[A-HJ-NP-Z2-9]{4}){4}(?![A-Z0-9])/i,
+  // Missing some or all dashes (no spaces inside), e.g. BITSABCDEFGHJKLMNPQR
+  /(?<![A-Z0-9])BITS(?:[-\u2010-\u2015\u2212]?[A-HJ-NP-Z2-9]){16}(?![A-Z0-9])/i,
+  // Space- or mixed-separated 4-char groups, e.g. BITS ABCD EFGH JKLM NPQR
+  /(?<![A-Z0-9])BITS(?:[\s-\u2010-\u2015\u2212]+[A-HJ-NP-Z2-9]{4}){4}(?![A-Z0-9])/i,
+];
+const BARE_RECOVERY_RE = /^(?:[A-HJ-NP-Z2-9]{4}[\s-\u2010-\u2015\u2212]*){3}[A-HJ-NP-Z2-9]{4}$/i;
+
 export function normalizeRecoveryCode(raw: string): string {
-  return raw.trim().toUpperCase().replace(/\s+/g, '');
+  const format = (chars: string) =>
+    `BITS-${chars.slice(0, 4)}-${chars.slice(4, 8)}-${chars.slice(8, 12)}-${chars.slice(12, 16)}`;
+  for (const pattern of RECOVERY_PATTERNS) {
+    const match = pattern.exec(raw);
+    if (match) {
+      const chars = match[0].toUpperCase().replace(/[^A-Z0-9]/g, '').slice(4);
+      return format(chars);
+    }
+  }
+  const trimmed = raw.trim();
+  if (BARE_RECOVERY_RE.test(trimmed)) {
+    return format(trimmed.toUpperCase().replace(/[^A-Z0-9]/g, ''));
+  }
+  return trimmed.toUpperCase().replace(/\s+/g, '');
 }
 
 /** Hashes of what gets somebody back in: the code in use, and a new one until they say that they saved it. */

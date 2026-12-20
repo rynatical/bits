@@ -155,6 +155,18 @@ describe('Words that were deleted', () => {
     expect([key.length > 30, inDatabase(key), w.onDisk(key)]).toEqual([true, false, false]);
   });
 
+  it('nor the name of a picture whose file was busy when deleted, once it is removed later', async () => {
+    const old = await putPicture(w.ben, 'busy-old');
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const unlink = vi.spyOn(fs.promises, 'unlink').mockRejectedValue(Object.assign(new Error('busy'), { code: 'EBUSY' }));
+    await w.call(w.ben, 'delete', '/api/profile/avatar').expect(200);
+    expect([inDatabase(old), w.onDisk(old)]).toEqual([true, true]);
+
+    unlink.mockRestore();
+    await restart();
+    await vi.waitFor(() => expect([inDatabase(old), w.onDisk(old)]).toEqual([false, false]));
+  });
+
   it('go also while a backup reads the database, then a little later, and nobody waits for it', async () => {
     const words = secret();
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });

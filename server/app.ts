@@ -56,7 +56,7 @@ import {
   orderedPair,
   parseNotifPrefs,
 } from './db.ts';
-import { mountDeletionRoutes, queueRemoval, removeQueuedFiles } from './deletion.ts';
+import { discardMedia, mountDeletionRoutes, removeQueuedFiles } from './deletion.ts';
 import { kindAndPlace, kindOf, routeOf } from './errorLog.ts';
 import { inviteIsFromBeforeRemoval, mountFriendRoutes, openClaims } from './friends.ts';
 import { announcePost, mountNewPostRoutes, postsOffFor } from './newPosts.ts';
@@ -1458,12 +1458,14 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       return;
     }
 
+    let stored: string | undefined;
     try {
       const saved = await storage.saveVerifiedMedia(raw, mimeType, kind);
+      stored = saved.mediaKey;
       // Saving takes a moment, in which the account can be deleted or this device signed out
       if (!isStillSignedIn(db, req)) {
-        queueRemoval(db, saved.mediaKey);
-        await removeQueuedFiles(db, storage, [saved.mediaKey]);
+        stored = undefined;
+        await discardMedia(db, storage, saved.mediaKey);
         res.status(401).json({ error: 'Authentication required' });
         return;
       }
@@ -1479,6 +1481,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
         saved.sizeBytes,
         Date.now()
       );
+      stored = undefined;
 
       res.status(201).json({
         mediaKey: saved.mediaKey,
@@ -1490,6 +1493,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     } catch (err: unknown) {
       const { statusCode, message } = err as { statusCode?: number; message?: string };
       if (!statusCode) console.error(`[bits] ${routeOf(req)}: 500 ${kindAndPlace(err)}`);
+      if (stored) await discardMedia(db, storage, stored);
       res.status(statusCode ?? 500).json({ error: statusCode ? message : 'The upload did not work. Please try again.' });
     }
   });

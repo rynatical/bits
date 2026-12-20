@@ -4,6 +4,7 @@ import path from 'node:path';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createBitsServer, BitsServerInstance } from '../../server/app.ts';
+import { normalizeRecoveryCode } from '../../server/auth.ts';
 import { registerUnconnected } from './helpers.ts';
 
 describe('Auth, Recovery Code, Forgot Password & NFC Non-Account Onboarding', () => {
@@ -261,5 +262,72 @@ describe('Auth, Recovery Code, Forgot Password & NFC Non-Account Onboarding', ()
       .expect(200);
     expect(adminListAfter.body.pendingCount).toBe(0);
     expect(adminListAfter.body.entries[0].status).toBe('joined');
+  });
+
+  describe('normalizeRecoveryCode (pasted notes, lowercase, missing dashes)', () => {
+    it('extracts and canonicalizes a BITS recovery code from pasted text, lowercase, or missing dashes', () => {
+      const want = 'BITS-ABCD-EFGH-JKLM-NPQR';
+      expect(normalizeRecoveryCode('BITS-ABCD-EFGH-JKLM-NPQR')).toBe(want);
+      expect(normalizeRecoveryCode('bits-abcd-efgh-jklm-npqr')).toBe(want);
+      expect(normalizeRecoveryCode('bits recovery code (@name): BITS-ABCD-EFGH-JKLM-NPQR')).toBe(want);
+      expect(normalizeRecoveryCode('  bits recovery code (@name): bits-abcd-efgh-jklm-npqr \n')).toBe(want);
+      expect(normalizeRecoveryCode('bits recovery code (@bits23456789abcdefgh): BITS-ABCD-EFGH-JKLM-NPQR')).toBe(want);
+      expect(normalizeRecoveryCode('bits recovery code for alice: BITS-ABCD-EFGH-JKLM-NPQR.')).toBe(want);
+      expect(normalizeRecoveryCode('BITSABCDEFGHJKLMNPQR')).toBe(want);
+      expect(normalizeRecoveryCode('bitsabcdefghjklmnpqr')).toBe(want);
+      expect(normalizeRecoveryCode('bits recovery code (@name): BITSABCDEFGHJKLMNPQR')).toBe(want);
+      expect(normalizeRecoveryCode('BITS ABCD EFGH JKLM NPQR')).toBe(want);
+      expect(normalizeRecoveryCode('bits recovery code (@name): bits abcd efgh jklm npqr')).toBe(want);
+      expect(normalizeRecoveryCode('BITS–ABCD–EFGH–JKLM–NPQR')).toBe(want);
+      expect(normalizeRecoveryCode('ABCD-EFGH-JKLM-NPQR')).toBe(want);
+      expect(normalizeRecoveryCode('abcdefghjklmnpqr')).toBe(want);
+      // Invalid or mangled codes are NOT falsely extracted
+      expect(normalizeRecoveryCode('MYBITS-ABCD-EFGH-JKLM-NPQR')).toBe('MYBITS-ABCD-EFGH-JKLM-NPQR');
+      expect(normalizeRecoveryCode('BITS-ABCD-EFGH-JKLM-NPQRX')).toBe('BITS-ABCD-EFGH-JKLM-NPQRX');
+      expect(normalizeRecoveryCode('   ')).toBe('');
+    });
+
+    it('accepts pasted notes, lowercase, and dashless codes on /api/auth/recovery-code/saved and /api/auth/recover', async () => {
+      const reg = await request(srv.app)
+        .post('/api/auth/register')
+        .send({ handle: 'maya', displayName: 'Maya', password: 'MayaPassword123!' })
+        .expect(201);
+      const cookies = reg.headers['set-cookie'];
+
+      // Generate a new recovery code and confirm it using the "Copy Code for Notes" pasted text
+      const made = await request(srv.app)
+        .post('/api/auth/recovery-code')
+        .set('Cookie', cookies)
+        .send({ password: 'MayaPassword123!' })
+        .expect(200);
+      const code1: string = made.body.recoveryCode;
+
+      await request(srv.app)
+        .post('/api/auth/recovery-code/saved')
+        .set('Cookie', cookies)
+        .send({ recoveryCode: `bits recovery code (@maya): ${code1.toLowerCase()}` })
+        .expect(200);
+
+      // Recover using pasted "Copy Code for Notes" format
+      const rec1 = await request(srv.app)
+        .post('/api/auth/recover')
+        .send({
+          handle: 'maya',
+          recoveryCode: `bits recovery code (@maya): ${code1}`,
+          newPassword: 'NextPassword456!',
+        })
+        .expect(200);
+      const code2: string = rec1.body.recoveryCode;
+
+      // Recover again using lowercase code without dashes
+      await request(srv.app)
+        .post('/api/auth/recover')
+        .send({
+          handle: 'maya',
+          recoveryCode: code2.replace(/-/g, '').toLowerCase(),
+          newPassword: 'ThirdPassword789!',
+        })
+        .expect(200);
+    });
   });
 });

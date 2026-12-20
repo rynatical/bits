@@ -13,6 +13,7 @@ describe('When a profile picture has to go', () => {
     w = await World.create();
   });
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     return w.close();
   });
@@ -164,8 +165,15 @@ describe('When a profile picture has to go', () => {
       const all = async () =>
         Promise.all([put(copy), w.call(copy, 'delete', '/api/profile/avatar'), w.call(copy, 'get', '/api/profile/avatar'), w.call(copy, 'get', `/media/${key}`)]);
       for (const res of await all()) expect([res.status, res.body]).toEqual(oneMoment);
-      expect(await pictureOf(phone)).toBe(`/media/${key}`); // the new cookie is in use, so the old one is nothing
-      for (const res of await all()) expect([res.status, res.body]).toEqual([401, { error: 'Authentication required' }]);
+      expect(await pictureOf(phone)).toBe(`/media/${key}`); // the new cookie is in use, so the old one opens nothing
+      // For a minute after the change, 409 keeps late in-flight requests from signing this phone out; after that, 401
+      const me = await w.call(copy, 'get', '/api/auth/me');
+      expect([me.status, me.body]).toEqual(oneMoment);
+      for (const res of await all()) expect([res.status, res.body]).toEqual(oneMoment);
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 61_000 });
+      for (const res of [...(await all()), await w.call(copy, 'get', '/api/auth/me')]) {
+        expect([res.status, res.body]).toEqual([401, { error: 'Authentication required' }]);
+      }
       await request(w.srv.app).get(`/api/nfc/invites/${link}/avatar`).expect(404);
       expect(inMedia()).toEqual([key]);
     });

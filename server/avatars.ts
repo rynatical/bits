@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import express, { Express, Request, RequestHandler } from 'express';
 import { getAuthenticatedUser, type SlidingWindowLimiter } from './auth.ts';
-import { deleteWithMedia, queueRemoval, removeQueuedFiles } from './deletion.ts';
+import { deleteWithMedia, discardMedia } from './deletion.ts';
 import { kindAndPlace, routeOf } from './errorLog.ts';
 import { inviteIsFromBeforeRemoval } from './friends.ts';
 import type { MediaStorageManager } from './storage.ts';
@@ -111,12 +111,6 @@ export function mountAvatarRoutes(app: Express, deps: AvatarRouteDeps) {
     bus.publish('profile.updated', { userId: ownerId });
   }
 
-  /** For a file that was stored and then did not become anybody's picture. */
-  async function discard(mediaKey: string) {
-    queueRemoval(db, mediaKey);
-    await removeQueuedFiles(db, storage, [mediaKey]);
-  }
-
   const limitChanges: RequestHandler = (req, res, next) => {
     const rl = limiter.check(`avatar:${userId(req)}`, 20, 10 * 60_000);
     if (rl.allowed) return next();
@@ -154,10 +148,11 @@ export function mountAvatarRoutes(app: Express, deps: AvatarRouteDeps) {
     try {
       const saved = await storage.saveVerifiedMedia(picture, 'image/jpeg', 'photo');
       stored = saved.mediaKey;
-      // Saving takes a moment, in which the account can be deleted or this device signed out
+      // Saving takes a moment, in which the account can be deleted, signed out, or its cookie replaced
       if (!getAuthenticatedUser(db, req)) {
-        await discard(saved.mediaKey);
-        res.status(401).json({ error: 'Authentication required' });
+        stored = undefined;
+        await discardMedia(db, storage, saved.mediaKey);
+        requireAuth(req, res, () => res.status(401).json({ error: 'Authentication required' }));
         return;
       }
       await replaceAvatar(userId(req), () => {
@@ -167,11 +162,12 @@ export function mountAvatarRoutes(app: Express, deps: AvatarRouteDeps) {
         ).run(saved.mediaKey, userId(req), saved.mimeType, AVATAR_AUTH_SOURCE, saved.sizeBytes, Date.now(), saveId);
         return saved.mediaKey;
       });
+      stored = undefined;
       res.json(current(userId(req)));
     } catch (err: unknown) {
       const status = (err as { statusCode?: number }).statusCode;
       if (!status) console.error(`[bits] ${routeOf(req)}: 500 ${kindAndPlace(err)}`);
-      if (stored) await discard(stored);
+      if (stored) await discardMedia(db, storage, stored);
       res.status(status ?? 500).json({
         error: status ? (err as Error).message : "Your picture couldn't be saved. Try again.",
       });

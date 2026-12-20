@@ -113,7 +113,18 @@ describe('A database from any version that people or testers have', () => {
 
     expect(shape).toEqual(fresh);
     expect(shape.version).toEqual({ user_version: 6 }); // above 5, which two different versions were called
-    for (const [table, rows] of Object.entries(before)) expect(after[table]).toMatchObject(rows);
+    if (from !== 'an empty folder') {
+      expect(after.settings_kv).toEqual(
+        expect.arrayContaining([expect.objectContaining({ key: 'old_deletions_cleared', value: '1' })])
+      );
+    }
+    for (const [table, rows] of Object.entries(before)) {
+      const actual =
+        table === 'settings_kv'
+          ? after[table].filter((r) => (r as { key?: string }).key !== 'old_deletions_cleared')
+          : after[table];
+      expect(actual, table).toMatchObject(rows);
+    }
   });
 });
 

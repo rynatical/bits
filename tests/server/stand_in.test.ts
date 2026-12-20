@@ -171,7 +171,7 @@ async function samHasMore() {
 
 async function kimInvites() {
   real.ids.kimsInvite = await world.invite(kim);
-  server.invitesFrom.link1 = person('kim', 'Kim');
+  server.invitesFrom.link1 = { ...person('kim', 'Kim'), avatarUrl: '/media/kim.jpg' };
   standIn.ids.kimsInvite = 'link1';
 }
 

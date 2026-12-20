@@ -67,28 +67,42 @@ export async function deleteWithMedia(
       queueRemoval(db, key);
     }
   });
-  await removeQueuedFiles(db, storage, files);
-  emptyWal(db);
+  const emptied = await removeQueuedFiles(db, storage, files);
+  if (!emptied) emptyWal(db);
 }
 
 export function queueRemoval(db: DatabaseSync, mediaKey: string) {
   db.prepare('INSERT OR IGNORE INTO media_removals (media_key, queued_at) VALUES (?, ?)').run(mediaKey, Date.now());
 }
 
+/** Removes a file that was saved to disk and then never became part of anything. */
+export async function discardMedia(db: DatabaseSync, storage: MediaStorageManager, mediaKey: string) {
+  try {
+    await storage.deleteMedia(mediaKey);
+  } catch (err) {
+    console.error(`[bits] Could not remove a deleted file, will try again: ${kindOf(err)}`);
+    queueRemoval(db, mediaKey);
+  }
+}
+
 /** Removes the files on the list, or only those of `files` that are on it. What fails stays there for the next try. */
-export async function removeQueuedFiles(db: DatabaseSync, storage: MediaStorageManager, files?: string[]) {
+export async function removeQueuedFiles(db: DatabaseSync, storage: MediaStorageManager, files?: string[]): Promise<boolean> {
   const queued = db
     .prepare('SELECT media_key FROM media_removals WHERE media_key NOT IN (SELECT media_key FROM media_objects)')
     .all() as Array<{ media_key: string }>;
+  let removed = false;
   for (const { media_key: key } of queued) {
     if (files && !files.includes(key)) continue;
     try {
       await storage.deleteMedia(key);
       db.prepare('DELETE FROM media_removals WHERE media_key = ?').run(key);
+      removed = true;
     } catch (err) {
       console.error(`[bits] Could not remove a deleted file, will try again: ${kindOf(err)}`);
     }
   }
+  if (removed) emptyWal(db);
+  return removed;
 }
 
 interface Context {
