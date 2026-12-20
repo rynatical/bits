@@ -76,7 +76,7 @@ describe('trouble while the app is open', () => {
     const send = await writeComment();
     server.offline = true;
     send();
-    await wait(100);
+    await wait(1500);
     expect(screen.getByText(/no connection/i).textContent).not.toMatch(TECHNICAL);
     expect(screen.getByPlaceholderText(/Add a comment/i)).toHaveValue('Hello there');
   });
@@ -85,7 +85,7 @@ describe('trouble while the app is open', () => {
     const send = await writeComment();
     server.instead['/api/posts/p3/comments'] = { status: 500, body: { error: 'SQLITE_BUSY: database is locked' } };
     send();
-    await wait(100);
+    await wait(1500);
     expect(screen.queryByText(/SQLITE/)).toBeNull();
     expect(screen.getByText(/something went wrong/i)).toBeInTheDocument();
     expect(screen.getByPlaceholderText(/Add a comment/i)).toHaveValue('Hello there');

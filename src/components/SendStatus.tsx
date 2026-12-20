@@ -18,17 +18,25 @@ export const SendStatus: React.FC<{ status: SendState; onRetry: () => void }> = 
     return (
       <div
         role="alert"
-        className="flex items-center justify-between gap-3 rounded-[14px] bg-[#ef4444]/10 pl-3.5 pr-1.5 py-1.5"
+        className="min-h-14 flex items-center justify-between gap-3 rounded-[14px] bg-[#ef4444]/10 pl-3.5 pr-1.5 py-1.5"
       >
         <p className="text-[13px] font-medium text-[var(--danger)]">{status.message}</p>
-        <button
-          type="button"
-          onClick={onRetry}
-          className="shrink-0 h-11 px-4 rounded-full bg-[var(--bg-secondary)] text-[13px] font-semibold text-[var(--label-primary)] flex items-center gap-1.5 cursor-pointer"
-        >
-          <RotateCw className="w-3.5 h-3.5" aria-hidden />
-          Try again
-        </button>
+        {!status.final && (
+          <button
+            type="button"
+            onClick={onRetry}
+            className="shrink-0 h-11 px-4 rounded-full bg-[var(--bg-secondary)] text-[13px] font-semibold text-[var(--label-primary)] flex items-center gap-1.5 cursor-pointer"
+          >
+            {status.retry === 'own' ? (
+              'Post on its own'
+            ) : (
+              <>
+                <RotateCw className="w-3.5 h-3.5" aria-hidden />
+                Try again
+              </>
+            )}
+          </button>
+        )}
       </div>
     );
   }

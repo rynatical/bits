@@ -85,18 +85,24 @@ export function useVoiceRecorder(onDone: (rec: VoiceRecording) => void, barCount
     if (s && s.recorder.state !== 'inactive') s.recorder.stop();
   }, []);
 
+  /** Stops, and nothing is left of what was recorded. */
+  const discard = useCallback(() => {
+    const s = sessionRef.current;
+    if (!s) return;
+    s.recorder.onstop = null;
+    if (s.recorder.state !== 'inactive') s.recorder.stop();
+    release();
+    setRecording(false);
+    setSeconds(0);
+  }, [release]);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      const s = sessionRef.current;
-      if (s) {
-        s.recorder.onstop = null;
-        if (s.recorder.state !== 'inactive') s.recorder.stop();
-        release();
-      }
+      discard();
     };
-  }, [release]);
+  }, [discard]);
 
   const start = useCallback(async () => {
     if (startingRef.current || sessionRef.current) return;
@@ -170,5 +176,5 @@ export function useVoiceRecorder(onDone: (rec: VoiceRecording) => void, barCount
     setRecording(true);
   }, [barCount, release, stop]);
 
-  return { recording, seconds, error, start, stop };
+  return { recording, seconds, error, start, stop, discard };
 }

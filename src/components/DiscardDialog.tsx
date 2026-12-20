@@ -12,8 +12,11 @@ export interface Question {
   onConfirm: () => void;
 }
 
-/** A question over the whole screen, asked before something is lost. Fills its positioned parent. */
-export const DiscardDialog: React.FC<Question & { onCancel: () => void }> = ({
+/**
+ * A question over the whole screen, asked before something is lost. Fills its positioned parent.
+ * `onKeep` is for a second button that does more than staying here, which a tap beside it always does.
+ */
+export const DiscardDialog: React.FC<Question & { onCancel: () => void; onKeep?: () => void }> = ({
   title = 'Discard this?',
   text,
   confirmLabel = 'Discard',
@@ -21,6 +24,7 @@ export const DiscardDialog: React.FC<Question & { onCancel: () => void }> = ({
   danger = true,
   onConfirm,
   onCancel,
+  onKeep = onCancel,
 }) => (
   <motion.div
     role="alertdialog"
@@ -59,7 +63,7 @@ export const DiscardDialog: React.FC<Question & { onCancel: () => void }> = ({
         </button>
         <button
           type="button"
-          onClick={onCancel}
+          onClick={onKeep}
           className="w-full h-11 rounded-full bg-[var(--bg-secondary)] text-[var(--label-primary)] text-[14.5px] font-semibold cursor-pointer"
         >
           {cancelLabel}

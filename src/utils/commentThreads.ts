@@ -25,7 +25,7 @@ export function groupComments(comments: Reply[]): CommentThread[] {
  */
 export function useThreads(comments: Reply[]) {
   const names = useRef(new Map<string, string>()); // of the conversation each comment is in
-  const threads = useMemo(
+  return useMemo(
     () =>
       groupComments(comments).map((thread) => {
         const known = thread.comments.find((c) => names.current.has(c.id));
@@ -35,5 +35,4 @@ export function useThreads(comments: Reply[]) {
       }),
     [comments]
   );
-  return { threads, threadOf: (commentId: string) => names.current.get(commentId) };
 }

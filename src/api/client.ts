@@ -78,9 +78,16 @@ async function apiFetch<T>(
 }
 
 /** Like apiFetch, but says how much has been sent: fetch cannot do that. */
-function apiUpload<T>(url: string, body: string, onProgress: (fraction: number) => void): Promise<T> {
+function apiUpload<T>(
+  url: string,
+  body: string,
+  onProgress: (fraction: number) => void,
+  signal?: AbortSignal
+): Promise<T> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
+    if (signal?.aborted) return reject(new BitsApiError(NO_CONNECTION, 0));
+    signal?.addEventListener('abort', () => xhr.abort(), { once: true });
     xhr.open('POST', url);
     xhr.setRequestHeader('Content-Type', 'application/json');
     xhr.setRequestHeader('X-Bits-Client', '1');
@@ -248,12 +255,13 @@ export const bitsApi = {
       dataBase64: string;
       proxyDataUrl?: string;
     },
-    onProgress?: (fraction: number) => void
+    onProgress?: (fraction: number) => void,
+    signal?: AbortSignal
   ) => {
     type Uploaded = { mediaKey: string; mediaUrl: string; proxyDataUrl?: string; sizeBytes: number };
     const url = '/api/media/upload';
     return onProgress
-      ? apiUpload<Uploaded>(url, JSON.stringify(body), onProgress)
+      ? apiUpload<Uploaded>(url, JSON.stringify(body), onProgress, signal)
       : apiFetch<Uploaded>(url, { method: 'POST', body: JSON.stringify(body) });
   },
   getComments: (postId: string) =>
@@ -264,7 +272,6 @@ export const bitsApi = {
       type: 'text' | 'audio' | 'gif';
       text?: string;
       replyToCommentId?: string;
-      replyToName?: string;
       audioKey?: string;
       audioDurationSec?: number;
       audioBars?: number[];
@@ -276,6 +283,7 @@ export const bitsApi = {
     apiFetch<{ comment: Reply }>(`/api/posts/${encodeURIComponent(postId)}/comments`, {
       method: 'POST',
       body: JSON.stringify(body),
+      keepalive: true, // still goes out when the app is closed in the same moment
     }),
 
   // Daily Prompt
