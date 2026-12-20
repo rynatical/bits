@@ -576,12 +576,40 @@ describe('a file that has no more after its seventh second, though its index pro
     expect(run.broken!.goodSec).toBeLessThanOrEqual(5);
   });
 
+  it('stops without beginning again when played from the missing part', async () => {
+    const project = await openKind({ stopsAt: 7 });
+    engine.seek(3);
+    await fakes.advance(0.2);
+    const before = paintingOf(canvas).all.length;
+    engine.seek(10);
+    void engine.play();
+    await fakes.until(() => said().length);
+    expect(said()[0].trackId).toBe(mainTrack(project).id);
+    isAboutSeven(said()[0].goodSec);
+    expect(engine.playing).toBe(false);
+    expect(paintingOf(canvas).all.slice(before)).not.toContain('clip@0.00');
+  });
+
   it('is not suspected when only the last moment is missing, and the last picture stays', async () => {
     await openKind({ stopsAt: 11.7 });
     const run = await finish(make());
     expect(run.video).toBeDefined();
     const seconds = recorded().frames.filter((f) => f.at > 11.5).map((f) => Number(f.shows[0].split('@')[1]));
     expect(Math.min(...seconds)).toBeGreaterThan(11);
+    expect(said()).toHaveLength(0);
+  });
+
+  it('is not suspected when scrubbed to the missing last moment, and does not begin again if played there', async () => {
+    await openKind({ stopsAt: 11.7 });
+    engine.seek(5);
+    await fakes.advance(0.5);
+    engine.seek(11.8);
+    await fakes.advance(2);
+    expect(said()).toHaveLength(0);
+    const before = paintingOf(canvas).all.length;
+    void engine.play();
+    await fakes.advance(0.15);
+    expect(paintingOf(canvas).all.slice(before)).not.toContain('clip@0.00');
     expect(said()).toHaveLength(0);
   });
 });

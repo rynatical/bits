@@ -332,7 +332,7 @@ export class StudioEngine {
     // A video takes a moment to get going, so the clock starts when it does.
     if (mainLayer) await Promise.race([mainLayer.start(), new Promise((r) => window.setTimeout(r, 1500))]);
     if (turn !== this.turn || this.disposed) return false;
-    const running = mainLayer ? mainLayer.video.currentTime - mediaTimeAt(main, t) : 0;
+    const running = mainLayer && !mainLayer.video.paused ? mainLayer.video.currentTime - mediaTimeAt(main, t) : 0;
     const from = t + (running > 0 && running < 0.2 ? running : 0);
     this.origin = this.mixer.ctx.currentTime - from;
     if (this.making) this.recordingOrigin = performance.now() / 1000 - from;

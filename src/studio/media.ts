@@ -231,6 +231,7 @@ export class ClipLayer {
   /** Whether the picture on it is the one the file has for this second; undefined when that cannot be told. */
   private async isRight(sec: number): Promise<boolean | undefined> {
     if (this.endedBefore(sec)) return false;
+    if (this.video.ended) return true;
     const due = await this.source.pictureAt?.(sec);
     if (due === null || due === undefined) return undefined;
     const isDue = () => this.shownSec !== null && Math.abs(this.shownSec - due) < SAME_PICTURE_SEC;
@@ -395,7 +396,7 @@ export class ClipLayer {
   // --- playing -----------------------------------------------------------------------------------
 
   async start(): Promise<void> {
-    if (!this.video.paused || this.starting || this.examining) return;
+    if (!this.video.paused || this.video.ended || this.starting || this.examining) return;
     this.starting = true;
     if (this.heldAt !== null) this.lastNews = performance.now();
     this.heldAt = null;
