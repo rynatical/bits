@@ -23,6 +23,8 @@ export class BitsApiError extends Error {
   }
 }
 
+const WENT_WRONG = 'Something went wrong. Please try again.';
+
 /**
  * Reverse-proxy resilient JSON reader (GC Hub pattern):
  * Verifies X-Bits-App: 1 header so 502/503 HTML proxy error pages during restarts never crash JSON.parse.
@@ -31,22 +33,20 @@ async function readJson<T>(res: Response): Promise<T> {
   const isBitsApp = res.headers.get('x-bits-app') === '1';
   const text = await res.text();
   if (!isBitsApp && res.status >= 500) {
-    throw new BitsApiError('Server restarting — retrying shortly', res.status, 'SERVER_RESTARTING');
+    throw new BitsApiError("bits can't be reached right now. Try again in a minute.", res.status);
   }
   let parsed: Record<string, unknown> = {};
   if (text) {
     try {
       parsed = JSON.parse(text) as Record<string, unknown>;
     } catch {
-      throw new BitsApiError(
-        res.ok ? 'Invalid server response' : `Request failed (HTTP ${res.status})`,
-        res.status
-      );
+      throw new BitsApiError(WENT_WRONG, res.status);
     }
   }
   if (!res.ok) {
     throw new BitsApiError(
-      typeof parsed.error === 'string' ? parsed.error : `Request failed (HTTP ${res.status})`,
+      // A plain 500 is a fault nobody planned for: its text is for the log, not for a person
+      typeof parsed.error === 'string' && res.status !== 500 ? parsed.error : WENT_WRONG,
       res.status,
       typeof parsed.code === 'string' ? parsed.code : undefined,
       typeof parsed.reason === 'string' ? parsed.reason : undefined
@@ -67,12 +67,13 @@ async function apiFetch<T>(
   if (init.background) {
     headers.set('X-Bits-Background', '1');
   }
-  const res = await fetch(url, {
-    credentials: 'same-origin',
-    ...init,
-    headers,
-  });
-  return readJson<T>(res);
+  try {
+    const res = await fetch(url, { credentials: 'same-origin', ...init, headers });
+    return await readJson<T>(res);
+  } catch (err) {
+    if (err instanceof BitsApiError) throw err;
+    throw new BitsApiError('No connection. Check your internet and try again.', 0); // the request never got through
+  }
 }
 
 /** Like apiFetch, but says how much has been sent: fetch cannot do that. */

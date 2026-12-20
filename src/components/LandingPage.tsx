@@ -36,7 +36,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           </div>
 
           <div className="pt-1">
-            <BitsWordmark logoId="inline-i" fontSize={44} accentColor={accentColor} />
+            <BitsWordmark fontSize={44} accentColor={accentColor} />
           </div>
 
           <h1 className="font-display text-[26px] font-bold leading-[1.2] tracking-[-0.03em]">

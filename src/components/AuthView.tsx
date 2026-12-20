@@ -240,7 +240,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
           ) : (
             <div />
           )}
-          <BitsWordmark logoId="inline-i" fontSize={26} accentColor={accentColor} />
+          <BitsWordmark fontSize={26} accentColor={accentColor} />
           <div className="w-16" />
         </div>
 
