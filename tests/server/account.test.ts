@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import request from 'supertest';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cookiesOf, PASSWORD, Person, World } from './world.ts';
 
 const ANDROID =
@@ -12,7 +12,10 @@ describe('Your account', () => {
   beforeEach(async () => {
     w = await World.create();
   });
-  afterEach(() => w.close());
+  afterEach(() => {
+    vi.useRealTimers();
+    return w.close();
+  });
 
   const isSignedIn = async (who: Person) => (await w.call(who, 'get', '/api/auth/me')).status === 200;
   const canSignIn = async (handle: string, password: string) =>
@@ -82,13 +85,74 @@ describe('Your account', () => {
       await change(null, PASSWORD, 'A whole new one').expect(401);
       expect(await isSignedIn(tablet)).toBe(true);
 
-      await change(w.ben, PASSWORD, 'A whole new one').expect(200, { ok: true, signedOut: 1, invitesCancelled: 2 });
+      const changed = await change(w.ben, PASSWORD, 'A whole new one').expect(200);
+      expect(changed.body).toEqual({
+        ok: true,
+        signedOut: 1,
+        invitesCancelled: 2,
+        waitingCancelled: 0,
+        recoveryCode: expect.stringMatching(/^BITS(-[A-Z2-9]{4}){4}$/),
+      });
+      expect(changed.headers['cache-control']).toContain('no-store');
 
       expect(await isSignedIn(w.ben)).toBe(true);
       expect(await isSignedIn(tablet)).toBe(false);
       expect(pushDevices()).toEqual(['phone']);
       expect(await canSignIn('ben', PASSWORD)).toBe(false);
       expect(await canSignIn('ben', 'A whole new one')).toBe(true);
+    });
+
+    it('makes the recovery code worthless, whoever has it, and brings a new one', async () => {
+      const recover = (recoveryCode: string, newPassword: string) =>
+        w.call(null, 'post', '/api/auth/recover').send({ handle: 'ben', recoveryCode, newPassword });
+      const makeCode = async (who: Person) =>
+        (await w.call(who, 'post', '/api/auth/recovery-code').send({ password: PASSWORD }).expect(200)).body.recoveryCode;
+      const theirs = await makeCode(await w.signInAgain(w.ben));
+      const { recoveryCode } = (await change(w.ben, PASSWORD, 'A whole new one').expect(200)).body;
+
+      await recover(theirs, 'Taken over 1').expect(401);
+      expect(await canSignIn('ben', 'A whole new one')).toBe(true);
+      await recover(recoveryCode, 'Back again 1').expect(200);
+    });
+
+    it('leaves an account without a recovery code without one', async () => {
+      w.srv.db.prepare("UPDATE users SET recovery_code_hash = '' WHERE id = ?").run(w.ben.id);
+      const { body } = await change(w.ben, PASSWORD, 'A whole new one').expect(200);
+      expect(body).not.toHaveProperty('recoveryCode');
+      expect(w.srv.db.prepare('SELECT recovery_code_hash AS h FROM users WHERE id = ?').get(w.ben.id)).toEqual({ h: '' });
+    });
+
+    it('gives this device a new sign-in, so that a copy of its cookie is worthless', async () => {
+      await turnOnPush(w.ben, 'phone');
+      const copy = { ...w.ben };
+      const before = (await w.call(w.ben, 'get', '/api/auth/sessions').expect(200)).body.sessions;
+
+      await change(w.ben, PASSWORD, 'A whole new one').expect(200);
+
+      expect(w.ben.cookies[0]).toMatch(/HttpOnly.*SameSite=Lax.*Max-Age=2592000/);
+      expect(await isSignedIn(copy)).toBe(false);
+      for (const [method, url] of [['get', '/api/feed'], ['get', '/api/live'], ['post', '/api/nfc/invites'], ['get', '/api/auth/sessions']] as const) {
+        expect((await w.call(copy, method, url)).status).toBeGreaterThanOrEqual(400);
+      }
+      // For its owner it is still the same device, with its notifications
+      const after = (await w.call(w.ben, 'get', '/api/auth/sessions').expect(200)).body.sessions;
+      expect(after).toEqual([{ ...before[0], id: expect.any(String), lastSeenAt: expect.any(Number) }]);
+      expect(after[0].id).not.toBe(before[0].id);
+      await w.call(w.ben, 'delete', '/api/auth/sessions').expect(200);
+      expect(pushDevices()).toEqual(['phone']);
+    });
+
+    it('does not sign the app out that asks for news with the old cookie while the answer is on its way', async () => {
+      const copy = { ...w.ben };
+      await change(w.ben, PASSWORD, 'A whole new one').expect(200);
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
+      // 401 means signed out to the app. This one gets nothing either, but is asked to try again.
+      const early = await w.call(copy, 'get', '/api/live');
+      expect([early.status, early.body]).toEqual([409, { error: 'One moment. Please try again.' }]);
+      await w.call(w.ben, 'get', '/api/live').expect(200);
+      vi.advanceTimersByTime(61_000);
+      await w.call(copy, 'get', '/api/live').expect(401);
+      await w.call(w.ben, 'get', '/api/live').expect(200);
     });
 
     it('stops guessing: one limit for everything that asks for the password', async () => {
@@ -125,17 +189,18 @@ describe('Your account', () => {
             .call(w.ben, 'post', '/api/auth/password')
             .send({ currentPassword: PASSWORD, newPassword: 'A new one 1' })
             .expect(200);
-          expect(res.body).toEqual({ ok: true, signedOut: 1, invitesCancelled: 4 });
+          expect(res.body).toMatchObject({ ok: true, signedOut: 1, invitesCancelled: 4, waitingCancelled: 1 });
         },
       ],
       [
         'the recovery code is used',
         async () => {
           const made = await w.call(w.ben, 'post', '/api/auth/recovery-code').send({ password: PASSWORD }).expect(200);
-          await w
+          const res = await w
             .call(null, 'post', '/api/auth/recover')
             .send({ handle: 'ben', recoveryCode: made.body.recoveryCode, newPassword: 'A new one 1' })
             .expect(200);
+          expect(res.body).toMatchObject({ signedOut: 2, invitesCancelled: 4, waitingCancelled: 1 });
         },
       ],
     ])('all end once %s, so nobody joins the circle with one from before', async (_what, secure) => {
@@ -233,6 +298,7 @@ describe('Your account', () => {
     it('signs out all others at once, also devices that turned on notifications before this version', async () => {
       const tablet = await w.signInAgain(w.ben);
       const laptop = await w.signInAgain(w.ben);
+      const copy = { ...w.ben }; // a cookie taken from this very device is somebody else's device too
       await turnOnPush(w.ben, 'phone');
       await turnOnPush(tablet, 'tablet');
       w.srv.db.prepare("UPDATE push_subscriptions SET session_hash = NULL WHERE label = 'tablet'").run();
@@ -240,6 +306,7 @@ describe('Your account', () => {
       await w.call(w.ben, 'delete', '/api/auth/sessions').expect(200, { ok: true, signedOut: 2 });
 
       expect([await isSignedIn(w.ben), await isSignedIn(tablet), await isSignedIn(laptop)]).toEqual([true, false, false]);
+      expect(await isSignedIn(copy)).toBe(false);
       expect(pushDevices()).toEqual(['phone']);
       expect(await isSignedIn(w.ana)).toBe(true);
     });

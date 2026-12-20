@@ -175,6 +175,44 @@ export function renewSession(db: DatabaseSync, req: Request, res: Response, expi
   if (parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME] === token) setSessionCookie(res, token, secure);
 }
 
+/** How long a phone may take to hear about its new token. */
+const REPLACED_MS = 60_000;
+/** Tokens that a device got a new one for just now. They open nothing any more. */
+const justReplaced = new Map<string, { next: string; until: number }>();
+
+/** Gives a device a new token for the same sign-in, so that a copy of the one it had is worthless at once. */
+export function replaceToken(db: DatabaseSync, tokenHash: string): string {
+  const token = crypto.randomBytes(32).toString('base64url');
+  const next = hashSessionToken(token);
+  db.prepare('UPDATE sessions SET token_hash = ? WHERE token_hash = ?').run(next, tokenHash);
+  db.prepare('UPDATE push_subscriptions SET session_hash = ? WHERE session_hash = ?').run(next, tokenHash);
+  for (const [old, { until }] of justReplaced) if (until < Date.now()) justReplaced.delete(old);
+  justReplaced.set(tokenHash, { next, until: Date.now() + REPLACED_MS });
+  return token;
+}
+
+/**
+ * Something this device sent while its new token was still on the way. Not signed in, but not signed
+ * out either: the app would show the sign-in screen.
+ */
+export function tokenWasJustReplaced(req: Request): boolean {
+  return (justReplaced.get(hashSessionToken(extractSessionToken(req) ?? ''))?.until ?? 0) >= Date.now();
+}
+
+/** The sign-in a request came with. During slow work the device can have got a new token for it. */
+export function sessionHashOf(req: Request): string {
+  let hash = hashSessionToken(extractSessionToken(req) ?? '');
+  while (justReplaced.has(hash)) hash = justReplaced.get(hash)!.next;
+  return hash;
+}
+
+/** For work that began signed in and took a moment: whether this device still is. */
+export function isStillSignedIn(db: DatabaseSync, req: Request): boolean {
+  return Boolean(
+    db.prepare('SELECT 1 FROM sessions WHERE token_hash = ? AND expires_at >= ?').get(sessionHashOf(req), Date.now())
+  );
+}
+
 const NOTE_KEPT_MS = 90 * 24 * 60 * 60 * 1000;
 
 /** Ends notifications that nobody turned off, and leaves a note so that they come back with the next sign-in there. */
@@ -195,12 +233,12 @@ const dropPushOfUnknownDevices = (db: DatabaseSync, userId: string) =>
 
 /** Signs one device out. Its notifications stop too: they would show names and words to whoever holds it. */
 export function endSession(db: DatabaseSync, userId: string, tokenHash: string) {
-  db.prepare('DELETE FROM push_subscriptions WHERE session_hash = ?').run(tokenHash);
+  dropPush(db, 'session_hash = ?', tokenHash);
   dropPushOfUnknownDevices(db, userId);
   db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
 }
 
-/** Somebody signs out on the device in their hand. */
+/** Somebody signs out on the device in their hand. The app there keeps the note itself. */
 export function logOut(db: DatabaseSync, tokenHash: string) {
   const session = db.prepare('SELECT user_id FROM sessions WHERE token_hash = ?').get(tokenHash) as
     | { user_id: string }
@@ -212,10 +250,7 @@ export function logOut(db: DatabaseSync, tokenHash: string) {
 
 /** Signs out every device but `keepHash`, or all of them when it is null. Returns how many. */
 export function endOtherSessions(db: DatabaseSync, userId: string, keepHash: string | null): number {
-  db.prepare(
-    'DELETE FROM push_subscriptions WHERE user_id = ? AND session_hash IS NOT NULL AND session_hash IS NOT ?'
-  ).run(userId, keepHash);
-  dropPushOfUnknownDevices(db, userId);
+  dropPush(db, "user_id = ? AND COALESCE(session_hash, '') <> ?", userId, keepHash ?? '-');
   const info = db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash IS NOT ?').run(userId, keepHash);
   return Number(info.changes);
 }

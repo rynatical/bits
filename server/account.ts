@@ -6,12 +6,13 @@ import {
   describeDevice,
   endOtherSessions,
   endSession,
-  extractSessionToken,
   generateRecoveryCode,
-  getAuthenticatedUser,
+  isStillSignedIn,
   hashSecretAsync,
-  hashSessionToken,
   lockOthersOut,
+  replaceToken,
+  sessionHashOf,
+  setSessionCookie,
   SlidingWindowLimiter,
   verifySecretAsync,
 } from './auth.ts';
@@ -30,8 +31,6 @@ interface Context {
   requireAuth: RequestHandler;
   isSecureReq: (req: AuthedRequest) => boolean;
 }
-
-const sessionHashOf = (req: AuthedRequest) => hashSessionToken(extractSessionToken(req)!);
 
 /** Short enough for a list, long enough that nobody can guess another one. Not the secret itself. */
 const SESSION_ID = 'substr(token_hash, 1, 16)';
@@ -56,7 +55,7 @@ export function mountAccountRoutes(app: Express, { db, storage, bus, limiter, re
    * changed somewhere else. So ask this after every wait, right before saving.
    */
   function isStillAllowed(req: AuthedRequest, res: Response, checkedHash: string): boolean {
-    if (!getAuthenticatedUser(db, req)) {
+    if (!isStillSignedIn(db, req)) {
       res.status(401).json({ error: 'Authentication required' });
       return false;
     }
@@ -89,6 +88,7 @@ export function mountAccountRoutes(app: Express, { db, storage, bus, limiter, re
   }
 
   app.post('/api/auth/password', requireAuth, async (req: AuthedRequest, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     const next = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
     if (next.length < 8 || next.length > 128) {
       res.status(400).json({ error: 'The new password needs 8 to 128 characters' });
@@ -96,13 +96,23 @@ export function mountAccountRoutes(app: Express, { db, storage, bus, limiter, re
     }
     const checked = await confirmPassword(req, res, req.body?.currentPassword);
     if (!checked) return;
-    const hash = await hashSecretAsync(next);
+    const recoveryCode = generateRecoveryCode();
+    const [hash, codeHash] = await Promise.all([hashSecretAsync(next), hashSecretAsync(recoveryCode)]);
     if (!isStillAllowed(req, res, checked)) return;
-    const ended = inTransaction(db, () => {
+    const { ended, hasCode, token } = inTransaction(db, () => {
       db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, req.user!.id);
-      return lockOthersOut(db, req.user!.id, sessionHashOf(req));
+      // Whoever knew the old password may have made the recovery code
+      const renewed = db
+        .prepare("UPDATE users SET recovery_code_hash = ? WHERE id = ? AND recovery_code_hash <> ''")
+        .run(codeHash, req.user!.id);
+      return {
+        ended: lockOthersOut(db, req.user!.id, sessionHashOf(req)),
+        hasCode: Number(renewed.changes) > 0,
+        token: replaceToken(db, sessionHashOf(req)),
+      };
     });
-    res.json({ ok: true, ...ended });
+    setSessionCookie(res, token, isSecureReq(req));
+    res.json({ ok: true, ...ended, ...(hasCode && { recoveryCode }) });
   });
 
   app.post('/api/auth/recovery-code', requireAuth, async (req: AuthedRequest, res) => {
@@ -145,7 +155,12 @@ export function mountAccountRoutes(app: Express, { db, storage, bus, limiter, re
   });
 
   app.delete('/api/auth/sessions', requireAuth, (req: AuthedRequest, res) => {
-    res.json({ ok: true, signedOut: endOtherSessions(db, req.user!.id, sessionHashOf(req)) });
+    const { signedOut, token } = inTransaction(db, () => ({
+      signedOut: endOtherSessions(db, req.user!.id, sessionHashOf(req)),
+      token: replaceToken(db, sessionHashOf(req)), // a copy of this device's cookie is another device too
+    }));
+    setSessionCookie(res, token, isSecureReq(req));
+    res.json({ ok: true, signedOut });
   });
 
   app.delete('/api/auth/sessions/:id', requireAuth, (req: AuthedRequest, res) => {

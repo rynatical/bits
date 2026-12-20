@@ -15,15 +15,18 @@ import {
   getAuthenticatedUser,
   hashSecretAsync,
   hashSessionToken,
+  isStillSignedIn,
   isValidHandle,
   lockOthersOut,
   logOut,
   normalizeHandle,
   normalizeRecoveryCode,
   renewSession,
+  sessionHashOf,
   SessionUserRow,
   setSessionCookie,
   SlidingWindowLimiter,
+  tokenWasJustReplaced,
   verifySecretAsync,
 } from './auth.ts';
 import { countVisibleComments, findReplyTarget, listComments } from './comments.ts';
@@ -447,6 +450,10 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
 
   const requireAuth = (req: AuthedRequest, res: Response, next: NextFunction) => {
     const user = getAuthenticatedUser(db, req);
+    if (!user && tokenWasJustReplaced(req)) {
+      res.status(409).json({ error: 'One moment. Please try again.' });
+      return;
+    }
     if (!user) {
       res.status(401).json({ error: 'Authentication required' });
       return;
@@ -1370,7 +1377,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     try {
       const saved = await storage.saveVerifiedMedia(raw, mimeType, kind);
       // Saving takes a moment, in which the account can be deleted or this device signed out
-      if (!getAuthenticatedUser(db, req)) {
+      if (!isStillSignedIn(db, req)) {
         queueRemoval(db, saved.mediaKey);
         await removeQueuedFiles(db, storage, [saved.mediaKey]);
         res.status(401).json({ error: 'Authentication required' });
@@ -2203,7 +2210,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       label: req.body?.label,
       userAgent: String(req.headers['user-agent'] ?? ''),
       takeOver: Boolean(req.body?.takeOver),
-      sessionHash: hashSessionToken(extractSessionToken(req)!),
+      sessionHash: sessionHashOf(req),
     });
     if (!result.ok) {
       res.status(result.status).json({ error: result.error, reason: result.reason });
