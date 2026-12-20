@@ -176,7 +176,7 @@ export const GifKeyboardDrawer: React.FC<GifKeyboardDrawerProps> = ({ onSelectGi
               type="button"
               onClick={() => setQuery('')}
               aria-label="Clear GIF search"
-              className="text-[var(--label-tertiary)] cursor-pointer"
+              className="tap-area text-[var(--label-tertiary)] cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -186,14 +186,14 @@ export const GifKeyboardDrawer: React.FC<GifKeyboardDrawerProps> = ({ onSelectGi
           type="button"
           onClick={onClose}
           aria-label="Close GIF keyboard"
-          className="w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer"
+          className="tap-area w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer"
         >
           <X className="w-4 h-4" />
         </button>
       </div>
 
       {/* Quick Reaction Chips */}
-      <div className="px-3 pb-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0">
+      <div className="px-3 py-2.5 -mt-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0">
         {QUICK_TAGS.map((tag) => (
           <button
             key={tag}
@@ -202,7 +202,7 @@ export const GifKeyboardDrawer: React.FC<GifKeyboardDrawerProps> = ({ onSelectGi
               playSoftTap();
               setQuery(tag);
             }}
-            className={`shrink-0 px-2.5 py-1 rounded-full text-[11px] font-semibold cursor-pointer transition-colors ${
+            className={`tap-area shrink-0 px-2.5 py-1 rounded-full text-[11px] font-semibold cursor-pointer transition-colors ${
               query.toLowerCase() === tag.toLowerCase()
                 ? 'bg-[var(--warm-accent)] text-[var(--warm-accent-fg)]'
                 : 'bg-[var(--bg-secondary)] text-[var(--label-secondary)]'

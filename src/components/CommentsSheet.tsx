@@ -344,7 +344,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
             <button
               type="button"
               onClick={() => handleReplyToComment(reply, rAuthor)}
-              className="text-[12px] font-semibold text-[var(--label-secondary)] hover:text-[var(--label-primary)] cursor-pointer"
+              className="relative after:absolute after:-inset-x-2 after:-top-1.5 after:-bottom-3 text-[12px] font-semibold text-[var(--label-secondary)] hover:text-[var(--label-primary)] cursor-pointer"
             >
               Reply
             </button>
@@ -410,7 +410,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
                       onStartVideoReply();
                     });
                   }}
-                  className="h-8 px-3 rounded-full bg-[var(--bg-secondary)] text-[var(--label-primary)] text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer"
+                  className="tap-area h-8 px-3 rounded-full bg-[var(--bg-secondary)] text-[var(--label-primary)] text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer"
                 >
                   <Video className="w-3.5 h-3.5 text-[var(--warm-accent)]" />
                   <span>Video Reply</span>
@@ -422,7 +422,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
                 whileTap={{ scale: 0.9 }}
                 onClick={() => leave(onClose)}
                 aria-label="Close comments"
-                className="w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer"
+                className="tap-area w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </motion.button>
@@ -466,7 +466,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
                             playSoftTap();
                             setExpandedThreads((prev) => ({ ...prev, [root.id]: true }));
                           }}
-                          className="inline-flex items-center gap-2 text-[12px] font-semibold text-[var(--label-secondary)] hover:text-[var(--label-primary)] cursor-pointer"
+                          className="relative after:absolute after:-inset-x-2 after:-top-1.5 after:-bottom-3 inline-flex items-center gap-2 text-[12px] font-semibold text-[var(--label-secondary)] hover:text-[var(--label-primary)] cursor-pointer"
                         >
                           <span className="w-5 h-[1px] bg-[var(--label-tertiary)]/60" />
                           <span>
@@ -483,7 +483,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
                                 playSoftTap();
                                 setExpandedThreads((prev) => ({ ...prev, [root.id]: false }));
                               }}
-                              className="inline-flex items-center gap-2 text-[12px] font-semibold text-[var(--label-tertiary)] hover:text-[var(--label-secondary)] cursor-pointer"
+                              className="relative after:absolute after:-inset-x-2 after:-top-1.5 after:-bottom-3 inline-flex items-center gap-2 text-[12px] font-semibold text-[var(--label-tertiary)] hover:text-[var(--label-secondary)] cursor-pointer"
                             >
                               <span className="w-5 h-[1px] bg-[var(--label-tertiary)]/50" />
                               <span>Hide replies</span>
@@ -513,7 +513,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
                   key={friend.id}
                   type="button"
                   onClick={() => insertMention(friend)}
-                  className="shrink-0 inline-flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-full bg-[var(--bg-secondary)] text-[12px] font-semibold text-[var(--label-primary)] cursor-pointer"
+                  className="tap-area shrink-0 inline-flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-full bg-[var(--bg-secondary)] text-[12px] font-semibold text-[var(--label-primary)] cursor-pointer"
                 >
                   <Avatar friend={friend} size="xs" />
                   <span>@{friend.handle}</span>
@@ -545,7 +545,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
                 type="button"
                 onClick={() => setReplyTarget(null)}
                 aria-label="Cancel reply"
-                className="text-[var(--label-tertiary)] cursor-pointer"
+                className="tap-area text-[var(--label-tertiary)] cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -567,7 +567,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
                   <button
                     type="button"
                     onClick={() => void sendVoice(unsentVoice)}
-                    className="h-8 px-3 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] text-[12px] font-semibold cursor-pointer"
+                    className="tap-area h-8 px-3 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] text-[12px] font-semibold cursor-pointer"
                   >
                     Try again
                   </button>
@@ -575,7 +575,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
                     type="button"
                     onClick={() => discardVoice(unsentVoice)}
                     aria-label="Discard voice comment"
-                    className="w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer"
+                    className="tap-area w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -593,7 +593,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
                   setShowGifDrawer((s) => !s);
                 }}
                 aria-label="Open GIF keyboard"
-                className={`h-9 px-2.5 rounded-full text-[11.5px] font-bold flex items-center justify-center gap-1 cursor-pointer shrink-0 transition-colors ${
+                className={`tap-area h-9 px-2.5 rounded-full text-[11.5px] font-bold flex items-center justify-center gap-1 cursor-pointer shrink-0 transition-colors ${
                   showGifDrawer
                     ? 'bg-[var(--warm-accent)] text-[var(--warm-accent-fg)]'
                     : 'bg-[var(--bg-secondary)] text-[var(--label-secondary)]'
@@ -622,7 +622,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
               whileTap={{ scale: 0.9 }}
               onClick={toggleRecord}
               aria-label={recorder.recording ? 'Stop voice comment' : 'Record voice comment'}
-              className={`h-9 rounded-full flex items-center justify-center gap-1 text-[12px] font-semibold cursor-pointer shrink-0 transition-colors ${
+              className={`tap-area h-9 rounded-full flex items-center justify-center gap-1 text-[12px] font-semibold cursor-pointer shrink-0 transition-colors ${
                 recorder.recording
                   ? 'px-3 bg-[var(--warm-accent)] text-[var(--warm-accent-fg)]'
                   : 'w-9 bg-[var(--bg-secondary)] text-[var(--label-secondary)]'
@@ -645,7 +645,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
                 animate={{ scale: 1, opacity: 1 }}
                 whileTap={{ scale: 0.9 }}
                 aria-label="Post comment"
-                className="w-9 h-9 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] flex items-center justify-center shrink-0 cursor-pointer"
+                className="tap-area w-9 h-9 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] flex items-center justify-center shrink-0 cursor-pointer"
               >
                 <Send className="w-3.5 h-3.5" />
               </motion.button>

@@ -1,5 +1,17 @@
 @import "tailwindcss";
 
+/* A small-looking button with a touch area of at least 44 x 44 px */
+@layer components {
+  :where(.tap-area) {
+    position: relative;
+  }
+  .tap-area::after {
+    content: "";
+    position: absolute;
+    inset: min(0px, calc((100% - 44px) / 2));
+  }
+}
+
 :root {
   /* Crisp Apple / GC Hub Neutral Light Mode (zero warm Claude cream!) */
   --bg-grouped: #f4f4f6;

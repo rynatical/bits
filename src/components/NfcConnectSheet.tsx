@@ -125,7 +125,7 @@ export const NfcConnectSheet: React.FC<NfcConnectSheetProps> = ({ onClose, onSho
             whileTap={{ scale: 0.9 }}
             onClick={onClose}
             aria-label="Close"
-            className="w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer"
+            className="tap-area w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer"
           >
             <X className="w-4 h-4" />
           </motion.button>
