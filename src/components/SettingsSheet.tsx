@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { motion } from 'framer-motion';
+import { AnimatePresence, motion } from 'framer-motion';
 import {
   Bell,
   Download,
@@ -21,6 +21,7 @@ import {
 import { playSoftTap } from '../utils/sound';
 import { Appearance } from '../utils/useAppearance';
 import { DebugTools } from './DebugTools';
+import { DiscardDialog, Question } from './DiscardDialog';
 
 interface SettingsSheetProps {
   appearance: Appearance;
@@ -96,6 +97,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   const [pushBusy, setPushBusy] = useState(false);
   const [debugOn, setDebugOn] = useState(readDebugSwitch);
   const debug = isAdmin && debugOn;
+  const [question, setQuestion] = useState<Question | null>(null);
   const [waitlistData, setWaitlistData] = useState<{
     pendingCount: number;
     entries: Array<{
@@ -152,20 +154,6 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
       onShowToast('Push notifications enabled on this device');
     } catch (err: unknown) {
       onShowToast(err instanceof Error ? err.message : 'Could not enable push');
-    } finally {
-      setPushBusy(false);
-    }
-  };
-
-  const handleTestPush = async (id: string) => {
-    setPushBusy(true);
-    try {
-      const res = await bitsApi.testPush(id);
-      if (res.ok) onShowToast('Test push sent to this device');
-      else onShowToast(res.error ?? 'Push failed');
-      await refreshPushDevices();
-    } catch (err: unknown) {
-      onShowToast(err instanceof Error ? err.message : 'Test push failed');
     } finally {
       setPushBusy(false);
     }
@@ -274,15 +262,6 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                         </div>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
-                        {debug && (
-                          <button
-                            type="button"
-                            onClick={() => handleTestPush(d.id)}
-                            className="tap-area px-2 py-1 rounded-full bg-[var(--bg-card)] text-[11px] font-semibold text-[var(--warm-accent)] cursor-pointer"
-                          >
-                            Test
-                          </button>
-                        )}
                         <button
                           type="button"
                           onClick={() => handleRemoveDevice(d.id)}
@@ -445,7 +424,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                   <IosToggle checked={debugOn} onChange={toggleDebug} label="Debug" />
                 </div>
 
-                {debug && <DebugTools onShowToast={onShowToast} />}
+                {debug && <DebugTools hereDeviceId={hereDeviceId} onAsk={setQuestion} onShowToast={onShowToast} />}
               </>
             )}
           </div>
@@ -479,6 +458,20 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
           </div>
         </div>
       </motion.div>
+
+      <AnimatePresence>
+        {question && (
+          <DiscardDialog
+            danger={false}
+            {...question}
+            onCancel={() => setQuestion(null)}
+            onConfirm={() => {
+              setQuestion(null);
+              question.onConfirm();
+            }}
+          />
+        )}
+      </AnimatePresence>
     </motion.div>
   );
 };

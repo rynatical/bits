@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 
-interface DiscardDialogProps {
+export interface Question {
   title?: string;
   text: string;
   confirmLabel?: string;
@@ -9,11 +9,10 @@ interface DiscardDialogProps {
   /** Red, for anything that cannot be brought back. */
   danger?: boolean;
   onConfirm: () => void;
-  onCancel: () => void;
 }
 
 /** A question over the whole screen, asked before something is lost. Fills its positioned parent. */
-export const DiscardDialog: React.FC<DiscardDialogProps> = ({
+export const DiscardDialog: React.FC<Question & { onCancel: () => void }> = ({
   title = 'Discard this?',
   text,
   confirmLabel = 'Discard',
