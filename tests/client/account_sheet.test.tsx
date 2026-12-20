@@ -44,7 +44,7 @@ describe('AccountSheet', () => {
     const change = vi
       .spyOn(bitsApi, 'changePassword')
       .mockRejectedValueOnce(new BitsApiError('That password is not right', 403, 'WRONG_PASSWORD'))
-      .mockResolvedValue({ ok: true, signedOut: 2 });
+      .mockResolvedValue({ ok: true, signedOut: 2, invitesCancelled: 1 });
     const { onShowToast } = open('Password');
     expect(screen.getByLabelText('Current password')).toHaveAttribute('autocomplete', 'current-password');
     expect(screen.getByLabelText('New password')).toHaveAttribute('autocomplete', 'new-password');

@@ -192,6 +192,11 @@ body,
   transform: translateZ(0);
 }
 
+/* A message lies on top of other words, and they must not shine through it */
+.glass-pill.message-pill {
+  background: var(--bg-card);
+}
+
 .media-glass-btn {
   background: rgba(0, 0, 0, 0.42);
   backdrop-filter: saturate(180%) blur(16px);
