@@ -27,6 +27,16 @@ describe('shape of the finished video', () => {
   });
 });
 
+it('what lies on a picture never touches its edge', () => {
+  for (const frame of SHAPES) {
+    const free = freePart(frame, false);
+    const air = 0.03 * Math.min(frame.width, frame.height);
+    for (const gap of [free.x, free.y, frame.width - free.x - free.width, frame.height - free.y - free.height]) {
+      expect(gap).toBeGreaterThan(air);
+    }
+  }
+});
+
 const SHAPES: Size[] = [
   { width: 720, height: 1280 },
   { width: 720, height: 960 },

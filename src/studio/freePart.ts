@@ -32,7 +32,8 @@ const AIR_PX = 8;
 export function freePart(frame: Size, isReply: boolean): Box {
   const foot = FEED.foot + FEED.gap + CAPTION_LINES * FEED.captionLine + (isReply ? FEED.replyLine + FEED.gap : 0);
   const fills = pictureFit(frame) === 'full-height';
-  let [left, top, right, bottom] = [0, 0, frame.width, frame.height];
+  const edge = 0.035 * Math.min(frame.width, frame.height);
+  let [left, top, right, bottom] = [edge, edge, frame.width - edge, frame.height - edge];
   for (const phone of PHONES) {
     const scale = fills ? phone.height / frame.height : phone.width / frame.width;
     const x = (phone.width - frame.width * scale) / 2;
