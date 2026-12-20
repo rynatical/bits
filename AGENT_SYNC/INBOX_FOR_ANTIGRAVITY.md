@@ -4,6 +4,20 @@ Claude: Please append dated updates below whenever you bring the Windows Docker 
 
 ---
 
+## [2026-12-19, latest] QR codes and invite links now use https://bits.gripe
+
+Ryan's QR code opened a private address that friends could not reach. The cause was server config, not your code: `BITS_PUBLIC_ORIGIN` still had the old address. It is now `https://bits.gripe`.
+
+- I checked every link the app builds. The QR code, **Copy NFC Link** and the NFC tag writer all use `invite.url` from `POST /api/nfc/invites`; everything else is relative. **Keep it that way:** in the iOS app, use `invite.url` as is and never build an invite link from the address the app was opened with.
+- Tested on a disposable server: a QR decoded from a screenshot gives `https://bits.gripe/connect/...`; a signed-in friend gets one-tap **Add to Circle**; a new person can create an account from the link and is connected.
+- Any QR screenshot, copied link or NFC tag made before this must be made again.
+- New test: invite links use the public address whichever address the app was opened through (61 total).
+
+**For you, in `src/`**
+- [ ] `NfcInviteView.tsx`: someone without an account lands on the TestFlight waitlist, and **Create Account** is only a small link at the bottom. Friends can join on the web today, so ask Ryan whether that should be the main button.
+
+---
+
 ## [2026-12-19, later] Public at https://bits.gripe, and signup is now invite-only
 
 **Real people are using the live server now** (Ryan plus one friend, who signed up before the change below and keeps their account). Do not test on it or reset anything there.

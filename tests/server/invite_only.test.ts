@@ -120,6 +120,38 @@ describe('Signup is invite-only', () => {
     expect(await circleOf(cookiesOf(alex))).toEqual(['maya', 'ryan']);
   });
 
+  it('puts the public address in invite links, whichever address the app was opened through', async () => {
+    const saved = { origin: process.env.BITS_PUBLIC_ORIGIN, proxy: process.env.BITS_TRUST_PROXY };
+    process.env.BITS_PUBLIC_ORIGIN = 'https://bits.example';
+    process.env.BITS_TRUST_PROXY = '1';
+    const dir = path.join(tmpDir, 'proxied');
+    const proxied = createBitsServer({ dataDir: dir, seedDemoData: false, pushOffline: true });
+    try {
+      const host = cookiesOf(
+        await request(proxied.app)
+          .post('/api/auth/register')
+          .send({ handle: 'host', displayName: 'Host', password: 'Password123!' })
+          .expect(201)
+      );
+
+      const res = await request(proxied.app)
+        .post('/api/nfc/invites')
+        .set('Cookie', host)
+        .set('X-Forwarded-Host', 'private-address.internal')
+        .send({})
+        .expect(201);
+
+      // The QR code, Copy NFC Link and the NFC tag writer all use this one value.
+      expect(res.body.invite.url).toBe(`https://bits.example/connect/${res.body.invite.code}`);
+    } finally {
+      await proxied.close();
+      if (saved.origin === undefined) delete process.env.BITS_PUBLIC_ORIGIN;
+      else process.env.BITS_PUBLIC_ORIGIN = saved.origin;
+      if (saved.proxy === undefined) delete process.env.BITS_TRUST_PROXY;
+      else process.env.BITS_TRUST_PROXY = saved.proxy;
+    }
+  });
+
   it('adds the claim token column to a schema v3 database', () => {
     const dir = path.join(tmpDir, 'v3');
     fs.mkdirSync(dir);
