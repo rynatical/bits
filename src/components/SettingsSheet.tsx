@@ -27,6 +27,7 @@ import { DebugTools } from './DebugTools';
 import { DiscardDialog, Question } from './DiscardDialog';
 import { SwitchRow } from './FormParts';
 import { NewPostsSetting } from './NewPostSwitches';
+import { useOverlayFocus } from './Sheet';
 
 interface SettingsSheetProps {
   appearance: Appearance;
@@ -102,6 +103,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   onShowToast,
 }) => {
   useBackLayer(onClose);
+  const box = useOverlayFocus(onClose);
   const [devices, setDevices] = useState<PushDeviceInfo[]>([]);
   const [hereDeviceId, setHereDeviceId] = useState<string | null>(null);
   const [pushBusy, setPushBusy] = useState(false);
@@ -194,7 +196,12 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
         exit={{ y: '100%' }}
         transition={{ type: 'spring', stiffness: 360, damping: 34 }}
         onClick={(e) => e.stopPropagation()}
-        className="w-full rounded-t-[32px] bg-[var(--bg-grouped)] border-t border-[var(--glass-border)] shadow-2xl overflow-hidden"
+        ref={box}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Preferences"
+        className="w-full rounded-t-[32px] bg-[var(--bg-grouped)] border-t border-[var(--glass-border)] shadow-2xl overflow-hidden outline-none"
       >
         <div className="pt-2.5 pb-1 flex justify-center">
           <div className="w-9 h-1 rounded-full bg-[var(--label-tertiary)]/45" />

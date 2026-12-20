@@ -132,11 +132,41 @@ describe('A phone that is signed out gets no notifications any more', () => {
       .send({ handle: 'ana', password: _what === 'the password changes' ? 'A new one 1' : PASSWORD })
       .expect(200);
     const me = { ...w.ana, cookies: back.headers['set-cookie'] as unknown as string[] };
-    // It is known which phone the tablet was: that one was signed out, so it gets no note
-    expect((await stateOf(me, 'tablet')).droppedAtSignOut).toBeUndefined();
-    expect((await stateOf(me, 'home')).droppedAtSignOut).toBe(true);
+    for (const phone of ['home', 'tablet']) {
+      expect(await stateOf(me, phone)).toMatchObject({ on: false, label: phone, droppedAtSignOut: true });
+    }
     await openApp(me, 'home');
     expect(await whoHears()).toEqual(['home']);
+    await openApp(me, 'tablet'); // somebody who knows the password signed in there
+    expect(await whoHears()).toEqual(['home', 'tablet']);
+  });
+
+  it('and is as it was before, once the same person signs in there again', async () => {
+    const phones = ['on', 'switched-off', 'removed-in-the-list', 'never-on'];
+    const signedIn = new Map<string, Person>();
+    for (const phone of phones) {
+      signedIn.set(phone, await w.signInAgain(w.ana));
+      if (phone !== 'never-on') await turnOn(signedIn.get(phone)!, phone);
+    }
+    await turnOff(signedIn.get('switched-off')!, 'switched-off');
+    const { devices } = (await w.call(w.ana, 'get', '/api/push/devices').expect(200)).body;
+    const id = devices.find((d: { label: string }) => d.label === 'removed-in-the-list').id;
+    await w.call(w.ana, 'post', '/api/push/unsubscribe').send({ id }).expect(200);
+
+    for (let i = 0; i < phones.length; i++) await signOutOther(w.ana);
+    expect(await whoHears()).toEqual([]);
+    for (const phone of phones) await w.call(signedIn.get(phone)!, 'get', '/api/auth/me').expect(401);
+
+    // Ben signs in on each of them first: nothing is turned on for him, and nothing said about Ana
+    for (const phone of phones) {
+      await openApp(w.ben, phone);
+      expect((await stateOf(w.ben, phone)).droppedAtSignOut).toBeUndefined();
+    }
+    expect(w.count('push_subscriptions')).toBe(0);
+
+    const again = await w.signInAgain(w.ana);
+    for (const phone of phones) await openApp(again, phone);
+    expect(await whoHears()).toEqual(['on']);
   });
 
   it('and nobody else is told: not another account on that phone, and not a visitor', async () => {

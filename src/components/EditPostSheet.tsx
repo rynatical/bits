@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { bitsApi } from '../api/client';
 import { FeedPost, SentPost } from '../types';
+import { isUnclear } from '../utils/attempt';
 import { plainError } from '../utils/plainError';
 import { isTooLong, TEXT_LIMITS } from '../utils/textLimits';
 import { ConfirmDialog, ErrorNote } from './ConfirmDialog';
@@ -20,6 +21,8 @@ export const EditPostSheet: React.FC<EditPostSheetProps> = ({ post, onClose, onE
   const [words, setWords] = useState(before);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** No answer came back, so it may be saved or not */
+  const [unsure, setUnsure] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const sending = useRef(false);
 
@@ -38,6 +41,7 @@ export const EditPostSheet: React.FC<EditPostSheetProps> = ({ post, onClose, onE
       onEdited(res.post);
       onClose();
     } catch (err) {
+      setUnsure(isUnclear(err));
       setError(plainError(err));
       setBusy(false);
     } finally {
@@ -74,7 +78,7 @@ export const EditPostSheet: React.FC<EditPostSheetProps> = ({ post, onClose, onE
       {leaving && (
         <ConfirmDialog
           title="Discard your changes?"
-          text="Your post stays as it was."
+          text={unsure ? 'They may not be saved.' : 'Your post stays as it was.'}
           confirmLabel="Discard"
           cancelLabel="Keep editing"
           onConfirm={onClose}

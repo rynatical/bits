@@ -2,7 +2,7 @@ import React, { RefObject, useEffect, useRef, useState } from 'react';
 import { animate, motion, useMotionValue, useReducedMotion, useTransform } from 'framer-motion';
 import { ArrowDown, Check, Loader2, WifiOff } from 'lucide-react';
 import { playDetentClick } from '../utils/sound';
-import { RefreshControl } from '../utils/useRefresh';
+import { RefreshControl, useRefresh } from '../utils/useRefresh';
 
 /** How far the indicator has to come down, in px. The finger travels about twice that. */
 const FAR_ENOUGH = 62;
@@ -91,6 +91,21 @@ export const PullToRefresh: React.FC<PullToRefreshProps> = ({
           {message}
         </span>
       </motion.div>
+    </div>
+  );
+};
+
+/** One thing that fills the screen, without a list of its own: pulled down, it is loaded again. */
+export const PullArea: React.FC<{ load: () => Promise<unknown>; top?: string; children: React.ReactNode }> = ({
+  load,
+  top,
+  children,
+}) => {
+  const area = useRef<HTMLDivElement>(null);
+  return (
+    <div ref={area} className="relative h-full">
+      <PullToRefresh refresh={useRefresh(load)} scrollRef={area} top={top} />
+      {children}
     </div>
   );
 };

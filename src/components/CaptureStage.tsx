@@ -32,6 +32,7 @@ interface CaptureStageProps {
   onCancel: () => void;
   onOpenStudio: (video: CapturedVideo) => void;
   replyingTo?: ComposeContext['replyingTo'];
+  onShowToast: (message: string) => void;
   /** The Talk / Photo / Video switch, or the title of a video reply. */
   heading: React.ReactNode;
 }
@@ -55,8 +56,10 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
   onCancel,
   onOpenStudio,
   replyingTo,
+  onShowToast,
   heading,
 }) => {
+  const made = kind === 'photo' ? photo?.url : video?.videoUrl;
   const [preparing, setPreparing] = useState(false);
   const [recording, setRecording] = useState(false);
   const [authModal, setAuthModal] = useState<AuthenticityModalState | null>(null);
@@ -163,7 +166,11 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
           durationSec={kind === 'video' ? video?.durationSec : undefined}
           covered={posting || covered}
         >
-          <SendCard status={tooLong ? undefined : sendStatus} onRetry={onPost} />
+          <SendCard
+            status={tooLong ? undefined : sendStatus}
+            onRetry={onPost}
+            made={made ? { url: made, kind, onShowToast } : undefined}
+          />
           <input
             type="text"
             value={caption}
@@ -200,7 +207,13 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
                 onClick={() => onOpenStudio(video)}
               />
             ) : (
-              <PostButton busy={posting} disabled={captionTooLong} label="Post" busyLabel="Posting…" onClick={onPost} />
+              <PostButton
+                busy={posting}
+                disabled={captionTooLong || (sendStatus?.kind === 'failed' && sendStatus.final)}
+                label="Post"
+                busyLabel="Posting…"
+                onClick={onPost}
+              />
             )}
           </div>
         </CapturePreview>

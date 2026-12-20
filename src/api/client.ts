@@ -56,7 +56,34 @@ async function readJson<T>(res: Response): Promise<T> {
   return parsed as T;
 }
 
-async function apiFetch<T>(
+/** The password was changed, and this phone has not heard of it yet: it still has its old cookie. */
+export const isPasswordChanged = (err: unknown): boolean =>
+  err instanceof BitsApiError && err.status === 409 && err.message === 'One moment. Please try again.';
+
+/** While true, the page that changed the password is sending that again. Then everything works as before. */
+let passwordIsSentAgain = false;
+export const holdOtherRequests = (hold: boolean) => {
+  passwordIsSentAgain = hold;
+};
+const OTHERS_WAIT_MS = 10_000;
+
+/** Nothing was done for a request in between, so it waits for the new cookie and is sent again. */
+async function onceSignedIn<T>(request: () => Promise<T>): Promise<T> {
+  const giveUpAt = Date.now() + OTHERS_WAIT_MS;
+  for (;;) {
+    try {
+      return await request();
+    } catch (err) {
+      if (!isPasswordChanged(err) || (!passwordIsSentAgain && Date.now() >= giveUpAt)) throw err;
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
+  }
+}
+
+const apiFetch = <T>(url: string, init?: RequestInit & { background?: boolean }): Promise<T> =>
+  onceSignedIn(() => fetchOnce<T>(url, init));
+
+async function fetchOnce<T>(
   url: string,
   init: RequestInit & { background?: boolean } = {}
 ): Promise<T> {
@@ -78,9 +105,23 @@ async function apiFetch<T>(
 }
 
 /** Like apiFetch, but says how much has been sent: fetch cannot do that. */
-function apiUpload<T>(url: string, body: string, onProgress: (fraction: number) => void, signal?: AbortSignal): Promise<T> {
+const apiUpload = <T>(
+  url: string,
+  body: string,
+  onProgress: (fraction: number) => void,
+  signal?: AbortSignal
+): Promise<T> => onceSignedIn(() => uploadOnce<T>(url, body, onProgress, signal));
+
+function uploadOnce<T>(
+  url: string,
+  body: string,
+  onProgress: (fraction: number) => void,
+  signal?: AbortSignal
+): Promise<T> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
+    if (signal?.aborted) return reject(new BitsApiError(NO_CONNECTION, 0));
+    signal?.addEventListener('abort', () => xhr.abort(), { once: true });
     xhr.open('POST', url);
     xhr.setRequestHeader('Content-Type', 'application/json');
     xhr.setRequestHeader('X-Bits-Client', '1');
@@ -89,7 +130,6 @@ function apiUpload<T>(url: string, body: string, onProgress: (fraction: number) 
     };
     xhr.onerror = () => reject(new BitsApiError(NO_CONNECTION, 0));
     xhr.onabort = xhr.onerror;
-    signal?.addEventListener('abort', () => xhr.abort());
     xhr.onload = () => {
       const headers = { 'x-bits-app': xhr.getResponseHeader('x-bits-app') ?? '' };
       resolve(readJson<T>(new Response(xhr.responseText, { status: xhr.status, headers })));
@@ -138,22 +178,28 @@ export const bitsApi = {
     password: string;
     inviteCode?: string;
     waitlistClaimToken?: string;
-  }) =>
+    /** See useAttemptId. The server answers a repeat as it would have the first time. */
+    attemptId: string;
+  }, signal: AbortSignal) =>
     apiFetch<{
       user: ApiUser;
       recoveryCode: string;
       connectedWith: { id: string; handle: string; displayName: string } | null;
       retroactiveConnections?: Array<{ id: string; handle: string; displayName: string }>;
-    }>('/api/auth/register', { method: 'POST', body: JSON.stringify(body) }),
+    }>('/api/auth/register', { method: 'POST', body: JSON.stringify(body), signal }),
   login: (body: { handle: string; password: string; inviteCode?: string }) =>
     apiFetch<{
       user: ApiUser;
       connectedWith: { id: string; handle: string; displayName: string } | null;
     }>('/api/auth/login', { method: 'POST', body: JSON.stringify(body) }),
-  recover: (body: { handle: string; recoveryCode: string; newPassword: string }) =>
+  recover: (
+    body: { handle: string; recoveryCode: string; newPassword: string; attemptId: string },
+    signal: AbortSignal
+  ) =>
     apiFetch<{ user: ApiUser; recoveryCode: string }>('/api/auth/recover', {
       method: 'POST',
       body: JSON.stringify(body),
+      signal,
     }),
   logout: () => apiFetch<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
   updateProfile: (body: { displayName?: string; bio?: string; currentVibe?: string }) =>
@@ -266,7 +312,6 @@ export const bitsApi = {
       type: 'text' | 'audio' | 'gif';
       text?: string;
       replyToCommentId?: string;
-      replyToName?: string;
       audioKey?: string;
       audioDurationSec?: number;
       audioBars?: number[];
@@ -278,6 +323,7 @@ export const bitsApi = {
     apiFetch<{ comment: Reply }>(`/api/posts/${encodeURIComponent(postId)}/comments`, {
       method: 'POST',
       body: JSON.stringify(body),
+      keepalive: true, // still goes out when the app is closed in the same moment
     }),
 
   // Daily Prompt
@@ -373,8 +419,8 @@ export const bitsApi = {
 
   // Web Push & Notification Preferences
   getPushKey: () => apiFetch<{ publicKey: string }>('/api/push/key', { cache: 'no-store' }),
-  getPushDevices: (here?: string | null) =>
-    apiFetch<{
+  getPushDevices: (here?: string | null, { atOnce = false } = {}) =>
+    (atOnce ? fetchOnce : apiFetch)<{
       devices: PushDeviceInfo[];
       here: {
         on: boolean;
@@ -449,10 +495,18 @@ export const bitsApi = {
   cancelAllInvites: () => apiFetch<{ ok: true; cancelled: number }>('/api/nfc/invites', { method: 'DELETE' }),
 
   // Your account
-  changePassword: (currentPassword: string, newPassword: string) =>
-    apiFetch<{ ok: true; signedOut: number; invitesCancelled: number }>('/api/auth/password', {
+  /** An account with a recovery code gets a new one with it, which is shown this once. */
+  changePassword: (currentPassword: string, newPassword: string, attemptId: string, signal: AbortSignal) =>
+    apiFetch<{
+      ok: true;
+      signedOut: number;
+      invitesCancelled: number;
+      waitingCancelled: number;
+      recoveryCode?: string;
+    }>('/api/auth/password', {
       method: 'POST',
-      body: JSON.stringify({ currentPassword, newPassword }),
+      body: JSON.stringify({ currentPassword, newPassword, attemptId }),
+      signal,
     }),
   getDevices: () => apiFetch<{ sessions: SignedInDevice[] }>('/api/auth/sessions', { cache: 'no-store' }),
   signOutDevice: (id: string) =>

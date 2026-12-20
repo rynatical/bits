@@ -1,5 +1,5 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { Answer, ask, asked, happens, person, post, resetServer, routes, server, talk } from '../client/standIn.ts';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { Answer, ask, asked, happens, loseAnswer, person, post, resetServer, routes, server, talk } from '../client/standIn.ts';
 import { FILES, PASSWORD, Person, World } from './world.ts';
 
 /**
@@ -23,7 +23,8 @@ const aMoment = () => new Promise((done) => setTimeout(done, 3)); // so nothing 
 interface Side {
   /** The ids on this side, by a name that is the same on both */
   ids: Record<string, string>;
-  ask(method: string, url: string, body?: object): Promise<Answer>;
+  /** `isLost`: the answer never gets to the phone, nor does the cookie in it */
+  ask(method: string, url: string, body?: object, isLost?: boolean): Promise<Answer>;
 }
 
 let world: World;
@@ -32,8 +33,8 @@ let kim: Person;
 let cleo: Person;
 const real: Side = {
   ids: {},
-  async ask(method, url, body) {
-    const req = world.call(sam, method.toLowerCase() as 'get', url);
+  async ask(method, url, body, isLost) {
+    const req = world.call(isLost ? { ...sam } : sam, method.toLowerCase() as 'get', url);
     const res = await (body ? req.send(body) : req);
     await aMoment();
     return { status: res.status, body: res.body };
@@ -41,8 +42,8 @@ const real: Side = {
 };
 const standIn: Side = {
   ids: {},
-  async ask(method, url, body) {
-    const answer = ask(method, url, body);
+  async ask(method, url, body, isLost) {
+    const answer = (isLost ? loseAnswer : ask)(method, url, body);
     await aMoment();
     return answer;
   },
@@ -75,8 +76,11 @@ async function friendsShare() {
     world.comment(kim, photo, { type: 'audio', audioKey: await up('audio'), audioDurationSec: 3, audioBars: BARS })
   );
   const moving = await made(world.comment(kim, photo, { type: 'gif', gif: GIF }));
+  const cleos = await made(world.comment(cleo, photo, 'Nobody Sam knows'));
+  const toCleo = await made(world.comment(kim, photo, { type: 'text', text: 'To her', replyToCommentId: cleos }));
+  const toKim = await made(world.comment(kim, photo, { type: 'text', text: 'To myself', replyToCommentId: toCleo }));
   world.srv.db.prepare('DELETE FROM notifications').run();
-  real.ids = { sam: sam.id, kim: kim.id, photo, clip, voice, thought, hidden, hello, answer, spoken, moving };
+  real.ids = { sam: sam.id, kim: kim.id, photo, clip, voice, thought, hidden, hello, answer, spoken, moving, toCleo, toKim };
 
   resetServer();
   server.posts = [
@@ -93,10 +97,13 @@ async function friendsShare() {
     { id: 'c3', authorId: 'kim', type: 'text', text: 'And again', replyToCommentId: 'c1', createdAt: now },
     { id: 'c4', authorId: 'kim', type: 'audio', audioUrl: '/media/s.m4a', audioDurationSec: 3, audioBars: BARS, createdAt: now },
     { id: 'c5', authorId: 'kim', type: 'gif', gif: GIF, createdAt: now },
+    { id: 'c6', authorId: 'cleo', type: 'text', text: 'Nobody Sam knows', createdAt: now },
+    { id: 'c7', authorId: 'kim', type: 'text', text: 'To her', replyToCommentId: 'c6', createdAt: now },
+    { id: 'c9', authorId: 'kim', type: 'text', text: 'To myself', replyToCommentId: 'c6', answers: 'c7', createdAt: now },
   ];
   standIn.ids = {
     sam: 'sam', kim: 'kim', photo: 'p1', clip: 'p2', voice: 'p3', thought: 'p4', hidden: 'p9',
-    hello: 'c1', answer: 'c3', spoken: 'c4', moving: 'c5',
+    hello: 'c1', answer: 'c3', spoken: 'c4', moving: 'c5', toCleo: 'c7', toKim: 'c9',
   };
 }
 
@@ -150,8 +157,27 @@ async function promptEnds() {
   server.prompt!.secondsRemaining = 0;
 }
 
+/** Sam has a second phone, and somebody waits to join with Sam's invite. */
+async function samHasMore() {
+  await world.signInAgain(sam);
+  await world.call(null, 'post', '/api/waitlist').send({ appleIdEmail: 'nora@example.com', inviteCode: real.ids.invite }).expect(201);
+  server.otherPhones = 1;
+  server.invites[0].waiting = 1;
+}
+
+async function kimInvites() {
+  real.ids.kimsInvite = await world.invite(kim);
+  server.invitesFrom.link1 = person('kim', 'Kim');
+  standIn.ids.kimsInvite = 'link1';
+}
+
+async function quarterOfAnHourLater() {
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 16 * 60_000 });
+}
+
 /** `keep` remembers an id from the answer under a name, for the questions after it. */
 interface Question {
+  isLost?: boolean;
   ask: string;
   body?: (ids: Record<string, string>) => object;
   keep?: [string, (body: any) => string];
@@ -161,9 +187,20 @@ const q = (asks: string, body?: object | Question['body'], keep?: Question['keep
   body: typeof body === 'function' ? (body as Question['body']) : body && (() => body),
   keep,
 });
+const lost = (...question: Parameters<typeof q>): Question => ({ ...q(...question), isLost: true });
 const postId = (body: any) => body.post.id;
 const commentId = (body: any) => body.comment.id;
 const key = (body: any) => body.mediaKey;
+const code = (body: any) => body.recoveryCode;
+
+const NEXT = 'A new one 1';
+const newPassword = { currentPassword: PASSWORD, newPassword: NEXT, attemptId: 'the-first-attempt' };
+const recovery = (more: object = {}) => (ids: Record<string, string>) => ({
+  handle: 'sam', recoveryCode: ids.code, newPassword: PASSWORD, attemptId: 'the-second-attempt', ...more,
+});
+const signUp = (more: object = {}) => (ids: Record<string, string>) => ({
+  handle: 'nora', displayName: 'Nora', password: PASSWORD, inviteCode: ids.kimsInvite, attemptId: 'the-third-attempt', ...more,
+});
 
 const script: Array<Question | (() => Promise<void>)> = [
   friendsShare,
@@ -249,6 +286,14 @@ const script: Array<Question | (() => Promise<void>)> = [
   q('DELETE /api/posts/{photo}/comments/{said}'),
   q('DELETE /api/posts/{photo}/comments/{said}'),
   q('DELETE /api/posts/{photo}/comments/{hello}'),
+  // The first comment of a conversation goes, and the answers to it stay together
+  q('POST /api/posts/{photo}/comments', (ids) => ({ type: 'text', text: 'Same', replyToCommentId: ids.mine }), ['under', commentId]),
+  q('POST /api/posts/{photo}/comments', (ids) => ({ type: 'text', text: 'Again', replyToCommentId: ids.under }), ['deeperStill', commentId]),
+  q('DELETE /api/posts/{photo}/comments/{mine}'),
+  q('GET /api/posts/{photo}/comments'),
+  q('POST /api/posts/{photo}/comments', (ids) => ({ type: 'text', text: 'Joining in', replyToCommentId: ids.under }), ['joined', commentId]),
+  q('POST /api/posts/{photo}/comments', (ids) => ({ type: 'text', text: 'Too late', replyToCommentId: ids.mine }), ['tooLate', commentId]),
+  q('GET /api/posts/{photo}/comments'),
 
   // The Daily Prompt
   q('GET /api/prompt/today'),
@@ -308,6 +353,42 @@ const script: Array<Question | (() => Promise<void>)> = [
   q('GET /api/feed?limit=15'),
   q('GET /api/posts/{photo}'),
 
+  // A new password. The answer gets lost, so this phone has its old cookie until the same is sent again
+  samHasMore,
+  q('GET /api/nfc/invites'),
+  q('POST /api/auth/password', { ...newPassword, newPassword: 'short' }),
+  q('POST /api/auth/password', { ...newPassword, currentPassword: 'not mine' }),
+  lost('POST /api/auth/password', newPassword, ['lostCode', code]),
+  q('GET /api/auth/me'),
+  q('GET /api/live'),
+  q('GET /api/push/devices'),
+  q('POST /api/push/unsubscribe', { id: 'dev_1' }),
+  q('POST /api/push/unsubscribe', { endpoint: 'https://push.example/nothing' }),
+  q('POST /api/auth/password', { ...newPassword, attemptId: 'another-attempt-' }),
+  q('POST /api/auth/password', { ...newPassword, attemptId: undefined }),
+  q('POST /api/auth/password', { ...newPassword, newPassword: 'Something else 1' }),
+  lost('POST /api/auth/password', newPassword),
+  q('GET /api/live'),
+  q('POST /api/auth/password', newPassword),
+  q('GET /api/nfc/invites'),
+  q('POST /api/auth/password', newPassword, ['code', code]), // the cookie arrived, the words did not
+  q('GET /api/circle'),
+  q('POST /api/auth/password', { currentPassword: PASSWORD, newPassword: NEXT }),
+  lost('POST /api/auth/password', { currentPassword: NEXT, newPassword: PASSWORD, attemptId: 'the-fourth-attempt' }, ['code', code]),
+  q('POST /api/auth/logout'),
+  q('GET /api/auth/me'),
+
+  // A recovery whose answer gets lost
+  q('POST /api/auth/recover', recovery({ newPassword: 'short' })),
+  q('POST /api/auth/recover', (ids) => recovery({ recoveryCode: ids.lostCode })(ids)),
+  lost('POST /api/auth/recover', recovery()),
+  q('GET /api/auth/me'),
+  q('POST /api/auth/recover', recovery({ attemptId: 'another-attempt-' })),
+  q('POST /api/auth/recover', recovery({ attemptId: undefined })),
+  q('POST /api/auth/recover', recovery({ newPassword: 'Something else 1' })),
+  q('POST /api/auth/recover', recovery({ handle: ' @Sam' })),
+  q('GET /api/auth/me'),
+
   // Leaving
   q('POST /api/auth/logout'),
   q('GET /api/feed?limit=15'),
@@ -317,27 +398,59 @@ const script: Array<Question | (() => Promise<void>)> = [
   q('POST /api/auth/login', { handle: 'sam', password: PASSWORD }),
   q('POST /api/account/delete', { password: PASSWORD }),
   q('GET /api/auth/me'),
+
+  // Somebody new signs up on this phone, and that answer gets lost
+  kimInvites,
+  q('POST /api/auth/register', signUp({ handle: 'x' })),
+  q('POST /api/auth/register', signUp({ displayName: ' ' })),
+  q('POST /api/auth/register', signUp({ password: 'short' })),
+  q('POST /api/auth/register', signUp({ inviteCode: undefined })),
+  q('POST /api/auth/register', signUp({ inviteCode: 'nothing' })),
+  q('POST /api/auth/register', signUp({ handle: '@Sam' })),
+  lost('POST /api/auth/register', signUp(), ['nora', (b) => b.user.id]),
+  q('GET /api/auth/me'),
+  q('POST /api/auth/register', signUp({ attemptId: 'another-attempt-' })),
+  q('POST /api/auth/register', signUp({ password: 'Something else 1' })),
+  q('POST /api/auth/register', signUp()),
+  q('GET /api/auth/me'),
+  q('GET /api/circle'),
+  q('POST /api/auth/recovery-code', { password: 'not mine' }),
+  q('POST /api/auth/recovery-code', { password: PASSWORD }),
+  q('POST /api/auth/password', newPassword),
+  q('POST /api/auth/password', { currentPassword: NEXT, newPassword: PASSWORD }),
+  q('POST /api/auth/password', newPassword), // too late: the password has changed again since
+  lost('POST /api/auth/password', { ...newPassword, attemptId: 'the-fifth-attempt' }),
+  quarterOfAnHourLater,
+  q('GET /api/live'),
+  q('POST /api/auth/password', { ...newPassword, attemptId: 'the-fifth-attempt' }),
 ];
 
 /** Only these may differ: times, random names, and what the host decides. Their kind has to be the same. */
 const BY_KIND = new Set(
   ('createdAt editedAt expiresAt readAt startedAt refreshedAt uptimeSec at seq nextCursor bootId version mediaKey authSource ' +
-    'avatarGradient metViaNfcDate secondsRemaining question enabled startHour endHour awakeHoursLabel todayState').split(' ')
+    'recoveryCode avatarGradient metViaNfcDate secondsRemaining question enabled startHour endHour awakeHoursLabel todayState').split(' ')
 );
 
-/** An answer with the names of things instead of their ids, so both sides can be compared. */
-function readable(value: unknown, ids: Record<string, string>, field = ''): unknown {
+/**
+ * An answer with the names of things instead of their ids, so both sides can be compared. A conversation
+ * without a first comment has a made-up name: which comments share one counts, not what it is.
+ */
+function readable(value: unknown, ids: Record<string, string>, field = '', threads: string[] = []): unknown {
   if (value === null || value === undefined) return value;
-  if (Array.isArray(value)) return value.map((item) => readable(item, ids, field));
+  if (Array.isArray(value)) return value.map((item) => readable(item, ids, field, threads));
   if (typeof value === 'object') {
     return Object.fromEntries(
       Object.entries(value)
         .filter(([, v]) => v !== undefined)
         .sort(([a], [b]) => a.localeCompare(b))
-        .map(([k, v]) => [k, readable(v, ids, k)])
+        .map(([k, v]) => [k, readable(v, ids, k, threads)])
     );
   }
   if (BY_KIND.has(field)) return `(${typeof value})`;
+  if (field === 'threadId' && /^thread_\w{12}$/.test(String(value))) {
+    if (!threads.includes(String(value))) threads.push(String(value));
+    return `<thread ${threads.indexOf(String(value)) + 1}>`;
+  }
   if (typeof value !== 'string' || field === 'handle' || field === 'mentions') return value;
   const byLength = Object.entries(ids).sort(([, a], [, b]) => b.length - a.length);
   const named = byLength.reduce((text, [name, id]) => (text === id || /[/=]/.test(text) ? text.replace(id, `<${name}>`) : text), value);
@@ -356,14 +469,17 @@ describe('the stand-in server that the app is tested with', () => {
       for (const side of [real, standIn]) {
         const filled = step.ask.replace(/\{(\w+)\}/g, (_, name) => side.ids[name]);
         const [method, url] = [filled.slice(0, filled.indexOf(' ')), filled.slice(filled.indexOf(' ') + 1)];
-        const { status, body } = await side.ask(method, url, step.body?.(side.ids));
+        const { status, body } = await side.ask(method, url, step.body?.(side.ids), step.isLost);
         if (step.keep) side.ids[step.keep[0]] = step.keep[1](body);
         both.push(readable({ status, body }, side.ids));
       }
       answers.push({ ask: step.ask, real: both[0], standIn: both[1] });
     }
   }, 60_000);
-  afterAll(() => world.close());
+  afterAll(() => {
+    vi.useRealTimers();
+    return world.close();
+  });
 
   it('answers everything like the real one, field by field', () => {
     for (const { ask: question, real: want, standIn: got } of answers) {

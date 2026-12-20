@@ -6,6 +6,8 @@ export interface OpenRequest {
   link: AppLink | null;
   /** Whose notification it was. Nobody else who uses this phone gets to see it. */
   account?: string;
+  /** Going back leads to the activity list again */
+  fromActivity?: boolean;
 }
 
 export function requestFromAddress(): OpenRequest | null {

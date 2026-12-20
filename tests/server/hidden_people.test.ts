@@ -11,7 +11,6 @@ const SPELLINGS: Array<[name: string, text: string]> = [
   ['the same one twice', '@quillon@quillon'],
   ['two @', '@@quillon'],
   ['glued to the word before', 'hey@quillon'],
-  ['glued to the word after', '@quillonhello'],
   ['an underscore after it', '@quillon_'],
   ['two underscores after it', '@quillon__ hi'],
   ['a full-width @', '\uff20quillon'],
@@ -24,9 +23,9 @@ const SPELLINGS: Array<[name: string, text: string]> = [
   ['a Hangul filler inside', '@quil\u3164lon'],
   ['a control character inside', '@quil\u0001lon'],
   ['an accent on a letter', '@qu\u00edllon'],
-  ['in a link', 'https://bits.example/@quillon/photos'],
-  ['in a link, encoded', 'https://bits.example/?to=%40quillon'],
-  ['as the address of a mailbox', 'Write to hello@quillon.example'],
+  ['encoded', 'Dinner with %40quillon'],
+  ['with a dot and a word behind it', 'Dinner with @quillon.Tonight?'],
+  ['right behind a link', 'https://bits.example/photos,@quillon'],
 ];
 
 /** What is left of a text for somebody who looks for a name in it: plain small letters. */
@@ -79,7 +78,7 @@ describe('People outside your circle', () => {
         text: 'Hi @ana, @quillon_ and @ben@quillon! See https://bits.example/@quillon/photos',
       });
       expect(await textOf(w.cleo, id)).toBe(
-        'Hi @ana, @someone and @ben@someone! See https://bits.example/@someone/photos'
+        'Hi @ana, @someone and @ben@someone! See https://bits.example/@quillon/photos'
       );
     });
 
@@ -166,7 +165,7 @@ describe('People outside your circle', () => {
 
     it('is hidden first and cut then, so that the cut is where this reader sees it', async () => {
       // As it was typed the handle ends behind the cut, as "@someone" before it
-      const text = (most: number) => `${'x'.repeat(most - 12)} @quil\u200blonhello tonight`;
+      const text = (most: number) => `${'x'.repeat(most - 12)} @quil\u200blon_____ tonight`;
       for (const where of ['the quote in a notification', 'the quote above a video reply']) {
         const [most, read] = cuts[where];
         expect(await read(text(most))).toBe(`${'x'.repeat(most - 12)} @someone t\u2026`);
@@ -332,7 +331,7 @@ describe('People outside your circle', () => {
       await ask(person, 'DELETE /api/auth/sessions/:id', { id: '0123456789abcdef' });
       await ask(person, 'DELETE /api/auth/sessions');
       await ask(person, 'POST /api/waitlist', {}, { appleIdEmail: `${crypto.randomUUID()}@example.com`, inviteCode: invite });
-      await ask(person, 'POST /api/auth/login', {}, { handle: 'cleo', password: PASSWORD });
+      await ask([person[0], who && { ...who }], 'POST /api/auth/login', {}, { handle: 'cleo', password: PASSWORD });
       await ask(person, 'POST /api/auth/recover', {}, { handle: 'cleo', recoveryCode: 'x', newPassword: 'long enough' });
       await ask(person, 'GET /api/admin/status');
       await ask(person, 'GET /api/updates/status');

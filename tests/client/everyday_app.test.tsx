@@ -6,7 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { App } from '../../src/App.tsx';
 import { clearDrafts } from '../../src/utils/drafts.ts';
 import * as pushLink from '../../src/utils/pushLink.ts';
-import { happens, installServer, person, server, talk, wait } from './appServer.ts';
+import { happens, installServer, lost, person, server, talk, wait } from './appServer.ts';
 
 beforeAll(() => {
   vi.useFakeTimers();
@@ -170,7 +170,7 @@ describe('the activity list', () => {
     expect(screen.getByRole('button', { name: 'Profile' })).toBeInTheDocument(); // read now
   });
 
-  it('opens what it is about, and Back leads to the profile again', async () => {
+  it('opens what it is about, and Back leads to the list again, and from there to the profile', async () => {
     await start();
     await tap('Profile, 3 new');
     await tap('Activity, 3 new');
@@ -178,7 +178,30 @@ describe('the activity list', () => {
     expect(within(pushed()[0]).getByText('An older thought')).toBeInTheDocument();
     expect(screen.queryByRole('dialog', { name: 'Activity' })).toBeNull();
     await tap('Back');
+    expect(pushed()).toHaveLength(0);
+    const list = screen.getByRole('dialog', { name: 'Activity' });
+    expect(within(list).getByText(/Kim commented/)).toBeInTheDocument();
+    await tap('Close');
+    expect(screen.queryByRole('dialog', { name: 'Activity' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Activity' })).toBeInTheDocument();
+  });
+
+  it.each([
+    ['a friend', '/friend/kim', () => tap('Back')],
+    ['an answer to the Daily Prompt', '/prompt', () => tap('Close prompt viewer')],
+  ])('also after %s', async (_what, url, goBack) => {
+    server.prompt = {
+      id: 'q1', question: 'What is in front of you?', windowMinutes: 10, secondsRemaining: 0, locked: false, answeredBy: ['kim'],
+      responses: [{ id: 'a1', authorId: 'kim', mediaType: 'photo', mediaUrl: '/media/a1.jpg', timestamp: 'now', visualReplies: [] }],
+    };
+    server.activity = [{ ...server.activity[0], body: 'Look at this', url }];
+    await start();
+    await tap('Profile, 3 new');
+    await tap('Activity, 3 new');
+    await tap(/Look at this/);
+    expect(screen.queryByRole('dialog', { name: 'Activity' })).toBeNull();
+    await goBack();
+    expect(screen.getByRole('dialog', { name: 'Activity' })).toBeInTheDocument();
   });
 
   it('keeps its number up to date while the app is open', async () => {
@@ -209,6 +232,23 @@ describe('friends', () => {
     await tap('Feed');
     expect(screen.queryByText('Newest thought')).toBeNull();
     expect(screen.getByText('From Lea')).toBeInTheDocument();
+  });
+
+  it('take everything along the moment they are removed, also when nothing can be loaded just then', async () => {
+    server.circle = [...server.circle, person('lea', 'Lea')];
+    server.posts = [talk('p9', 'From Lea', { authorId: 'lea' }), ...server.posts];
+    await start();
+    await tap('Circle');
+    await tap(/Kim/);
+    await tap('Options for Kim');
+    await tap('Remove from circle');
+    server.onTheWay = (call) => (call.startsWith('GET') ? { there: lost() } : undefined);
+    await hold(/Hold to remove Kim/);
+    await wait(500);
+    await tap('Feed');
+    expect(screen.queryByText('Newest thought')).toBeNull();
+    expect(screen.getByText('From Lea')).toBeInTheDocument();
+    expect(screen.getByText('1/2')).toBeInTheDocument(); // no empty pages where Kim's were
   });
 
   it('who remove you are gone quietly, also while you look at their profile', async () => {
@@ -264,11 +304,13 @@ describe('your account', () => {
     expect(screen.getByRole('heading', { name: 'Samantha Lee, refresh' })).toBeInTheDocument();
   });
 
-  it('says before a new password that open invites stop working', async () => {
+  it('says before a new password which invites stop working, and who waits with them', async () => {
+    const invite = { label: 'Invite link', createdAt: Date.now(), expiresAt: Date.now() + 86_400_000 };
+    server.invites = [{ ...invite, code: 'c1', waiting: 1 }, { ...invite, code: 'c2' }];
     await start();
     await openAccount();
     await tap('Password');
-    expect(screen.getByText(/invite links you have shared stop working/i)).toBeInTheDocument();
+    expect(screen.getByText(/your 2 open invites stop working\. 1 person is waiting to join with them/)).toBeInTheDocument();
   });
 
   it('ends on the sign-in screen once it is deleted', async () => {

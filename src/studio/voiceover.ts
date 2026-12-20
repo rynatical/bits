@@ -1,7 +1,8 @@
 // Records the person's voice while the preview plays. (Voice messages elsewhere have their own recorder.)
 import { StudioEngine } from './engine';
 import { setAudioSession } from './mixer';
-import { record, Recording } from './recording';
+import { record } from './recording';
+import { watchMicrophone } from '../utils/useVoiceRecorder';
 
 /** 'silent' when the microphone was on but gave nothing. */
 export type VoiceProblem = 'refused' | 'missing' | 'silent' | 'failed';
@@ -20,35 +21,6 @@ export interface VoiceTake {
   /** Ends the take and turns it into a sound. `skipSec` is what was recorded before the picture ran. */
   finish: () => Promise<{ sourceId: string; sourceSec: number; skipSec: number }>;
   discard: () => void;
-}
-
-/** Phones mute the microphone for a moment now and then; after this long, something else has it. */
-const MUTED_MS = 500;
-
-function watchMicrophone(microphone: MediaStream, recording: Recording): { lost: Promise<void>; stopWatching: () => void } {
-  const [track] = microphone.getAudioTracks();
-  let timer = 0;
-  let onLost = () => {};
-  const lost = new Promise<void>((resolve) => (onLost = resolve));
-  const onMute = () => {
-    window.clearTimeout(timer);
-    timer = window.setTimeout(onLost, MUTED_MS);
-  };
-  const onUnmute = () => window.clearTimeout(timer);
-  track.addEventListener('ended', onLost);
-  track.addEventListener('mute', onMute);
-  track.addEventListener('unmute', onUnmute);
-  if (track.muted) onMute();
-  void recording.broke.then(onLost);
-  return {
-    lost,
-    stopWatching: () => {
-      window.clearTimeout(timer);
-      track.removeEventListener('ended', onLost);
-      track.removeEventListener('mute', onMute);
-      track.removeEventListener('unmute', onUnmute);
-    },
-  };
 }
 
 async function openMicrophone(): Promise<MediaStream> {
@@ -89,7 +61,10 @@ export async function startVoiceover(engine: StudioEngine, cancelled: () => bool
       if (cancelled()) return null;
       throw new VoiceError('failed');
     }
-    const { lost, stopWatching } = watchMicrophone(microphone, recording);
+    let onLost = () => {};
+    const lost = new Promise<void>((resolve) => (onLost = resolve));
+    const stopWatching = watchMicrophone(microphone, onLost);
+    void recording.broke.then(onLost);
     return {
       startSec,
       lost,

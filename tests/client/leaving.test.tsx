@@ -9,6 +9,7 @@ import { ProfileView } from '../../src/components/ProfileView.tsx';
 import { PromptAnswerSheet } from '../../src/components/PromptAnswerSheet.tsx';
 import { bitsApi } from '../../src/api/client.ts';
 import { clearDrafts } from '../../src/utils/drafts.ts';
+import { testOutbox } from './outbox.ts';
 import * as mediaAuth from '../../src/utils/mediaAuth.ts';
 import type { Friend } from '../../src/types.ts';
 import { installFakeMicrophone } from './fakeMedia.ts';
@@ -191,17 +192,17 @@ const you: Friend = {
 };
 
 describe('comments', () => {
-  const comments = (postId: string, onAddReply = vi.fn().mockResolvedValue(true)) => {
+  const comments = (postId: string, add = vi.fn()) => {
     const onClose = vi.fn();
     const view = render(
       <CommentsSheet
-        draftKey={postId}
+        postId={postId}
+        outbox={testOutbox(add)}
         authorFirstName="Kim"
         replies={[]}
         friendsMap={{ me: you }}
         onClose={onClose}
         onSelectFriend={vi.fn()}
-        onAddReply={onAddReply}
         onShowToast={vi.fn()}
       />
     );
@@ -228,21 +229,21 @@ describe('comments', () => {
   });
 
   it('sends a comment once, however often the button is tapped', async () => {
-    const onAddReply = vi.fn().mockResolvedValue(true);
-    comments('p3', onAddReply);
+    const add = vi.fn();
+    comments('p3', add);
     fireEvent.change(box(), { target: { value: 'Yes!' } });
     const send = screen.getByRole('button', { name: 'Post comment' });
     fireEvent.click(send);
     fireEvent.click(send);
     await waitFor(() => expect(box()).toHaveValue(''));
-    expect(onAddReply).toHaveBeenCalledTimes(1);
+    expect(add).toHaveBeenCalledTimes(1);
   });
 
   it('asks before a running recording is lost', async () => {
     const mic = installFakeMicrophone();
     const { onClose } = comments('p1');
     tap('Record voice comment');
-    await screen.findByRole('button', { name: 'Stop voice comment' });
+    await screen.findByRole('button', { name: 'Send voice comment' });
     tap('Close comments');
     expect(onClose).not.toHaveBeenCalled();
     tap('Discard');

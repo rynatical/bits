@@ -4,6 +4,8 @@ import { pauseVoicePlayback } from './voicePlayback';
 
 export const MAX_VOICE_SEC = 60;
 const MIN_VOICE_MS = 1000;
+/** Phones mute the microphone for a moment now and then; after this long, something else has it. */
+const MUTED_MS = 500;
 
 export interface VoiceRecording {
   /** blob: URL of the recording. Whoever receives it uploads it and revokes it. */
@@ -11,6 +13,8 @@ export interface VoiceRecording {
   durationSec: number;
   /** Loudness over time, 10-100, for the waveform. */
   bars: number[];
+  /** Why it ended, if that was not your doing */
+  note?: string;
 }
 
 interface Session {
@@ -20,6 +24,9 @@ interface Session {
   levels: number[];
   timer: number;
   audioCtx?: AudioContext;
+  stopWatching: () => void;
+  /** Until somebody asks it to stop: when it stops before that, the microphone is gone */
+  isRunning: boolean;
 }
 
 // AAC in MP4 first: it is the one format both iPhone and Android can play back.
@@ -60,14 +67,35 @@ function openLevelMeter(stream: MediaStream): { audioCtx?: AudioContext; read: (
   }
 }
 
+/** A call or another app can take the microphone away, and a headset can be taken off. Returns how to stop watching. */
+export function watchMicrophone(stream: MediaStream, onLost: () => void): () => void {
+  const [track] = stream.getAudioTracks();
+  let timer = 0;
+  const onMute = () => {
+    window.clearTimeout(timer);
+    timer = window.setTimeout(onLost, MUTED_MS);
+  };
+  const onUnmute = () => window.clearTimeout(timer);
+  track.addEventListener('ended', onLost);
+  track.addEventListener('mute', onMute);
+  track.addEventListener('unmute', onUnmute);
+  if (track.muted) onMute();
+  return () => {
+    window.clearTimeout(timer);
+    track.removeEventListener('ended', onLost);
+    track.removeEventListener('mute', onMute);
+    track.removeEventListener('unmute', onUnmute);
+  };
+}
+
 /** Records the microphone, up to one minute. Leaving the screen discards a recording in progress. */
 export function useVoiceRecorder(onDone: (rec: VoiceRecording) => void, barCount: number) {
   const [recording, setRecording] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const sessionRef = useRef<Session | null>(null);
-  const startingRef = useRef(false);
-  const mountedRef = useRef(true);
+  /** The start that is waiting for the microphone. Stopping or leaving meanwhile calls it off. */
+  const startingRef = useRef<object | null>(null);
   const onDoneRef = useRef(onDone);
   onDoneRef.current = onDone;
 
@@ -76,27 +104,32 @@ export function useVoiceRecorder(onDone: (rec: VoiceRecording) => void, barCount
     if (!s) return;
     sessionRef.current = null;
     window.clearInterval(s.timer);
+    s.stopWatching();
     s.stream.getTracks().forEach((t) => t.stop());
     void s.audioCtx?.close().catch(() => {});
   }, []);
 
   const stop = useCallback(() => {
+    startingRef.current = null;
     const s = sessionRef.current;
-    if (s && s.recorder.state !== 'inactive') s.recorder.stop();
+    if (!s || s.recorder.state === 'inactive') return;
+    s.isRunning = false;
+    s.recorder.stop();
   }, []);
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      const s = sessionRef.current;
-      if (s) {
-        s.recorder.onstop = null;
-        if (s.recorder.state !== 'inactive') s.recorder.stop();
-        release();
-      }
-    };
+  /** Stops, and nothing is left of what was recorded. */
+  const discard = useCallback(() => {
+    startingRef.current = null;
+    const s = sessionRef.current;
+    if (!s) return;
+    s.recorder.onstop = null;
+    if (s.recorder.state !== 'inactive') s.recorder.stop();
+    release();
+    setRecording(false);
+    setSeconds(0);
   }, [release]);
+
+  useEffect(() => discard, [discard]);
 
   const start = useCallback(async () => {
     if (startingRef.current || sessionRef.current) return;
@@ -105,11 +138,14 @@ export function useVoiceRecorder(onDone: (rec: VoiceRecording) => void, barCount
       setError("This browser can't record sound from the microphone.");
       return;
     }
-    startingRef.current = true;
+    const starting = {};
+    startingRef.current = starting;
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     } catch (err) {
+      if (startingRef.current !== starting) return;
+      startingRef.current = null;
       const name = err instanceof DOMException ? err.name : '';
       setError(
         name === 'NotFoundError'
@@ -119,13 +155,12 @@ export function useVoiceRecorder(onDone: (rec: VoiceRecording) => void, barCount
             : 'Allow the microphone for bits in your browser settings, then try again.'
       );
       return;
-    } finally {
-      startingRef.current = false;
     }
-    if (!mountedRef.current) {
+    if (startingRef.current !== starting) {
       stream.getTracks().forEach((t) => t.stop());
       return;
     }
+    startingRef.current = null;
 
     pauseVoicePlayback();
     playVoiceNoteCue(true);
@@ -140,6 +175,7 @@ export function useVoiceRecorder(onDone: (rec: VoiceRecording) => void, barCount
       if (ev.data.size > 0) chunks.push(ev.data);
     };
     recorder.onstop = () => {
+      const isLost = session.isRunning;
       const elapsedMs = Date.now() - startedAt;
       release();
       playVoiceNoteCue(false);
@@ -148,13 +184,18 @@ export function useVoiceRecorder(onDone: (rec: VoiceRecording) => void, barCount
       const type = (recorder.mimeType || mimeType || 'audio/mp4').split(';')[0];
       const recorded = new Blob(chunks, { type });
       if (elapsedMs < MIN_VOICE_MS || recorded.size === 0) {
-        setError('That was too short. Record for at least a second.');
+        setError(
+          isLost
+            ? 'The microphone gave no sound. Check that no call or other app is using it, then try again.'
+            : 'That was too short. Record for at least a second.'
+        );
         return;
       }
       onDoneRef.current({
         audioUrl: URL.createObjectURL(recorded),
         durationSec: Math.max(1, Math.min(MAX_VOICE_SEC, Math.round(elapsedMs / 1000))),
         bars: levelsToBars(levels, barCount),
+        ...(isLost && { note: 'The microphone stopped, maybe because of a call. What you said until then is here.' }),
       });
     };
 
@@ -164,11 +205,25 @@ export function useVoiceRecorder(onDone: (rec: VoiceRecording) => void, barCount
       setSeconds(elapsed);
       if (elapsed >= MAX_VOICE_SEC) stop();
     }, 100);
-    sessionRef.current = { recorder, stream, startedAt, levels, timer, audioCtx: meter.audioCtx };
+    const onLost = () => {
+      if (recorder.state !== 'inactive') recorder.stop();
+    };
+    const session: Session = {
+      recorder,
+      stream,
+      startedAt,
+      levels,
+      timer,
+      audioCtx: meter.audioCtx,
+      stopWatching: watchMicrophone(stream, onLost),
+      isRunning: true,
+    };
+    sessionRef.current = session;
+    recorder.onerror = onLost;
     recorder.start();
     setSeconds(0);
     setRecording(true);
   }, [barCount, release, stop]);
 
-  return { recording, seconds, error, start, stop };
+  return { recording, seconds, error, start, stop, discard };
 }

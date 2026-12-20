@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   ArrowLeft,
@@ -9,11 +9,16 @@ import {
   UserCheck,
   UserPlus,
 } from 'lucide-react';
-import { ApiUser, bitsApi } from '../api/client';
+import { ApiUser, bitsApi, BitsApiError } from '../api/client';
 import { BitsWordmark } from './BitsLogos';
+import { ErrorNote } from './ConfirmDialog';
 import { CharactersLeft } from './FormParts';
+import { inTime, sendAgainIfUnclear, useAttemptId, useFindOut, useRequest } from '../utils/attempt';
+import { useBackLayer } from '../utils/backStack';
+import { plainError } from '../utils/plainError';
 import { playSoftTap } from '../utils/sound';
 import { isTooLong, TEXT_LIMITS } from '../utils/textLimits';
+import { codeIsSaved, noteCodeTrouble } from '../utils/unsavedCode';
 import { clearWaitlistClaim, readWaitlistClaim } from '../utils/waitlistClaim';
 
 type AuthScreenMode = 'login' | 'register' | 'recover';
@@ -28,12 +33,17 @@ interface AuthViewProps {
     inviterName: string;
     inviterHandle: string;
   } | null;
+  /** Why somebody who was signed in has to do that again */
+  note?: string | null;
   onBackToLanding?: () => void;
-  onAuthComplete: (
-    user: ApiUser,
-    connectedWith?: { id: string; handle: string; displayName: string } | null
-  ) => void;
+  /** Loads what they have and goes into the app. Rejects when that did not work. */
+  onAuthComplete: (user: ApiUser, connectedWith?: ConnectedWith) => void | Promise<void>;
 }
+
+type ConnectedWith = { id: string; handle: string; displayName: string } | null;
+
+/** Here "not allowed" means a wrong password or code, and the server says which */
+const signInError = (err: unknown) => (err instanceof BitsApiError ? err.message : plainError(err));
 
 /**
  * Production Auth Flow:
@@ -47,6 +57,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   accentColor,
   firstAccount = false,
   inviteContext,
+  note,
   onBackToLanding,
   onAuthComplete,
 }) => {
@@ -60,14 +71,13 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [password, setPassword] = useState('');
   const [recoveryCodeInput, setRecoveryCodeInput] = useState('');
   const [newPassword, setNewPassword] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, unsure: noAnswer, run, reset } = useRequest(signInError);
 
   // One-time Recovery Code save step (after register or recover)
   const [pendingRecovery, setPendingRecovery] = useState<{
     code: string;
     user: ApiUser;
-    connectedWith?: { id: string; handle: string; displayName: string } | null;
+    connectedWith?: ConnectedWith;
     isRotated?: boolean;
   } | null>(null);
   const invitedBy = inviteContext?.inviterName ?? (mode === 'register' ? savedWaitlist?.inviterName : undefined);
@@ -76,51 +86,61 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [copiedCode, setCopiedCode] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
   const [savedChecked, setSavedChecked] = useState(false);
+  // It is shown once, so nothing but "Continue" leads away from it
+  useBackLayer(() => {}, { open: pendingRecovery !== null });
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setBusy(true);
+  const attemptId = useAttemptId();
+  /** It was sent and nobody knows whether it was done. Only the very same again can find out. */
+  const unsure = noAnswer && mode !== 'login';
+  useEffect(() => {
+    // In case they give up here and sign in some day
+    if (unsure) noteCodeTrouble(handle, mode === 'register' ? 'missing' : 'unsure');
+  }, [unsure, handle, mode]);
+
+  /** Signed in already, with only the circle still to load */
+  const [entering, setEntering] = useState<{ as: string; user: ApiUser; connectedWith?: ConnectedWith } | null>(null);
+  const filledIn = JSON.stringify([handle, password, newPassword]);
+  const isSignedIn = entering?.as === filledIn;
+  const enter = async (user: ApiUser, connectedWith?: ConnectedWith) => {
+    setEntering({ as: filledIn, user, connectedWith });
     try {
-      if (mode === 'register') {
-        const res = await bitsApi.register({
-          handle,
-          displayName,
-          password,
-          inviteCode: inviteContext?.code,
-          waitlistClaimToken: savedWaitlist?.claimToken,
-        });
-        clearWaitlistClaim();
-        setPendingRecovery({
-          code: res.recoveryCode,
-          user: res.user,
-          connectedWith: res.connectedWith,
-        });
-      } else if (mode === 'login') {
-        const res = await bitsApi.login({
-          handle,
-          password,
-          inviteCode: inviteContext?.code,
-        });
-        onAuthComplete(res.user, res.connectedWith);
-      } else {
-        const res = await bitsApi.recover({
-          handle,
-          recoveryCode: recoveryCodeInput,
-          newPassword,
-        });
-        setPendingRecovery({
-          code: res.recoveryCode,
-          user: res.user,
-          isRotated: true,
-        });
-      }
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Something went wrong');
-    } finally {
-      setBusy(false);
+      await onAuthComplete(user, connectedWith);
+    } catch (err) {
+      return `You're signed in, but your circle could not be loaded. ${plainError(err)}`;
     }
   };
+
+  const submit = (quietly = false) =>
+    run(
+      async () => {
+        if (entering && isSignedIn) return enter(entering.user, entering.connectedWith);
+        if (mode === 'login') {
+          const res = await bitsApi.login({ handle, password, inviteCode: inviteContext?.code });
+          return enter(res.user, res.connectedWith);
+        }
+        const send = quietly ? inTime : sendAgainIfUnclear;
+        if (mode === 'register') {
+          const form = {
+            handle,
+            displayName,
+            password,
+            inviteCode: inviteContext?.code,
+            waitlistClaimToken: savedWaitlist?.claimToken,
+          };
+          const res = await send((signal) => bitsApi.register({ ...form, attemptId: attemptId(form) }, signal));
+          clearWaitlistClaim();
+          noteCodeTrouble(res.user.handle, 'missing');
+          setPendingRecovery({ code: res.recoveryCode, user: res.user, connectedWith: res.connectedWith });
+        } else {
+          const form = { handle, recoveryCode: recoveryCodeInput, newPassword };
+          const res = await send((signal) => bitsApi.recover({ ...form, attemptId: attemptId(form) }, signal));
+          noteCodeTrouble(res.user.handle, 'missing');
+          setPendingRecovery({ code: res.recoveryCode, user: res.user, isRotated: true });
+        }
+      },
+      { quietly }
+    );
+  useFindOut(unsure, () => void submit(true));
 
   const handleCopyRecovery = async () => {
     if (!pendingRecovery) return;
@@ -169,7 +189,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             </p>
             <div
               data-testid="recovery-code-display"
-              className="font-mono text-[17px] font-bold tracking-[0.06em] py-3 px-2 rounded-[14px] bg-[var(--bg-secondary)] text-[var(--warm-accent)] select-all break-all"
+              className="font-mono text-[17px] font-bold tracking-[0.06em] py-3 px-2 rounded-[14px] bg-[var(--bg-secondary)] text-[var(--warm-accent)] select-all [overflow-wrap:anywhere]"
             >
               {pendingRecovery.code}
             </div>
@@ -177,7 +197,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
               type="button"
               whileTap={{ scale: 0.96 }}
               onClick={handleCopyRecovery}
-              className="w-full h-10 rounded-full bg-[var(--bg-secondary)] text-[var(--label-primary)] text-[13px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+              className="w-full h-11 rounded-full bg-[var(--bg-secondary)] text-[var(--label-primary)] text-[13px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
             >
               {copiedCode ? (
                 <>
@@ -198,7 +218,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             )}
           </div>
 
-          <label className="flex items-start gap-2.5 text-[13px] text-[var(--label-secondary)] cursor-pointer select-none px-1">
+          <label className="flex items-start py-1 -my-1 gap-2.5 text-[13px] text-[var(--label-secondary)] cursor-pointer select-none px-1">
             <input
               type="checkbox"
               checked={savedChecked}
@@ -209,18 +229,22 @@ export const AuthView: React.FC<AuthViewProps> = ({
           </label>
         </div>
 
+        {error && <ErrorNote>{error}</ErrorNote>}
         <motion.button
           type="button"
-          disabled={!savedChecked}
+          disabled={!savedChecked || busy}
           whileTap={savedChecked ? { scale: 0.97 } : undefined}
-          onClick={() => onAuthComplete(pendingRecovery.user, pendingRecovery.connectedWith)}
+          onClick={() => {
+            codeIsSaved();
+            void run(() => enter(pendingRecovery.user, pendingRecovery.connectedWith));
+          }}
           className={`w-full h-12 rounded-full text-[15px] font-bold transition-colors ${
             savedChecked
               ? 'bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] cursor-pointer shadow-md'
               : 'bg-[var(--bg-secondary)] text-[var(--label-tertiary)] cursor-not-allowed'
           }`}
         >
-          Continue to bits
+          {busy ? 'One moment…' : 'Continue to bits'}
         </motion.button>
       </div>
     );
@@ -267,6 +291,12 @@ export const AuthView: React.FC<AuthViewProps> = ({
           </div>
         )}
 
+        {note && (
+          <p role="status" className="ios-card rounded-[22px] p-4 text-[14px] leading-relaxed">
+            {note}
+          </p>
+        )}
+
         {/* Mode Switcher */}
         <div
           className={`grid ${canCreateAccount ? 'grid-cols-3' : 'grid-cols-2'} p-1 rounded-[14px] bg-[var(--bg-secondary)]`}
@@ -284,7 +314,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
               onClick={() => {
                 playSoftTap();
                 setMode(tab.id);
-                setError(null);
+                reset();
               }}
               className={`tap-area py-1.5 rounded-[10px] text-[12.5px] font-semibold cursor-pointer transition-colors ${
                 mode === tab.id
@@ -297,7 +327,13 @@ export const AuthView: React.FC<AuthViewProps> = ({
           ))}
         </div>
 
-        <form onSubmit={handleSubmit} className="ios-card rounded-[24px] p-5 space-y-3.5">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submit();
+          }}
+          className="ios-card rounded-[24px] p-5 space-y-3.5"
+        >
           <label className="block">
             <span className="text-[11.5px] font-semibold text-[var(--label-secondary)] block mb-1">Handle</span>
             <input
@@ -306,6 +342,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
               autoCapitalize="none"
               autoCorrect="off"
               autoComplete="username"
+              readOnly={unsure || busy}
               value={handle}
               onChange={(e) => setHandle(e.target.value)}
               placeholder="yourname"
@@ -321,6 +358,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   type="text"
                   required
                   autoComplete="name"
+                  readOnly={unsure || busy}
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
                   placeholder="Your name"
@@ -339,6 +377,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 required
                 minLength={8}
                 autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+                readOnly={unsure || busy}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder={mode === 'register' ? 'At least 8 characters' : 'Your password'}
@@ -350,14 +389,15 @@ export const AuthView: React.FC<AuthViewProps> = ({
           {mode === 'recover' && (
             <>
               <p className="text-[13px] leading-relaxed text-[var(--label-secondary)]">
-                Your other devices are signed out, and invite links you have shared stop working. You get a new
-                recovery code.
+                Your other devices are signed out, and invite links you have shared stop working, also for people
+                who are waiting to join with one. You get a new recovery code.
               </p>
               <label className="block">
                 <span className="text-[11.5px] font-semibold text-[var(--label-secondary)] block mb-1">Saved Recovery Code (from Notes)</span>
                 <input
                   type="text"
                   required
+                  readOnly={unsure || busy}
                   value={recoveryCodeInput}
                   onChange={(e) => setRecoveryCodeInput(e.target.value)}
                   placeholder="BITS-XXXX-XXXX-XXXX-XXXX"
@@ -371,6 +411,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   required
                   minLength={8}
                   autoComplete="new-password"
+                  readOnly={unsure || busy}
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
                   placeholder="New password (8+ chars)"
@@ -381,9 +422,13 @@ export const AuthView: React.FC<AuthViewProps> = ({
           )}
 
           {error && (
-            <p className="text-[12.5px] font-medium text-[var(--danger)] bg-[#ef4444]/10 rounded-[12px] px-3 py-2">
+            <ErrorNote>
               {error}
-            </p>
+              {unsure &&
+                (mode === 'register'
+                  ? ' Your account may already be there. bits keeps trying and tells you here.'
+                  : ' Your password may already be the new one. bits keeps trying and tells you here.')}
+            </ErrorNote>
           )}
 
           <motion.button
@@ -394,11 +439,13 @@ export const AuthView: React.FC<AuthViewProps> = ({
           >
             {busy && <Loader2 className="w-4 h-4 animate-spin" />}
             <span>
-              {mode === 'register'
-                ? 'Create Account & Get Recovery Code'
-                : mode === 'login'
-                  ? 'Sign In'
-                  : 'Reset Password & Get New Code'}
+              {unsure || (isSignedIn && error)
+                ? 'Try again'
+                : mode === 'register'
+                  ? 'Create Account & Get Recovery Code'
+                  : mode === 'login'
+                    ? 'Sign In'
+                    : 'Reset Password & Get New Code'}
             </span>
           </motion.button>
         </form>

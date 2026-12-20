@@ -8,9 +8,10 @@ import { CommentsSheet } from '../../src/components/CommentsSheet.tsx';
 import { DailyPromptViewer } from '../../src/components/DailyPromptViewer.tsx';
 import { FeedCard } from '../../src/components/FeedCard.tsx';
 import { LandingPage } from '../../src/components/LandingPage.tsx';
-import { bitsApi } from '../../src/api/client.ts';
+import { bitsApi, BitsApiError } from '../../src/api/client.ts';
 import { FeedPost, Friend } from '../../src/types.ts';
 import { installFakeMicrophone } from './fakeMedia.ts';
+import { testOutbox } from './outbox.ts';
 
 beforeAll(() => {
   globalThis.ResizeObserver = class {
@@ -258,7 +259,7 @@ describe('CommentsSheet (@Mentions Autocomplete, Official GIFs, Await-Before-Cle
   it('supports @mention autocomplete, non-pausable GIFs, and preserves draft if submission fails', async () => {
     vi.stubEnv('VITE_GIPHY_API_KEY', 'test-key');
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: [] }) }));
-    const onAddReply = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const onAddReply = vi.fn().mockRejectedValueOnce(new BitsApiError('The server is busy.', 429));
     render(
       <CommentsSheet
         authorFirstName="Maya"
@@ -282,7 +283,8 @@ describe('CommentsSheet (@Mentions Autocomplete, Official GIFs, Await-Before-Cle
         ]}
         onClose={vi.fn()}
         onSelectFriend={vi.fn()}
-        onAddReply={onAddReply}
+        postId="p1"
+        outbox={testOutbox(onAddReply, 'u_ryan')}
         onShowToast={vi.fn()}
       />
     );
@@ -302,7 +304,7 @@ describe('CommentsSheet (@Mentions Autocomplete, Official GIFs, Await-Before-Cle
     fireEvent.submit(input.closest('form')!);
     await waitFor(() => expect(onAddReply).toHaveBeenCalledTimes(1));
     expect(onAddReply).toHaveBeenCalledWith(
-      expect.objectContaining({ authorId: 'u_ryan', text: 'Hey @maya' })
+      expect.objectContaining({ text: 'Hey @maya' })
     );
     expect(input.value).toBe('Hey @maya ');
 
@@ -325,7 +327,8 @@ describe('CommentsSheet (@Mentions Autocomplete, Official GIFs, Await-Before-Cle
         replies={[]}
         onClose={vi.fn()}
         onSelectFriend={vi.fn()}
-        onAddReply={vi.fn()}
+        postId="p1"
+        outbox={testOutbox()}
         onShowToast={vi.fn()}
       />
     );
@@ -337,7 +340,7 @@ describe('CommentsSheet (@Mentions Autocomplete, Official GIFs, Await-Before-Cle
     URL.createObjectURL = vi.fn(() => 'blob:http://localhost/voice');
     URL.revokeObjectURL = vi.fn();
     const mic = installFakeMicrophone();
-    const onAddReply = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const onAddReply = vi.fn().mockRejectedValueOnce(new BitsApiError('The server is busy.', 429));
     render(
       <CommentsSheet
         authorFirstName="Maya"
@@ -346,20 +349,21 @@ describe('CommentsSheet (@Mentions Autocomplete, Official GIFs, Await-Before-Cle
         replies={[]}
         onClose={vi.fn()}
         onSelectFriend={vi.fn()}
-        onAddReply={onAddReply}
+        postId="p1"
+        outbox={testOutbox(onAddReply, 'u_ryan')}
         onShowToast={vi.fn()}
       />
     );
 
     fireEvent.click(screen.getByRole('button', { name: /Record voice comment/i }));
-    const stop = await screen.findByRole('button', { name: /Stop voice comment/i });
+    const stop = await screen.findByRole('button', { name: /Send voice comment/i });
     await act(async () => mic.advance(4000));
     fireEvent.click(stop);
 
     await waitFor(() => expect(onAddReply).toHaveBeenCalledTimes(1));
     expect(onAddReply.mock.calls[0][0]).toMatchObject({
       type: 'audio',
-      audioUrl: 'blob:http://localhost/voice',
+      audioKey: 'key-audio',
       audioDurationSec: 4,
     });
 
@@ -369,8 +373,9 @@ describe('CommentsSheet (@Mentions Autocomplete, Official GIFs, Await-Before-Cle
     mic.restore();
   });
 
-  it('nests replies under parent comment with Instagram-style View/Hide replies and anchors replies to root comment', async () => {
-    const onAddReply = vi.fn().mockResolvedValue(true);
+  it('nests replies under parent comment with Instagram-style View/Hide replies and sends which of them is answered', async () => {
+    const onAddReply = vi.fn();
+    vi.spyOn(bitsApi, 'getComments').mockResolvedValue({ comments: [{ id: 'c_r1' }] } as never);
     render(
       <CommentsSheet
         authorFirstName="Maya"
@@ -384,7 +389,8 @@ describe('CommentsSheet (@Mentions Autocomplete, Official GIFs, Await-Before-Cle
         ]}
         onClose={vi.fn()}
         onSelectFriend={vi.fn()}
-        onAddReply={onAddReply}
+        postId="p1"
+        outbox={testOutbox(onAddReply, 'u_ryan')}
         onShowToast={vi.fn()}
       />
     );
@@ -396,7 +402,6 @@ describe('CommentsSheet (@Mentions Autocomplete, Official GIFs, Await-Before-Cle
     expect(screen.getByText('First nested reply')).toBeInTheDocument();
     expect(screen.getByText('Third nested reply')).toBeInTheDocument();
 
-    // Replying to a nested reply anchors replyToCommentId to c_root!
     const replyButtons = screen.getAllByRole('button', { name: /^Reply$/i });
     fireEvent.click(replyButtons[1]); // Reply to c_r1 (Priya)
     const input = screen.getByPlaceholderText(/Reply to Priya/i) as HTMLInputElement;
@@ -405,8 +410,7 @@ describe('CommentsSheet (@Mentions Autocomplete, Official GIFs, Await-Before-Cle
     await waitFor(() =>
       expect(onAddReply).toHaveBeenCalledWith(
         expect.objectContaining({
-          replyToCommentId: 'c_root',
-          replyToName: 'Priya',
+          replyToCommentId: 'c_r1', // the server puts it into the same conversation
           text: '@priya totally agree',
         })
       )
