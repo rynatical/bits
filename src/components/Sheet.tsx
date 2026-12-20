@@ -2,6 +2,7 @@ import React, { RefObject, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, useDragControls, useReducedMotion } from 'framer-motion';
 import { ChevronLeft, X } from 'lucide-react';
+import { useBackLayer } from '../utils/backStack';
 
 const ROUND_BUTTON =
   'tap-area w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer';
@@ -24,6 +25,8 @@ export const Sheet: React.FC<SheetProps> = ({ title, onClose, onBack, tall, scro
   const calm = useReducedMotion();
   const drag = useDragControls();
   const box = useOverlayFocus(onClose);
+  useBackLayer(() => onClose?.());
+  useBackLayer(() => onBack?.(), { open: Boolean(onBack) }); // from an inner page to the first one
   const hidden = calm ? { opacity: 0 } : { y: '100%' };
 
   return (

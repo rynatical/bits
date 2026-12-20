@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { motion } from 'framer-motion';
 import { Loader2 } from 'lucide-react';
+import { useBackLayer } from '../utils/backStack';
 import { plainError } from '../utils/plainError';
 import { Overlay, useOverlayFocus } from './Sheet';
 
@@ -28,6 +29,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   const [error, setError] = useState<string | null>(null);
   const leave = busy ? undefined : onClose;
   const box = useOverlayFocus(leave);
+  useBackLayer(() => leave?.());
 
   const confirm = async () => {
     setBusy(true); // which also switches the button off, so a second tap does nothing
