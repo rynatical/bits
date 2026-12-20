@@ -810,12 +810,34 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     return connectedFriends;
   }
 
-  const signUps = new Attempts<{
+  /** The sign-in that an answer brought, by its hash, and the password that belongs to it */
+  interface SignedIn {
     userId: string;
     tokenHash: string;
     passwordHash: string;
-    connections: { connectedWith: unknown; retroactiveConnections: unknown };
-  }>();
+  }
+  /**
+   * The answer to that got lost, and the same was sent again. Nobody saw the recovery code or got the sign-in,
+   * so new ones take their place. False when the account has changed since.
+   */
+  async function signInAgain(req: Request, res: Response, done: SignedIn, recoveryCode: string): Promise<boolean> {
+    const codeHash = await hashSecretAsync(recoveryCode);
+    const renewed = db
+      .prepare('UPDATE users SET recovery_code_hash = ? WHERE id = ? AND password_hash = ?')
+      .run(codeHash, done.userId, done.passwordHash);
+    if (Number(renewed.changes) === 0) return false;
+    endSession(db, done.userId, latestOf(done.tokenHash));
+    done.tokenHash = signIn(req, res, done.userId);
+    return true;
+  }
+  /** Signs this device in and returns the hash of its token. */
+  function signIn(req: Request, res: Response, userId: string): string {
+    const { token } = createSession(db, userId, describeDevice(String(req.headers['user-agent'] ?? '')));
+    setSessionCookie(res, token, isSecureReq(req));
+    return hashSessionToken(token);
+  }
+
+  const signUps = new Attempts<SignedIn & { connections: { connectedWith: unknown; retroactiveConnections: unknown } }>();
   app.post('/api/auth/register', (req, res) => signUps.inTurn(attemptIdOf(req), () => register(req, res)));
 
   async function register(req: Request, res: Response) {
@@ -848,8 +870,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     const id = attemptIdOf(req);
     const attempt = id && `${handle}:${id}`;
     const recoveryCode = generateRecoveryCode();
-    const welcome = (userId: string, token: string, connections: object) => {
-      setSessionCookie(res, token, isSecureReq(req));
+    const welcome = (userId: string, connections: object) => {
       const userRow = db
         .prepare(
           'SELECT id, handle, display_name, bio, current_vibe, avatar_gradient, role, notif_prefs_json, created_at FROM users WHERE id = ?'
@@ -860,17 +881,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
 
     const done = signUps.get(attempt);
     if (done && (await verifySecretAsync(password, done.passwordHash))) {
-      const codeHash = await hashSecretAsync(recoveryCode);
-      const renewed = db // nobody saw the last one
-        .prepare('UPDATE users SET recovery_code_hash = ? WHERE id = ? AND password_hash = ?')
-        .run(codeHash, done.userId, done.passwordHash);
-      if (Number(renewed.changes) > 0) {
-        endSession(db, done.userId, latestOf(done.tokenHash)); // nobody got that one either
-        const { token } = createSession(db, done.userId, describeDevice(String(req.headers['user-agent'] ?? '')));
-        done.tokenHash = hashSessionToken(token);
-        welcome(done.userId, token, done.connections);
-        return;
-      }
+      if (await signInAgain(req, res, done, recoveryCode)) return welcome(done.userId, done.connections);
     }
 
     const refuse = () => {
@@ -912,9 +923,8 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     const retroactiveConnections = claimWaitlistReferrals(userId, displayName, waitlistClaimToken);
     const directConnected = inviteCode ? connectViaInviteCode(inviteCode, userId, displayName) : null;
     const connections = { connectedWith: directConnected ?? retroactiveConnections[0] ?? null, retroactiveConnections };
-    const { token } = createSession(db, userId, describeDevice(String(req.headers['user-agent'] ?? '')));
-    signUps.set(attempt, { userId, tokenHash: hashSessionToken(token), passwordHash, connections });
-    welcome(userId, token, connections);
+    signUps.set(attempt, { userId, tokenHash: signIn(req, res, userId), passwordHash, connections });
+    welcome(userId, connections);
   }
 
   app.post('/api/auth/login', async (req, res) => {
@@ -946,8 +956,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     }
 
     const connectedWith = inviteCode ? connectViaInviteCode(inviteCode, row.id, row.display_name) : null;
-    const session = createSession(db, row.id, describeDevice(String(req.headers['user-agent'] ?? '')));
-    setSessionCookie(res, session.token, isSecureReq(req));
+    signIn(req, res, row.id);
 
     res.json({
       user: formatUserPublic(row),
@@ -955,7 +964,10 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     });
   });
 
-  app.post('/api/auth/recover', async (req, res) => {
+  const recoveries = new Attempts<SignedIn & { codeHash: string; ended: ReturnType<typeof lockOthersOut> }>();
+  app.post('/api/auth/recover', (req, res) => recoveries.inTurn(attemptIdOf(req), () => recover(req, res)));
+
+  async function recover(req: Request, res: Response) {
     const rl = limiter.check(`recover:${req.ip}`, 10, 60_000);
     if (!rl.allowed) {
       res.status(429).setHeader('Retry-After', String(rl.retryAfterSec)).json({ error: 'Too many attempts. Wait a minute and try again.' });
@@ -977,13 +989,27 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       )
       .get(handle) as (SessionUserRow & { recovery_code_hash: string }) | undefined;
 
+    const nextRecoveryCode = generateRecoveryCode();
+    const id = attemptIdOf(req);
+    const attempt = id && `${handle}:${id}`;
+    const done = recoveries.get(attempt);
+    if (row && done) {
+      const [isCode, isPassword] = await Promise.all([
+        verifySecretAsync(recoveryCode, done.codeHash),
+        verifySecretAsync(newPassword, done.passwordHash),
+      ]);
+      if (isCode && isPassword && (await signInAgain(req, res, done, nextRecoveryCode))) {
+        res.json({ user: formatUserPublic(row), recoveryCode: nextRecoveryCode, ...done.ended });
+        return;
+      }
+    }
+
     const valid = await verifySecretAsync(recoveryCode, row?.recovery_code_hash);
     if (!row || !valid) {
       res.status(401).json({ error: 'Invalid handle or recovery code' });
       return;
     }
 
-    const nextRecoveryCode = generateRecoveryCode();
     const [newPassHash, nextRecHash] = await Promise.all([
       hashSecretAsync(newPassword),
       hashSecretAsync(nextRecoveryCode),
@@ -1001,15 +1027,14 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       return;
     }
 
-    const session = createSession(db, row.id, describeDevice(String(req.headers['user-agent'] ?? '')));
-    setSessionCookie(res, session.token, isSecureReq(req));
-
+    const tokenHash = signIn(req, res, row.id);
+    recoveries.set(attempt, { userId: row.id, tokenHash, passwordHash: newPassHash, codeHash: row.recovery_code_hash, ended });
     res.json({
       user: formatUserPublic(row),
       recoveryCode: nextRecoveryCode,
       ...ended,
     });
-  });
+  }
 
   app.post('/api/auth/logout', (req, res) => {
     const token = extractSessionToken(req);

@@ -291,6 +291,93 @@ describe('When the answer gets lost on its way and the app sends the same again'
     });
   });
 
+  describe('a recovery', () => {
+    const NEW = 'With the code 1';
+    const invalid = { error: 'Invalid handle or recovery code' };
+    let code: string;
+    beforeEach(async () => {
+      code = (await w.call(w.ben, 'post', '/api/auth/recovery-code').send({ password: PASSWORD }).expect(200)).body.recoveryCode;
+    });
+    const recovery = (more: object = {}) =>
+      w.call(null, 'post', '/api/auth/recover').send({ handle: 'ben', recoveryCode: code, newPassword: NEW, attemptId, ...more });
+    const as = (res: request.Response) => ({ ...w.ben, cookies: cookiesOf(res) });
+
+    it('signs in, with a new recovery code in place of the one nobody saw', async () => {
+      w.srv.db.prepare('DELETE FROM nfc_invites').run();
+      await w.invite(w.ben);
+      const lost = await recovery().expect(200);
+      const again = await recovery().expect(200);
+      expect(again.body).toEqual({ ...lost.body, recoveryCode: expect.stringMatching(/^BITS(-[A-Z2-9]{4}){4}$/) });
+      expect(again.body).toMatchObject({ signedOut: 1, invitesCancelled: 1, waitingCancelled: 0, user: { handle: 'ben' } });
+      expect([await statusOf(as(lost)), await statusOf(as(again)), await statusOf(w.ben)]).toEqual([401, 200, 401]);
+      expect(w.count('sessions', 'user_id = ?', w.ben.id)).toBe(1);
+      expect([await recover('ben', lost.body.recoveryCode), await recover('ben', again.body.recoveryCode)]).toEqual([401, 200]);
+    });
+
+    it('may be sent again and again, and a phone that signed in meanwhile stays signed in', async () => {
+      await recovery().expect(200);
+      const tablet = as(await w.call(null, 'post', '/api/auth/login').send({ handle: 'ben', password: NEW }).expect(200));
+      await recovery().expect(200);
+      const last = await recovery().expect(200);
+      expect([await statusOf(tablet), await statusOf(as(last))]).toEqual([200, 200]);
+      expect(w.count('sessions', 'user_id = ?', w.ben.id)).toBe(2);
+    });
+
+    it('is done once when it is sent again before the first one is through', async () => {
+      const slow = holdNext(NEW);
+      const first = recovery().then((res) => res);
+      await slow.reached;
+      const second = recovery().then((res) => res);
+      await new Promise((done) => setTimeout(done, 300));
+      slow.goOn();
+      expect([(await first).status, (await second).status]).toEqual([200, 200]);
+      const codes = [(await first).body.recoveryCode, (await second).body.recoveryCode];
+      expect([await statusOf(as(await second)), await recover('ben', codes[0]), await recover('ben', codes[1])]).toEqual([200, 401, 200]);
+    });
+
+    it('is refused as before with another id, code, password or handle, and later than 15 minutes', async () => {
+      const lost = await recovery().expect(200);
+      const refused = async (more: object = {}) => {
+        const res = await recovery(more);
+        expect([more, res.status, res.body, res.headers['set-cookie']]).toEqual([more, 401, invalid, undefined]);
+      };
+      await refused({ attemptId: crypto.randomUUID() });
+      await refused({ attemptId: undefined });
+      await refused({ attemptId: 'short' });
+      await refused({ recoveryCode: 'BITS-AAAA-AAAA-AAAA-AAAA' });
+      await refused({ newPassword: 'Another one 1' });
+      await refused({ handle: 'ana' });
+      expect(await statusOf(as(lost))).toBe(200);
+      later(16 * MINUTE);
+      await refused();
+      expect(await recover('ben', lost.body.recoveryCode)).toBe(200);
+    });
+
+    it('does not undo a later password, and does not bring back a deleted account', async () => {
+      const ben = as(await recovery().expect(200));
+      const { recoveryCode } = (
+        await w.call(ben, 'post', '/api/auth/password').send({ currentPassword: NEW, newPassword: NEXT }).expect(200)
+      ).body;
+      expect((await recovery()).body).toEqual(invalid);
+      expect([await statusOf(ben), await logIn('ben', NEXT)]).toEqual([200, 200]);
+      const last = as(await w.call(null, 'post', '/api/auth/recover').send({ handle: 'ben', recoveryCode, newPassword: NEW }).expect(200));
+      await w.call(last, 'post', '/api/account/delete').send({ password: NEW }).expect(200);
+      expect((await recovery()).body).toEqual(invalid);
+    });
+
+    it('is refused when the password changes while it is being looked at', async () => {
+      const ben = as(await recovery().expect(200));
+      expect(await statusOf(ben)).toBe(200);
+      const slow = holdNext(NEW);
+      const again = recovery().then((res) => res);
+      await slow.reached;
+      await w.call(ben, 'post', '/api/auth/password').send({ currentPassword: NEW, newPassword: NEXT }).expect(200);
+      slow.goOn();
+      expect((await again).body).toEqual(invalid);
+      expect(await statusOf(ben)).toBe(200);
+    });
+  });
+
   it('signing out all others does not sign this phone out: the old cookie ends when the new one is used', async () => {
     const other = await w.signInAgain(w.ben);
     const signOutOthers = (who: Person) => w.call(who, 'delete', '/api/auth/sessions');
