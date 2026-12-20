@@ -10,6 +10,7 @@ import { useAskBeforeLeaving } from './DiscardDialog';
 import { CharactersLeft, LoadFailed } from './FormParts';
 import { GifKeyboardDrawer } from './GifKeyboardDrawer';
 import { PullToRefresh, RefreshTitle } from './PullToRefresh';
+import { Overlay } from './Sheet';
 import { SendStatus } from './SendStatus';
 import { useBackLayer } from '../utils/backStack';
 import { groupComments } from '../utils/commentThreads';
@@ -333,13 +334,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
   const slotButton = 'tap-area w-9 h-9 rounded-full flex items-center justify-center shrink-0 cursor-pointer';
 
   return (
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      onClick={() => leave(onClose)}
-      className="absolute inset-0 z-[55] flex items-end justify-center bg-black/55 backdrop-blur-[3px]"
-    >
+    <Overlay onTapOutside={() => leave(onClose)} className="items-end">
       <motion.div
         role="dialog"
         aria-modal="true"
@@ -636,6 +631,6 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
           />
         )}
       </AnimatePresence>
-    </motion.div>
+    </Overlay>
   );
 };

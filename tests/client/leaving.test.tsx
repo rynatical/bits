@@ -69,7 +69,7 @@ describe('making a new bit', () => {
   });
 
   it('asks before typed words are lost, and keeps them if the person stays', async () => {
-    const { onClose, container } = compose('discussion');
+    const { onClose } = compose('discussion');
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'A long thought' } });
 
     tap('Cancel');
@@ -78,7 +78,8 @@ describe('making a new bit', () => {
     await waitFor(() => expect(button('Discard')).toBeNull());
     expect(screen.getByRole('textbox')).toHaveValue('A long thought');
 
-    fireEvent.click(container.firstElementChild!); // beside the sheet
+    await new Promise((done) => setTimeout(done, 550)); // sooner, it is the rest of a double tap
+    fireEvent.click(document.body.lastElementChild!); // beside the sheet
     expect(onClose).not.toHaveBeenCalled();
     tap('Discard');
     expect(onClose).toHaveBeenCalledTimes(1);

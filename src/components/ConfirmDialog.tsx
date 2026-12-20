@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import { Loader2 } from 'lucide-react';
 import { useBackLayer } from '../utils/backStack';
@@ -11,33 +11,44 @@ interface ConfirmDialogProps {
   text: string;
   confirmLabel: string;
   cancelLabel?: string;
+  /** Red, for anything that cannot be brought back. */
+  danger?: boolean;
   /** The question stays open until this is done, and explains itself if it fails. */
   onConfirm: () => Promise<unknown> | void;
   onClose: () => void;
 }
 
-/** Asks before something that cannot be brought back. The same look as "Discard this?". */
+/** Every question in the app looks like this, "Discard this?" too. */
 export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   title,
   text,
   confirmLabel,
   cancelLabel = 'Cancel',
+  danger = true,
   onConfirm,
   onClose,
 }) => {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const leave = busy ? undefined : onClose;
-  const box = useOverlayFocus(leave);
+  const no = useRef<HTMLButtonElement>(null);
+  const box = useOverlayFocus(leave, no);
   useBackLayer(() => leave?.());
 
+  const confirmed = useRef(false); // `busy` shows a moment later, too late for a quick second tap
   const confirm = async () => {
-    setBusy(true); // which also switches the button off, so a second tap does nothing
+    if (confirmed.current) return;
+    confirmed.current = true;
     setError(null);
     try {
-      await onConfirm();
+      const work = onConfirm();
+      if (work) {
+        setBusy(true);
+        await work;
+      }
       onClose();
     } catch (err) {
+      confirmed.current = false;
       setError(plainError(err));
       setBusy(false);
     }
@@ -68,12 +79,15 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
             type="button"
             disabled={busy}
             onClick={() => void confirm()}
-            className="w-full h-11 rounded-full bg-[#c62828] text-white text-[14.5px] font-semibold flex items-center justify-center gap-2 cursor-pointer"
+            className={`w-full h-11 rounded-full text-[14.5px] font-semibold flex items-center justify-center gap-2 cursor-pointer ${
+              danger ? 'bg-[#c62828] text-white' : 'bg-[var(--accent)] text-[var(--accent-fg)]'
+            }`}
           >
             {busy && <Loader2 className="w-4 h-4 animate-spin" aria-hidden />}
             {confirmLabel}
           </button>
           <button
+            ref={no}
             type="button"
             disabled={busy}
             onClick={onClose}

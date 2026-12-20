@@ -27,6 +27,7 @@ import { DebugTools } from './DebugTools';
 import { DiscardDialog, Question } from './DiscardDialog';
 import { SwitchRow } from './FormParts';
 import { NewPostsSetting } from './NewPostSwitches';
+import { Overlay } from './Sheet';
 
 interface SettingsSheetProps {
   appearance: Appearance;
@@ -181,13 +182,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   };
 
   return (
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      onClick={onClose}
-      className="absolute inset-0 z-50 flex items-end justify-center bg-black/55 backdrop-blur-xs"
-    >
+    <Overlay onTapOutside={onClose} className="items-end">
       <motion.div
         initial={{ y: '100%' }}
         animate={{ y: 0 }}
@@ -499,6 +494,6 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
           />
         )}
       </AnimatePresence>
-    </motion.div>
+    </Overlay>
   );
 };

@@ -8,6 +8,7 @@ import { DiscardDialog, Question, useAskBeforeLeaving } from './DiscardDialog';
 import { CharactersLeft } from './FormParts';
 import { Segments } from './Segments';
 import { SendCard } from './SendStatus';
+import { Overlay } from './Sheet';
 import { useBackLayer } from '../utils/backStack';
 import { CapturedPhoto, CapturedVideo } from '../utils/captureFile';
 import { listNames } from '../utils/listNames';
@@ -194,14 +195,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
   }
 
   return (
-    <motion.div
-      key="talk"
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      className="absolute inset-0 z-50 flex items-end justify-center bg-black/50 backdrop-blur-xs"
-      onClick={handleClose}
-    >
+    <Overlay key="talk" onTapOutside={handleClose} className="items-end">
       <motion.div
         initial={{ y: '100%' }}
         animate={{ y: 0 }}
@@ -336,6 +330,6 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
         </div>
       </motion.div>
       {questions}
-    </motion.div>
+    </Overlay>
   );
 };

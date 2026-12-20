@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MotionGlobalConfig } from 'framer-motion';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { useAskBeforeLeaving } from '../../src/components/DiscardDialog.tsx';
+import { EditAvatarSheet } from '../../src/components/EditAvatarSheet.tsx';
 import { Sheet } from '../../src/components/Sheet.tsx';
 import { BackLayer, closeSheets, settleAddress, useBackLayer } from '../../src/utils/backStack.tsx';
 
@@ -113,6 +114,40 @@ describe('going back', () => {
     await goBack();
     await tap('Discard');
     expect(screen.queryByText('A draft')).toBeNull();
+    expect(depth()).toBe(0);
+  });
+
+  it('closes the sheet for your profile picture, and asks before a photo that is being placed is lost', async () => {
+    URL.createObjectURL = () => 'blob:http://localhost/photo';
+    URL.revokeObjectURL = () => {};
+    const me = { id: 'sam', handle: 'sam', name: 'Sam', initials: 'SA', avatarGradient: '#333', mutualFriendIds: [] };
+    const Page: React.FC = () => {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button onClick={() => setOpen(true)}>your picture</button>
+          {open && <EditAvatarSheet person={me as never} onClose={() => setOpen(false)} onSaved={vi.fn()} />}
+        </>
+      );
+    };
+    render(<Page />);
+    await tap('your picture');
+    expect(depth()).toBe(1);
+    await goBack();
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    await tap('your picture');
+    fireEvent.change(document.querySelector('input[capture]')!, { target: { files: [new File(['x'], 'IMG_1.jpg')] } });
+    await goBack();
+    expect(screen.getByRole('alertdialog')).toHaveTextContent(/isn't saved yet/);
+    expect(depth()).toBe(2);
+    await goBack();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(screen.getByAltText('The photo you chose')).toBeInTheDocument();
+    await goBack();
+    await tap('Discard');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await settled();
     expect(depth()).toBe(0);
   });
 

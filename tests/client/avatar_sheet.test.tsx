@@ -132,7 +132,10 @@ const backToRealTime = () => {
 function open(person = MAYA) {
   now = async () => json({ user: { id: person.id, avatarUrl: person.avatarUrl } });
   const props = { person, onClose: vi.fn(), onSaved: vi.fn() };
-  return { ...props, ...render(<EditAvatarSheet {...props} />) };
+  const view = render(<EditAvatarSheet {...props} />);
+  /** What App does when the server says that this person changed */
+  const changed = (avatarUrl: string | undefined) => view.rerender(<EditAvatarSheet {...props} person={{ ...person, avatarUrl }} />);
+  return { ...props, ...view, changed };
 }
 
 const thePhoto = () => screen.getByAltText('The photo you chose') as HTMLImageElement;
@@ -193,6 +196,11 @@ describe('placing the photo', () => {
   beforeEach(() => {
     open();
     choosePhoto();
+  });
+
+  it('keeps every finger on the photo for itself: the page under it must not scroll or zoom', () => {
+    expect(screen.getByRole('group', { name: /Move the photo/ })).toHaveClass('touch-none');
+    expect(thePhoto().parentElement).toHaveClass('touch-none');
   });
 
   it('starts with the middle of the photo', async () => {
@@ -280,9 +288,9 @@ describe('placing the photo', () => {
 
 describe('saving the picture', () => {
   it.each(['camera', 'library'] as const)('sends a 512 px square drawn from the photo, never the photo itself (%s)', async (from) => {
-    const { onSaved, container } = open();
+    const { onSaved, baseElement } = open();
     choosePhoto(from);
-    expect(container.textContent).not.toMatch(TECHNICAL);
+    expect(baseElement.textContent).not.toMatch(TECHNICAL);
     tap('Save');
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith(SAVED));
     expect(sent('PUT').map((r) => [r.url, r.body])).toEqual([['/api/profile/avatar', JPEG]]);
@@ -575,6 +583,101 @@ describe('a request that hangs', () => {
     tap('Close');
     expect(onClose).toHaveBeenCalledOnce();
     expect(sent('DELETE')[0].signal?.aborted).toBe(true);
+  });
+});
+
+describe('a change without an answer, not even to the question whether it arrived', () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(backToRealTime);
+  const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+  const noAnswer = () => Promise.reject(new TypeError('Failed to fetch'));
+  const FAILED = /couldn't be saved\. Check your connection/;
+
+  /** Saves a photo, hears nothing for half a minute, and then nothing to the question either. */
+  const hung = async (person = WITH_PICTURE) => {
+    answers = [hangs];
+    const view = open(person);
+    const ask = (next: () => Promise<Response>) => (now = vi.fn(next));
+    ask(noAnswer);
+    choosePhoto();
+    tap('Save');
+    await wait(30_100);
+    expect(screen.getByRole('alert').textContent).toMatch(FAILED);
+    expect(view.onSaved).not.toHaveBeenCalled();
+    return { ...view, ask };
+  };
+
+  it('is recognised when the live update brings the picture', async () => {
+    const { onSaved, changed, ask } = await hung();
+    ask(HAS_OURS);
+    changed(SAVED.avatarUrl);
+    await wait(10);
+    expect(onSaved.mock.calls).toEqual([[SAVED]]);
+    await wait(300_000);
+    expect(onSaved).toHaveBeenCalledOnce();
+  });
+
+  it('is recognised a little later without any news, or when the connection is back', async () => {
+    const { onSaved, ask } = await hung();
+    const asked = ask(HAS_OURS);
+    await wait(20_000);
+    expect(onSaved.mock.calls).toEqual([[SAVED]]);
+    expect(asked).toHaveBeenCalledOnce();
+    cleanup();
+
+    const second = await hung();
+    second.ask(HAS_OURS);
+    fireEvent(window, new Event('online'));
+    await wait(10);
+    expect(second.onSaved.mock.calls).toEqual([[SAVED]]);
+  });
+
+  it('stays unsaved when the picture came from another phone, and stops asking at some point', async () => {
+    const { onSaved, changed, ask } = await hung();
+    const asked = ask(HAS_ANOTHER);
+    changed('/media/other.jpg');
+    await wait(600_000);
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert').textContent).toMatch(FAILED);
+    expect(thePhoto()).toBeInTheDocument();
+    expect(asked.mock.calls.length).toBeLessThan(8);
+  });
+
+  it('is left alone once a second try is on its way, or another photo is there', async () => {
+    const { onSaved, changed, ask } = await hung();
+    const first = sent('PUT')[0].saveId;
+    tap('Save');
+    await wait(10);
+    ask(async () => json({ user: SAVED, saveId: first }));
+    changed(SAVED.avatarUrl);
+    await wait(20_000);
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(button(/Saving/)).toBeInTheDocument();
+    cleanup();
+
+    const second = await hung();
+    tap('Cancel');
+    tap('Discard');
+    choosePhoto();
+    second.ask(HAS_OURS);
+    second.changed(SAVED.avatarUrl);
+    await wait(60_000);
+    expect(second.onSaved).not.toHaveBeenCalled();
+    expect(thePhoto()).toBeInTheDocument();
+  });
+
+  it('is recognised for a removed picture too', async () => {
+    answers = [hangs];
+    const { onSaved, changed } = open(WITH_PICTURE);
+    now = noAnswer;
+    tap('Remove picture');
+    tap('Remove');
+    await wait(30_100);
+    expect(screen.getByRole('alert').textContent).toMatch(/couldn't be removed/);
+    now = async () => json({ user: REMOVED });
+    changed(undefined);
+    await wait(10);
+    expect(onSaved.mock.calls).toEqual([[REMOVED]]);
   });
 });
 

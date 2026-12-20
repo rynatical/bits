@@ -93,16 +93,16 @@ describe('settings keep testing tools for admins who ask for them', () => {
 
   it('shows members nothing technical, even on a phone where an admin had it on', () => {
     window.localStorage.setItem('bits_debug', '1');
-    const { container } = settings(false);
-    expect(container.textContent).not.toMatch(/debug/i);
-    expect(container.textContent).not.toMatch(DEBUG);
-    expect(container.textContent).not.toMatch(FAKE);
+    const { baseElement } = settings(false);
+    expect(baseElement.textContent).not.toMatch(/debug/i);
+    expect(baseElement.textContent).not.toMatch(DEBUG);
+    expect(baseElement.textContent).not.toMatch(FAKE);
     expect(bitsApi.getAdminStatus).not.toHaveBeenCalled();
   });
 
   it('is off for an admin until switched on, and is remembered on that phone', async () => {
-    const { container } = settings(true);
-    expect(container.textContent).not.toMatch(DEBUG);
+    const { baseElement } = settings(true);
+    expect(baseElement.textContent).not.toMatch(DEBUG);
     fireEvent.click(screen.getByRole('switch', { name: 'Debug' }));
     expect(await screen.findByText('Send a Daily Prompt to everyone now')).toBeInTheDocument();
     cleanup();
@@ -115,12 +115,12 @@ describe('settings keep testing tools for admins who ask for them', () => {
       id, appleIdEmail: `${id}@example.com`, displayName: '', deviceType: 'ios' as const, status, tappedInBy,
     });
     const people = [waiting('eve', 'pending', [{ displayName: 'Ana', handle: 'ana' }]), waiting('tom', 'joined', [])];
-    const { container } = settings(true, null, people);
+    const { baseElement } = settings(true, null, people);
     expect(await screen.findByText('Waiting for an iPhone app')).toBeInTheDocument();
     expect(screen.getByText('2 people, 1 with an account')).toBeInTheDocument();
     expect(screen.getByText('No account yet')).toBeInTheDocument();
     expect(screen.getByText('Invited by @ana')).toBeInTheDocument();
-    expect(container.textContent).not.toMatch(/testflight|apple id|waitlist|\bCSV\b|tapped in|signup/i);
+    expect(baseElement.textContent).not.toMatch(/testflight|apple id|waitlist|\bCSV\b|tapped in|signup/i);
     cleanup();
 
     settings(true); // nobody waits: nothing to show

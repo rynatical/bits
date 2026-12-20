@@ -58,7 +58,7 @@ const press = async (key: string) => {
 const sheet = () => screen.queryByRole('dialog', { name: 'Profile picture' });
 const question = () => screen.queryByRole('alertdialog');
 const photo = () => screen.queryByAltText('The photo you chose') as HTMLImageElement | null;
-const beside = (what: HTMLElement) => fireEvent.click(what.getAttribute('role') === 'dialog' ? what.parentElement! : what);
+const beside = (what: HTMLElement) => fireEvent.click(what.parentElement!);
 
 const openSheet = async () => {
   button('Your picture').focus();

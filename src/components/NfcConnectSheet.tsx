@@ -5,6 +5,7 @@ import { QRCodeSVG } from 'qrcode.react';
 import { bitsApi } from '../api/client';
 import { useBackLayer } from '../utils/backStack';
 import { playNfcSuccessChime, playSoftTap } from '../utils/sound';
+import { Overlay } from './Sheet';
 
 interface NfcConnectSheetProps {
   onClose: () => void;
@@ -96,13 +97,7 @@ export const NfcConnectSheet: React.FC<NfcConnectSheetProps> = ({ onClose, onSho
   };
 
   return (
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      onClick={onClose}
-      className="absolute inset-0 z-50 flex items-end justify-center bg-black/62 backdrop-blur-xs"
-    >
+    <Overlay onTapOutside={onClose} className="items-end">
       <motion.div
         initial={{ y: '100%' }}
         animate={{ y: 0 }}
@@ -221,6 +216,6 @@ export const NfcConnectSheet: React.FC<NfcConnectSheetProps> = ({ onClose, onSho
           </div>
         )}
       </motion.div>
-    </motion.div>
+    </Overlay>
   );
 };

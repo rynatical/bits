@@ -20,7 +20,7 @@ function renderCompose(mode: 'discussion' | 'photo' | 'video', overrides: Record
     ...overrides,
   };
   const view = render(<ComposeSheet {...(props as React.ComponentProps<typeof ComposeSheet>)} />);
-  return { ...props, ...view };
+  return { ...props, ...view, container: view.baseElement }; // a Talk lies over the app, not in it
 }
 
 const postButton = () => screen.getByRole('button', { name: /^Post/ }) as HTMLButtonElement;

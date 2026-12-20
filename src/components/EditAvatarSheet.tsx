@@ -1,14 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AnimatePresence, motion, MotionConfig, useDragControls, useIsPresent } from 'framer-motion';
+import { AnimatePresence, motion, MotionConfig, useDragControls } from 'framer-motion';
 import { Camera, Image as ImageIcon, Loader2, Trash2, X } from 'lucide-react';
 import { ApiUser, AvatarAnswer, bitsApi, BitsApiError } from '../api/client';
 import { Friend } from '../types';
 import { CENTERED, coverSize, Crop, drawAvatar, MAX_ZOOM, moveCrop, PhotoSize, zoomCrop } from '../utils/avatarCrop';
+import { useBackLayer } from '../utils/backStack';
 import { playSoftTap } from '../utils/sound';
-import { useTapOutside } from '../utils/useTapOutside';
 import { DiscardDialog, useAskBeforeLeaving } from './DiscardDialog';
+import { Overlay, useOverlayFocus } from './Sheet';
 
 const SAVE_TIMEOUT_MS = 30_000;
+/** When to ask whether a change arrived after all. The live update and a new connection ask as well. */
+const ASK_AGAIN_MS = [8_000, 30_000, 90_000];
 
 const newSaveId = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('');
@@ -35,6 +38,8 @@ export const EditAvatarSheet: React.FC<EditAvatarSheetProps> = ({ person, onClos
   const [busy, setBusy] = useState(false);
   const running = useRef<AbortController | null>(null); // `busy` shows a moment later, too late for a quick second tap
   const [error, setError] = useState<string | null>(null);
+  /** Set after a change without an answer: the server may have it all the same. Says whether that is what it has. */
+  const [unsure, setUnsure] = useState<{ finish: (now: AvatarAnswer) => boolean } | null>(null);
   const [askRemove, setAskRemove] = useState(false);
   const cameraRef = useRef<HTMLInputElement>(null);
   const libraryRef = useRef<HTMLInputElement>(null);
@@ -66,6 +71,7 @@ export const EditAvatarSheet: React.FC<EditAvatarSheetProps> = ({ person, onClos
     running.current = abort;
     playSoftTap();
     setError(null);
+    setUnsure(null);
     setBusy(true);
     const saveId = newSaveId();
     /** Finishes if this very change is what the server has now, and not one made on another phone. */
@@ -79,19 +85,40 @@ export const EditAvatarSheet: React.FC<EditAvatarSheetProps> = ({ person, onClos
     try {
       if (!finish(await request(saveId, abort.signal))) throw new Error('Another phone changed it since');
     } catch (err: unknown) {
+      const noAnswer = err instanceof BitsApiError && err.status === 0;
       if (running.current === abort) {
         running.current = null;
         setBusy(false);
         setError(explain(err, what));
+        if (noAnswer) setUnsure({ finish });
+      } else if (noAnswer) {
+        // Stopped by the person, maybe too late. Asked only once: they went on to something else
+        const now = await bitsApi.getAvatar().catch(() => null);
+        if (now && !running.current) finish(now);
       }
-      if (!(err instanceof BitsApiError) || err.status !== 0) return;
-      // Stopped, or no answer: the server may have done it all the same
-      const now = await bitsApi.getAvatar().catch(() => null);
-      if (now && !running.current) finish(now);
     } finally {
       window.clearTimeout(timer);
     }
   };
+
+  useEffect(() => {
+    if (!unsure) return;
+    let over = false;
+    const ask = async () => {
+      const now = await bitsApi.getAvatar().catch(() => null);
+      if (!now || over || !unsure.finish(now)) return;
+      over = true;
+      setUnsure(null);
+    };
+    void ask();
+    const timers = ASK_AGAIN_MS.map((ms) => window.setTimeout(ask, ms));
+    window.addEventListener('online', ask);
+    return () => {
+      over = true;
+      timers.forEach(window.clearTimeout);
+      window.removeEventListener('online', ask);
+    };
+  }, [unsure, person.avatarUrl]);
 
   const stop = () => {
     running.current?.abort();
@@ -99,7 +126,7 @@ export const EditAvatarSheet: React.FC<EditAvatarSheetProps> = ({ person, onClos
     setBusy(false);
   };
 
-  const { leave, question, stay } = useAskBeforeLeaving(photoUrl !== null, "It isn't saved yet, and it won't be kept.");
+  const { leave, question } = useAskBeforeLeaving(photoUrl !== null, "It isn't saved yet, and it won't be kept.");
   const stopAndLeave = (go: () => void) => {
     stop();
     leave(go);
@@ -108,45 +135,14 @@ export const EditAvatarSheet: React.FC<EditAvatarSheetProps> = ({ person, onClos
     setPhotoUrl(null);
     setError(null);
   };
-  const tapOutside = useTapOutside(() => {
-    // While a photo is being placed, a drag that ends out here must not throw it away.
-    if (!photoUrl) stopAndLeave(onClose);
-  });
-
-  const present = useIsPresent(); // false while it slides out
-  const layerRef = useRef<HTMLDivElement>(null);
-  const sheetRef = useRef<HTMLDivElement>(null);
-  const onEscape = useRef(() => {});
-  onEscape.current = () => {
-    if (askRemove) setAskRemove(false);
-    else if (stay) stay();
-    else stopAndLeave(onClose);
-  };
-  // Before the effect below, because focus goes back in this order
-  const asking = askRemove || stay !== null;
-  useEffect(() => {
-    if (!asking) return;
-    const askedFrom = document.activeElement as HTMLElement | null;
-    layerRef.current?.querySelector<HTMLElement>('[role="alertdialog"] button:last-child')?.focus(); // the "no"
-    return () => askedFrom?.focus({ preventScroll: true });
-  }, [asking]);
-  useEffect(() => {
-    if (!present) return;
-    const openedFrom = document.activeElement as HTMLElement | null;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onEscape.current();
-    };
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('keydown', onKey);
-      openedFrom?.focus({ preventScroll: true });
-    };
-  }, [present]);
+  const close = () => stopAndLeave(onClose);
+  const sheetRef = useOverlayFocus(close);
+  useBackLayer(close);
 
   const placing = photoUrl !== null; // then the photo takes the focus
   useEffect(() => {
-    if (present && !placing) sheetRef.current?.focus({ preventScroll: true });
-  }, [present, placing]);
+    if (!placing) sheetRef.current?.focus({ preventScroll: true });
+  }, [placing, sheetRef]);
 
   const choices = [
     { label: 'Take a photo', icon: Camera, onClick: () => cameraRef.current?.click() },
@@ -155,14 +151,8 @@ export const EditAvatarSheet: React.FC<EditAvatarSheetProps> = ({ person, onClos
 
   return (
     <MotionConfig reducedMotion="user">
-      <motion.div
-        ref={layerRef}
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        exit={{ opacity: 0 }}
-        onClick={tapOutside}
-        className="absolute inset-0 z-[62] flex items-end justify-center bg-black/55 backdrop-blur-xs"
-      >
+      {/* While a photo is being placed, a drag that ends outside must not throw it away */}
+      <Overlay onTapOutside={placing ? undefined : close} className="items-end">
         <motion.div
           ref={sheetRef}
           tabIndex={-1}
@@ -179,7 +169,7 @@ export const EditAvatarSheet: React.FC<EditAvatarSheetProps> = ({ person, onClos
           dragConstraints={{ top: 0, bottom: 0 }}
           dragElastic={{ top: 0, bottom: 0.45 }}
           onDragEnd={(_, info) => {
-            if (info.offset.y > 110 || info.velocity.y > 500) stopAndLeave(onClose);
+            if (info.offset.y > 110 || info.velocity.y > 500) close();
           }}
           onClick={(e) => e.stopPropagation()}
           className="w-full max-h-full overflow-y-auto no-scrollbar rounded-t-[32px] bg-[var(--bg-grouped)] border-t border-[var(--glass-border)] shadow-2xl px-4 safe-bottom outline-none"
@@ -198,7 +188,7 @@ export const EditAvatarSheet: React.FC<EditAvatarSheetProps> = ({ person, onClos
                 <motion.button
                   type="button"
                   whileTap={{ scale: 0.9 }}
-                  onClick={() => stopAndLeave(onClose)}
+                  onClick={close}
                   aria-label="Close"
                   className="tap-area w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer"
                 >
@@ -282,7 +272,7 @@ export const EditAvatarSheet: React.FC<EditAvatarSheetProps> = ({ person, onClos
             />
           )}
         </AnimatePresence>
-      </motion.div>
+      </Overlay>
     </MotionConfig>
   );
 };

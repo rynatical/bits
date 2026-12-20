@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { motion, useDragControls, useReducedMotion } from 'framer-motion';
 import { ChevronLeft, X } from 'lucide-react';
 import { useBackLayer } from '../utils/backStack';
+import { useTapOutside } from '../utils/useTapOutside';
 
 const ROUND_BUTTON =
   'tap-area w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer';
@@ -89,8 +90,9 @@ export const Overlay: React.FC<{
   onTapOutside?: () => void;
   className?: string;
   children: React.ReactNode;
-}> = ({ onTapOutside, className = '', children }) =>
-  createPortal(
+}> = ({ onTapOutside, className = '', children }) => {
+  const tapOutside = useTapOutside(onTapOutside);
+  return createPortal(
     <motion.div
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
@@ -98,7 +100,7 @@ export const Overlay: React.FC<{
       // React passes events on to the sheet this was opened from, even though it lies elsewhere on the page
       onClick={(e) => {
         e.stopPropagation();
-        onTapOutside?.();
+        tapOutside();
       }}
       onPointerDown={(e) => e.stopPropagation()}
       className={`fixed inset-0 z-[80] mx-auto w-full max-w-[430px] flex justify-center bg-black/55 backdrop-blur-xs text-[var(--label-primary)] ${className}`}
@@ -107,11 +109,12 @@ export const Overlay: React.FC<{
     </motion.div>,
     document.body
   );
+};
 
 const openOverlays: object[] = [];
 
-/** Moves the focus in and back out again, and lets Escape close whatever lies on top. */
-export function useOverlayFocus(onClose?: () => void) {
+/** Moves the focus in (to `first` if there is one) and back out again, and lets Escape close whatever lies on top. */
+export function useOverlayFocus(onClose?: () => void, first?: RefObject<HTMLElement | null>) {
   const box = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
   close.current = onClose;
@@ -119,7 +122,7 @@ export function useOverlayFocus(onClose?: () => void) {
     const me = {};
     openOverlays.push(me);
     const before = document.activeElement as HTMLElement | null;
-    if (!box.current?.contains(before)) box.current?.focus({ preventScroll: true });
+    if (!box.current?.contains(before)) (first?.current ?? box.current)?.focus({ preventScroll: true });
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && openOverlays[openOverlays.length - 1] === me) close.current?.();
     };
