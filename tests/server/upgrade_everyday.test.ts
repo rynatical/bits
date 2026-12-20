@@ -121,6 +121,24 @@ describe('Upgrading a database people already use', () => {
     db.close();
   });
 
+  it('leaves no half handle in old notifications, whose quotes were cut after 60 characters', () => {
+    const before = new DatabaseSync(path.join(dir, 'bits.db'));
+    const texts = [`${'x'.repeat(54)} @quillon tonight`, `${'x'.repeat(30)} @quillon is here, and so is the rest of us`, 'x'.repeat(70), 'Short, by @ana', `${'x'.repeat(36)} https://a.example/@quillon`];
+    const add = before.prepare(
+      "INSERT INTO notifications (id, user_id, kind, actor_id, target_post_id, title, body, created_at) VALUES (?, 'u_a', 'comment_reply', 'u_b', 'post_1', 'bits', ?, ?)"
+    );
+    texts.forEach((text, i) => add.run(`old_${i}`, `Ben commented: "${text.slice(0, 60)}"`, 21 + i));
+    before.close();
+
+    for (const _ of [1, 2]) {
+      const db = openBitsDatabase(dir);
+      const bodies = db.prepare("SELECT body FROM notifications WHERE id LIKE 'old%' ORDER BY id").all().map((n) => n.body);
+      db.close();
+      const [, whole, long, short, link] = texts.map((text) => `Ben commented: "${text.slice(0, 60)}"`);
+      expect(bodies).toEqual([`Ben commented: "${'x'.repeat(54)}\u2026"`, whole, long, short, link]);
+    }
+  });
+
   it('adds only what is missing, whatever version number another change already wrote', () => {
     const other = new DatabaseSync(path.join(dir, 'bits.db'));
     other.exec('ALTER TABLE users ADD COLUMN avatar_key TEXT; PRAGMA user_version = 9;');

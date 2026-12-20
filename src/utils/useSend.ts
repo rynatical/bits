@@ -7,7 +7,13 @@ export type SendState =
   /** progress runs from 0 to 1; null while it is unknown */
   | { kind: 'sending'; progress: number | null }
   /** final: what it belongs to is closed or gone, so another try can't help either */
-  | { kind: 'failed'; message: string; final: boolean };
+  | {
+      kind: 'failed';
+      message: string;
+      final: boolean;
+      /** own: the comment that was answered is gone, so this can only be posted on its own */
+      retry?: 'own';
+    };
 
 export interface SendJob {
   /** Goes along with the post, so the server keeps only one when an answer got lost and it is sent again. */
@@ -69,6 +75,6 @@ export function useSend() {
   return { status, send, forget };
 }
 
-function newClientId(): string {
+export function newClientId(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('');
 }

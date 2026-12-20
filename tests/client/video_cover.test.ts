@@ -10,6 +10,7 @@ let video: HTMLVideoElement;
 let hasPicture: boolean;
 let pictureAfterSeeking: boolean;
 let seeks: number[];
+let cover: HTMLCanvasElement;
 
 beforeEach(() => {
   hasPicture = false;
@@ -42,6 +43,7 @@ beforeEach(() => {
     }
     if (tag === 'canvas') {
       let drawn = false;
+      cover = el as HTMLCanvasElement;
       Object.assign(el, {
         getContext: () => ({
           drawImage: () => (drawn = hasPicture),
@@ -76,6 +78,11 @@ describe('the cover of an uploaded video', () => {
     hasPicture = true;
     expect(pictureIn((await read()).posterUrl)).toBe('a real picture');
     expect(seeks).toEqual([]);
+  });
+
+  it('has the shape of the video, so that nothing jumps when it starts', async () => {
+    await read();
+    expect([cover.width, cover.height]).toEqual([720, 1280]);
   });
 
   it('is left out when there is no frame at all', async () => {

@@ -190,20 +190,20 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
               )}
             </FullScreenMedia>
 
-            <div className="pointer-events-none absolute inset-x-0 top-0 h-48 bg-gradient-to-b from-black/72 via-black/60 to-transparent" />
-            <div className="pointer-events-none absolute inset-x-0 bottom-0 h-64 bg-gradient-to-t from-black/84 via-black/44 to-transparent" />
+            <div className="pointer-events-none absolute inset-x-0 top-0 h-[calc(env(safe-area-inset-top,0px)+112px+6rem)] head-fade" />
           </div>
         </>
       )}
 
       <div data-testid="card-header" className="relative z-10 shrink-0 h-10 px-4 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <Avatar friend={author} size="md" onClick={() => onSelectFriend(author.id)} />
+        <div className="relative h-10 flex items-center gap-2.5 min-w-0">
+          <Avatar friend={author} size="md" onClick={() => onSelectFriend(author.id)} className="z-10" />
           <div className="min-w-0">
             <button
               type="button"
               onClick={() => onSelectFriend(author.id)}
-              className={`block max-w-full truncate text-[15.5px] leading-5 font-semibold cursor-pointer ${look.name}`}
+              // The touch area reaches over the picture and the time as well, 44 px high
+              className={`block max-w-full truncate text-[15.5px] leading-5 font-semibold cursor-pointer after:absolute after:inset-x-0 after:-inset-y-0.5 ${look.name}`}
             >
               {author.isYou ? 'You' : author.name}
             </button>
@@ -299,7 +299,12 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
       <div
         className={`relative z-10 shrink-0 px-4 space-y-2.5 transition-transform duration-200 ease-out will-change-transform ${dockShiftClass}`}
       >
-        {isDiscussion && <div className="h-px bg-[var(--separator)]" />}
+        {isDiscussion ? (
+          <div className="h-px bg-[var(--separator)]" />
+        ) : (
+          // Down to the lower edge of the screen, also while the dock lifts this block
+          <div className="foot-fade pointer-events-none absolute inset-x-0 -top-24 -bottom-[calc(env(safe-area-inset-bottom,0px)+90px)] -z-10 m-0" />
+        )}
         {post.replyingTo && (() => {
           if (post.replyingTo.originalDeleted) {
             return (
@@ -322,7 +327,7 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
                   playSoftTap();
                   if (post.replyingTo?.postId) onOpenOriginalPost?.(post.replyingTo.postId);
                 }}
-                className="tap-area inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/18 backdrop-blur-md border border-white/20 text-[12px] text-white max-w-full cursor-pointer shadow-sm"
+                className="tap-area inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/42 backdrop-blur-md border border-white/20 text-[12px] text-white max-w-full cursor-pointer shadow-sm"
               >
                 <CornerDownRight className="w-3.5 h-3.5 text-[var(--warm-accent-dark)] shrink-0" />
                 <span className="truncate">

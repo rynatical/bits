@@ -7,7 +7,7 @@ import type { BitVideo } from '../utils/useBitVideo';
 interface FullScreenMediaProps {
   /** The photo, or the poster frame of a video. */
   photoUrl?: string;
-  /** Tiny placeholder with the same shape, shown while the photo loads. */
+  /** Tiny placeholder for the blurred background. Its shape says nothing: older ones are never lower than 24 px. */
   proxyUrl?: string;
   alt: string;
   video?: BitVideo;
@@ -28,7 +28,8 @@ const sizeOf = (img: HTMLImageElement): PictureSize | null =>
 /**
  * A photo or video filling its (positioned) parent by its real shape:
  * landscape and square go edge to edge, portrait fills the height (see `pictureFit`).
- * What is left over shows a soft, blurred copy of the same picture.
+ * What is left over shows a soft, blurred copy of the same picture. Until the picture itself says what
+ * shape it has, that background is all there is, so nothing ever changes its shape on screen.
  */
 export const FullScreenMedia: React.FC<FullScreenMediaProps> = ({
   photoUrl,
@@ -41,7 +42,6 @@ export const FullScreenMedia: React.FC<FullScreenMediaProps> = ({
   children,
 }) => {
   const photoRef = useRef<HTMLImageElement>(null);
-  const [proxySize, setProxySize] = useState<PictureSize | null>(null);
   const [photoSize, setPhotoSize] = useState<PictureSize | null>(null);
   const [photoFailed, setPhotoFailed] = useState(false);
   const [slow, setSlow] = useState(false);
@@ -63,7 +63,7 @@ export const FullScreenMedia: React.FC<FullScreenMediaProps> = ({
     return () => window.clearTimeout(t);
   }, [loaded, active]);
 
-  const size = video?.size ?? photoSize ?? proxySize;
+  const size = video?.size ?? photoSize;
   const fit = size ? pictureFit(size) : 'full-height';
   const aspectRatio = size ? `${size.width} / ${size.height}` : undefined;
   const backdropUrl = proxyUrl ?? photoUrl;
@@ -77,10 +77,10 @@ export const FullScreenMedia: React.FC<FullScreenMediaProps> = ({
           alt=""
           aria-hidden="true"
           draggable={false}
-          onLoad={(e) => {
-            if (proxyUrl) setProxySize(sizeOf(e.currentTarget));
-          }}
-          className="absolute inset-0 w-full h-full object-cover scale-125 blur-2xl brightness-70"
+          // The photo itself would come in strip by strip
+          className={`absolute inset-0 w-full h-full object-cover scale-125 blur-2xl brightness-70 ${
+            proxyUrl || photoSize ? '' : 'opacity-0'
+          }`}
         />
       )}
 
@@ -96,15 +96,6 @@ export const FullScreenMedia: React.FC<FullScreenMediaProps> = ({
           className="absolute top-0 h-full overflow-hidden"
           style={{ ...(size ? { aspectRatio } : { width: '100%' }), filter }}
         >
-          {proxyUrl && proxySize && (
-            <img
-              src={proxyUrl}
-              alt=""
-              aria-hidden="true"
-              draggable={false}
-              className="absolute inset-0 w-full h-full object-cover scale-110 blur-lg"
-            />
-          )}
           {photoUrl && (
             <img
               ref={photoRef}

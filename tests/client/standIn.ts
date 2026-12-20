@@ -1,4 +1,5 @@
 import { FeedPost } from '../../src/types.ts';
+import { isTooLong, TEXT_LIMITS } from '../../src/utils/textLimits.ts';
 import { timeAgo } from '../../src/utils/timeLabels.ts';
 
 /**
@@ -65,8 +66,24 @@ const fresh = () => ({
   /** The last body sent to each path. */
   sent: {} as Record<string, any>,
   signedIn: true,
+  /** Of the person who is signed in here */
+  password: 'Password123!',
+  recoveryCode: 'BITS-AAAA-BBBB-CCCC-DDDD',
+  /** How many other phones are signed in to the same account */
+  otherPhones: 0,
+  /** Invites of others that a new account can be made with, and who they are from */
+  invitesFrom: {} as Record<string, Person>,
+  /** What was done for an attempt, by its id, in case its answer got lost */
+  attempts: {} as Record<string, { secrets: string; password: string; until: number; answer: Answer }>,
+  /** When the password changed without the app hearing of it. It has its old cookie until it sends that again. */
+  unheardSince: null as number | null,
   /** No connection at all: fetch itself fails, as it does on a phone without internet. */
   offline: false,
+  /**
+   * A slow or broken line. `there` is the way to the server and `back` the way of its answer:
+   * a promise that waits makes it slow, one that fails loses it.
+   */
+  onTheWay: null as null | ((call: string) => { there?: Promise<unknown>; back?: Promise<unknown> } | undefined),
   /** A page from the proxy in front of the server, not from the server itself. */
   restarting: false,
   /** What a path answers instead of the usual. */
@@ -146,11 +163,31 @@ const postAnswer = (p: PostSeed) => ({
   isOwnPost: p.authorId === server.me.id,
 });
 
+/** What the real server calls a conversation whose first comment is gone, or by somebody you do not know. */
+const nameOfThread = (topId: string) =>
+  `thread_${[...topId].map((letter) => letter.charCodeAt(0).toString(16)).join('').padStart(12, '0').slice(-12)}`;
+
+function answeredComment(id: string, { answeredBy }: Seed, all: Seed[]) {
+  const found = all.find((c) => c.id === id);
+  if (found && isKnown(found)) return { kind: 'visible', commentId: id, authorId: found.authorId };
+  return { kind: !found && known(answeredBy) ? 'deleted' : 'hidden' };
+}
+
+/** Somebody deletes a comment of theirs. The answers to it stay, and still know whom they answered. */
+export function deleteComment(postId: string, id: string) {
+  const gone = server.comments[postId].find((c) => c.id === id)!;
+  server.comments[postId] = server.comments[postId]
+    .filter((c) => c !== gone)
+    .map((c) => ((c.answers ?? c.replyToCommentId) === id ? { ...c, answeredBy: gone.authorId } : c));
+  happens('post.comments', { postId, authorId: findPost(postId)!.authorId });
+}
+
 /** `answers` is the very comment that was answered, `replyToCommentId` the first one of that conversation. */
 function commentAnswer(c: Seed, i: number, all: Seed[]) {
   const createdAt = c.createdAt ?? Date.now() - HOUR / 2 + i;
-  const target = c.answers ?? c.replyToCommentId;
-  const answered = all.find((other) => other.id === target);
+  const top = c.replyToCommentId;
+  const canSee = (id: string) => all.some((other) => other.id === id && isKnown(other));
+  const target = c.answers ?? top;
   const handles = [server.me, ...server.circle].map((p) => p.handle);
   const typed = [...String(c.text ?? '').matchAll(/(?<![a-z0-9_])@([a-z0-9_]{2,24})/gi)].map((m) => m[1].toLowerCase());
   return {
@@ -159,10 +196,9 @@ function commentAnswer(c: Seed, i: number, all: Seed[]) {
     type: c.type,
     text: c.text,
     mentions: [...new Set(typed)].filter((handle) => handles.includes(handle)),
-    threadId: c.threadId ?? c.replyToCommentId ?? c.id,
-    replyTo:
-      target && (answered ? { kind: 'visible', commentId: target, authorId: answered.authorId } : { kind: 'deleted' }),
-    replyToCommentId: c.replyToCommentId,
+    threadId: !top ? c.id : canSee(top) ? top : nameOfThread(top),
+    replyTo: target && answeredComment(target, c, all),
+    replyToCommentId: top && canSee(top) ? top : undefined,
     audioUrl: c.audioUrl,
     audioDurationSec: c.audioDurationSec,
     audioBars: c.audioBars,
@@ -238,11 +274,55 @@ function fileOf(key: unknown, kind: 'photo' | 'video' | 'audio'): { url?: string
 }
 const wholeSeconds = (raw: unknown) =>
   typeof raw === 'number' ? Math.max(1, Math.min(30, Math.round(raw))) : undefined;
-const words = (raw: unknown, max: number) => (typeof raw === 'string' ? raw.trim().slice(0, max) : undefined);
+const words = (raw: unknown) => (typeof raw === 'string' ? raw.trim() : undefined);
+
+function tooLong(name: string, text: string | undefined, max: number): Answer | undefined {
+  if (!text || !isTooLong(text, max)) return undefined;
+  const over = text.length - max;
+  return refuse(400, `${name} is ${over} ${over === 1 ? 'character' : 'characters'} too long. The most is ${max}.`);
+}
 
 /** The same send again, because the phone never heard that the first one arrived. */
 const sentBefore = <T extends Seed>(list: T[], clientId: unknown) =>
   clientId ? list.find((item) => item.clientId === clientId && item.authorId === server.me.id) : undefined;
+
+const ONE_MOMENT = 'One moment. Please try again.';
+const RETRY_MS = 15 * 60_000;
+const isPassword = (raw: unknown) => typeof raw === 'string' && raw.length >= 8 && raw.length <= 128;
+
+function newCode() {
+  const letters = String(++made).replace(/\d/g, (digit) => 'ABCDEFGHJK'[Number(digit)]).padStart(4, 'Z');
+  return (server.recoveryCode = `BITS-${letters}-BBBB-CCCC-DDDD`);
+}
+
+/**
+ * Does something once for each attempt. The same again gets the same answer, but always with a new recovery code.
+ * `isLate`: it was done before, and the password has changed since.
+ */
+function oncePerAttempt(route: string, attemptId: unknown, said: unknown[], work: (isLate: boolean) => Answer): Answer {
+  const secrets = JSON.stringify(said);
+  const key = typeof attemptId === 'string' && /^[\w-]{16,64}$/.test(attemptId) ? `${route} ${attemptId}` : '';
+  const before = key ? server.attempts[key] : undefined;
+  const isSame = before?.secrets === secrets && before.until >= Date.now();
+  const isRepeat = isSame && before?.password === server.password;
+  const answer = isRepeat ? before!.answer : work(isSame);
+  if (answer.status >= 400) return answer;
+  if (key && !isRepeat) server.attempts[key] = { secrets, password: server.password, until: Date.now() + RETRY_MS, answer };
+  server.signedIn = true;
+  server.unheardSince = null;
+  return { ...answer, body: { ...(answer.body as object), recoveryCode: newCode() } };
+}
+
+/** A new password ends whatever others may have got hold of. */
+function setPassword(password: string) {
+  const ended = {
+    signedOut: server.otherPhones,
+    invitesCancelled: server.invites.length,
+    waitingCancelled: server.invites.reduce((sum, i) => sum + (i.waiting ?? 0), 0),
+  };
+  Object.assign(server, { password, otherPhones: 0, invites: [] });
+  return ended;
+}
 
 interface Asked {
   id: string;
@@ -263,14 +343,68 @@ export const routes: Record<string, (asked: Asked) => Answer> = {
     server.signedIn = false;
     return ok({ ok: true });
   },
+  'POST /api/auth/register': ({ body: { handle, displayName, password, inviteCode, attemptId } }) => {
+    if (!/^[a-z0-9_]{2,24}$/.test(handle)) return refuse(400, 'Handle must be 2 to 24 letters, numbers, or underscores');
+    if (!words(displayName)) return refuse(400, 'Display name is required');
+    if (!isPassword(password)) return refuse(400, 'Password must be between 8 and 128 characters');
+    return oncePerAttempt('register', attemptId, [handle, password], () => {
+      const friend = server.invitesFrom[inviteCode];
+      if (!friend) {
+        return refuse(
+          403,
+          inviteCode
+            ? "This invite doesn't work. Check the link, or ask your friend for a new one."
+            : 'bits is invite-only. Ask a friend who is already here for an invite.'
+        );
+      }
+      if ([server.me, friend, ...server.circle].some((p) => p.handle === handle)) {
+        return refuse(409, 'That handle is already taken');
+      }
+      const { prefs } = fresh();
+      const me = person(handle, words(displayName)!);
+      Object.assign(server, { me, prefs, password, circle: [friend], invites: [], activity: [], unread: 0, otherPhones: 0, attempts: {} });
+      const { id, handle: name, displayName: shown } = friend;
+      return ok(
+        {
+          user: { ...me, notifPrefs: prefs },
+          connectedWith: { id, handle: name, displayName: shown },
+          retroactiveConnections: [],
+        },
+        201
+      );
+    });
+  },
+  'POST /api/auth/recover': ({ body: { handle, recoveryCode, newPassword, attemptId } }) => {
+    if (!isPassword(newPassword)) return refuse(400, 'New password must be 8 to 128 characters');
+    return oncePerAttempt('recover', attemptId, [handle, recoveryCode, newPassword], () =>
+      handle === server.me.handle && recoveryCode === server.recoveryCode
+        ? ok({ user: { ...server.me, notifPrefs: server.prefs }, ...setPassword(newPassword) })
+        : refuse(401, 'Invalid handle or recovery code')
+    );
+  },
+  'POST /api/auth/password': ({ body: { currentPassword, newPassword, attemptId } }) => {
+    if (!isPassword(newPassword)) return refuse(400, 'The new password needs 8 to 128 characters');
+    return oncePerAttempt('password', attemptId, [currentPassword, newPassword], (isLate) => {
+      if (server.unheardSince !== null && !server.attempts[`password ${attemptId}`]) return refuse(409, ONE_MOMENT);
+      if (isLate || server.unheardSince !== null || currentPassword !== server.password) {
+        return { status: 403, body: { error: 'That password is not right', code: 'WRONG_PASSWORD' } };
+      }
+      return ok({ ok: true, ...setPassword(newPassword) });
+    });
+  },
   'PATCH /api/profile': ({ body }) => {
-    const name = words(body.displayName, 40);
+    const name = words(body.displayName);
     if (name === '') return refuse(400, 'Your name cannot be empty');
     const { bio, currentVibe }: Seed = { ...server.me, ...body };
+    const refused =
+      tooLong('Your name', name, TEXT_LIMITS.name) ??
+      tooLong('Your text about you', words(bio), TEXT_LIMITS.bio) ??
+      tooLong('Your vibe', words(currentVibe), TEXT_LIMITS.vibe);
+    if (refused) return refused;
     server.me = {
       ...person(server.me.id, name ?? server.me.displayName),
-      bio: words(bio, 220) ?? '',
-      ...(words(currentVibe, 40) && { currentVibe: words(currentVibe, 40) }),
+      bio: words(bio) ?? '',
+      ...(words(currentVibe) && { currentVibe: words(currentVibe) }),
     };
     happens('profile.updated', { userId: server.me.id });
     return ok({ user: { ...server.me, notifPrefs: server.prefs } });
@@ -296,12 +430,20 @@ export const routes: Record<string, (asked: Asked) => Answer> = {
     return ok({ ok: true });
   },
   'GET /api/nfc/invites': () =>
-    ok({ invites: server.invites.map((i) => ({ ...inviteAnswer(i), uses: 0, maxUses: 25, createdAt: i.createdAt })) }),
+    ok({
+      invites: server.invites.map((i) => ({
+        ...inviteAnswer(i),
+        uses: 0,
+        maxUses: 25,
+        waiting: i.waiting ?? 0,
+        createdAt: i.createdAt,
+      })),
+    }),
   'POST /api/nfc/invites': ({ body }) => {
     if (body.reuse === true && server.invites.length > 0) return ok({ invite: inviteAnswer(server.invites[0]) });
     const invite = {
       code: newId('code'),
-      label: words(body.label, 60) ?? 'Invite link',
+      label: words(body.label)?.slice(0, 60) ?? 'Invite link',
       createdAt: Date.now(),
       expiresAt: Date.now() + 14 * 24 * HOUR,
     };
@@ -350,21 +492,27 @@ export const routes: Record<string, (asked: Asked) => Answer> = {
       if (!audio.url) return audio.refused ?? refuse(400, 'Voice memo has no recording');
       voiceMemo = { audioUrl: audio.url, durationSec: Math.round(durationSec), bars };
     }
-    const text = words(body.text, 1200);
+    const text = words(body.text);
+    const caption = words(body.caption);
+    const { brightness, contrast, overlayText, overlayTextY, secondLayerUrl } = body.videoEdit ?? {};
+    const long =
+      tooLong('Your Talk', text, TEXT_LIMITS.talk) ??
+      tooLong('The caption', caption, TEXT_LIMITS.caption) ??
+      tooLong('The text on your video', words(overlayText), 120);
+    if (long) return long;
     if (type === 'discussion' && !text && !voiceMemo) return refuse(400, 'Talk requires text, a voice memo, or both');
 
     const original = type === 'video-reply' ? findPost(body.replyingToPostId) : undefined;
     if (type === 'video-reply' && body.replyingToPostId && !(original && isKnown(original))) {
       return refuse(403, 'Cannot video-reply to a post outside your circle');
     }
-    const { brightness, contrast, overlayText, overlayTextY, secondLayerUrl } = body.videoEdit ?? {};
     const created = {
       id: newId('p'),
       authorId: server.me.id,
       type,
       createdAt: Date.now(),
       text,
-      caption: words(body.caption, 400),
+      caption,
       mediaUrl: picture.url,
       proxyDataUrl: String(body.proxyDataUrl).startsWith('data:image/') ? body.proxyDataUrl : undefined,
       videoUrl: video.url,
@@ -373,7 +521,7 @@ export const routes: Record<string, (asked: Asked) => Answer> = {
       videoEdit: body.videoEdit && {
         brightness,
         contrast,
-        overlayText: words(overlayText, 120) || undefined,
+        overlayText: words(overlayText) || undefined,
         overlayTextY,
         secondLayerUrl,
       },
@@ -390,8 +538,10 @@ export const routes: Record<string, (asked: Asked) => Answer> = {
     if (refused) return refused;
     const isTalk = found!.type === 'discussion';
     const field = isTalk ? 'text' : 'caption';
-    const next = words(body[field], isTalk ? 1200 : 400);
+    const next = words(body[field]);
     if (next === undefined) return refuse(400, isTalk ? 'Send the new text' : 'Send the new caption');
+    const long = isTalk ? tooLong('Your Talk', next, TEXT_LIMITS.talk) : tooLong('The caption', next, TEXT_LIMITS.caption);
+    if (long) return long;
     if (isTalk && !next && !found!.voiceMemo) return refuse(400, 'A Talk cannot be empty. You can delete it instead.');
     if (next !== (found![field] ?? '')) {
       changePost(id, (p) => [{ ...p, [field]: next || undefined, editedAt: Date.now() }]);
@@ -418,8 +568,10 @@ export const routes: Record<string, (asked: Asked) => Answer> = {
     if (before) return ok(asAnswer(before.id));
 
     const isVoice = body.type === 'audio';
-    const text = body.type === 'text' ? words(body.text, 600) : undefined;
+    const text = body.type === 'text' ? words(body.text) : undefined;
     if (body.type === 'text' && !text) return refuse(400, 'Comment text cannot be empty');
+    const long = tooLong('Your comment', text, TEXT_LIMITS.comment);
+    if (long) return long;
     if (isVoice && !(body.audioDurationSec >= 1 && body.audioDurationSec <= 60)) {
       return refuse(400, 'Audio comment must be 1 to 60 seconds');
     }
@@ -448,8 +600,7 @@ export const routes: Record<string, (asked: Asked) => Answer> = {
   'DELETE /api/posts/:id/comments/:other': ({ id, other }) => {
     const refused = notYours(server.comments[id]?.find((c) => c.id === other), 'Comment');
     if (refused) return refused;
-    server.comments[id] = server.comments[id].filter((c) => c.id !== other);
-    happens('post.comments', { postId: id, authorId: findPost(id)!.authorId });
+    deleteComment(id, other);
     return ok({ ok: true, commentCount: commentsOf(id).length });
   },
 
@@ -602,11 +753,29 @@ function find(method: string, path: string) {
 /** Every route that was asked for, so the comparison with the real server can tell what it left out. */
 export const asked = new Set<string>();
 
-const OPEN_TO_ALL = ['/healthz', '/api/auth/login', '/api/auth/logout'];
+const BRING_A_SIGN_IN = ['/api/auth/login', '/api/auth/register', '/api/auth/recover'];
+const OPEN_TO_ALL = ['/healthz', '/api/auth/logout', ...BRING_A_SIGN_IN];
+const CHANGE_PASSWORD = '/api/auth/password';
+
+/** With the cookie from before a password change the app can send that again, see who is signed in, and sign out. */
+const isOpenToOldCookie = (path: string, body: Record<string, any>) =>
+  [...OPEN_TO_ALL, '/api/auth/me', CHANGE_PASSWORD].includes(path) || (path === '/api/push/unsubscribe' && Boolean(body.endpoint));
+
+/** The server does what was asked, but neither its answer nor the cookie in it gets to the app. */
+export function loseAnswer(method: string, url: string, body?: Record<string, any>): Answer {
+  const { signedIn, unheardSince } = server;
+  const answer = ask(method, url, body);
+  if (BRING_A_SIGN_IN.includes(url)) server.signedIn = signedIn;
+  if (url === CHANGE_PASSWORD && answer.status === 200) server.unheardSince = unheardSince ?? Date.now();
+  return answer;
+}
 
 export function ask(method: string, url: string, body: Record<string, any> = {}): Answer {
   const { pathname, searchParams } = new URL(url, 'http://stand.in');
+  if (server.unheardSince !== null && Date.now() - server.unheardSince > RETRY_MS) server.signedIn = false;
+  if (!server.signedIn) server.unheardSince = null;
   if (!server.signedIn && !OPEN_TO_ALL.includes(pathname)) return refuse(401, 'Authentication required');
+  if (server.unheardSince !== null && !isOpenToOldCookie(pathname, body)) return refuse(409, ONE_MOMENT);
   const found = find(method, pathname);
   if (!found) return { status: 404, body: undefined };
   asked.add(found.route);

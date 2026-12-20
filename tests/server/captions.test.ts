@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -157,6 +157,19 @@ describe('real captions on voice-only Talk posts', () => {
     srv = open();
     await srv.captions.idle();
     expect(await captionOf(id)).toBe('Back again.');
+  });
+
+  it('never writes what was said into the server log', async () => {
+    const log = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    answer = () => ({ status: 200, body: 'Meet me at the old harbour' });
+    const id = await talk();
+    await srv.captions.idle();
+    answer = () => ({ status: 503, body: 'Meet me at the old harbour' });
+    srv.captions.sweep();
+    await srv.captions.idle();
+    const lines = log.mock.calls.map((parts) => parts.join(' '));
+    log.mockRestore();
+    expect(lines).toEqual([`[captions] ${id}: SyntaxError`, `[captions] ${id}: Error answered 503`]);
   });
 
   it('one unreadable recording does not hold up the next', async () => {

@@ -14,7 +14,7 @@ interface SegmentsProps<T extends string> {
 /** A row of tabs with a sliding pill under the chosen one. */
 export function Segments<T extends string>({ options, value, onChoose, disabled, overPicture = false }: SegmentsProps<T>) {
   const look = overPicture
-    ? { row: 'rounded-full bg-black/45 backdrop-blur-md', tab: 'h-9 px-3.5', pill: 'rounded-full bg-white', on: 'text-[#141413]', off: 'text-white' }
+    ? { row: 'rounded-full bg-black/45 backdrop-blur-md', tab: 'h-9 px-2 min-[360px]:px-3.5', pill: 'rounded-full bg-white', on: 'text-[#141413]', off: 'text-white' }
     : {
         row: 'rounded-[14px] bg-[var(--bg-secondary)]',
         tab: 'h-8',

@@ -31,6 +31,20 @@ describe('signing up needs an invite', () => {
     expect(container.textContent).not.toMatch(FAKE);
   });
 
+  it('names every field, for a screen reader and for a tap on the words', () => {
+    auth();
+    const fields = () => screen.getAllByText(/^(Handle|Password|New Password|Saved Recovery Code.*)$/).map((words) => {
+      const field = words.closest('label')?.control;
+      return [words.textContent, field?.getAttribute('autocomplete')];
+    });
+    expect(fields()).toEqual([['Handle', 'username'], ['Password', 'current-password']]);
+    expect(screen.getByLabelText('Handle')).toHaveAttribute('autocomplete', 'username');
+    expect(screen.getByLabelText('Password')).toHaveAttribute('type', 'password');
+    fireEvent.click(screen.getByRole('button', { name: 'Forgot password' }));
+    expect(screen.getByLabelText('New Password')).toHaveAttribute('type', 'password');
+    expect(screen.getByLabelText(/Saved Recovery Code/)).toHaveAttribute('type', 'text');
+  });
+
   it('offers an account to an invited person, without asking for an email', () => {
     const { container } = auth({
       initialMode: 'register',
@@ -49,7 +63,7 @@ describe('signing up needs an invite', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
     fireEvent.submit(container.querySelector('form')!);
     await waitFor(() =>
-      expect(register).toHaveBeenCalledWith(expect.objectContaining({ waitlistClaimToken: 'tok' }))
+      expect(register).toHaveBeenCalledWith(expect.objectContaining({ waitlistClaimToken: 'tok' }), expect.any(AbortSignal))
     );
   });
 
@@ -71,7 +85,7 @@ describe('signing up needs an invite', () => {
 });
 
 describe('settings keep testing tools for admins who ask for them', () => {
-  const settings = (isAdmin: boolean, here: { id: string; mine: boolean } | null = null, waiting: unknown[] = []) => {
+  const settings = (isAdmin: boolean, here: { id: string; mine: boolean } | null = null, waiting: unknown[] = [], onClose = vi.fn()) => {
     vi.spyOn(bitsApi, 'getPushDevices').mockResolvedValue({ devices: [], here });
     vi.spyOn(bitsApi, 'getAdminWaitlist').mockResolvedValue({ pendingCount: 1, entries: waiting, testFlightCsv: 'a,b' } as never);
     vi.spyOn(bitsApi, 'getUpdateStatus').mockRejectedValue(new Error('offline'));
@@ -81,7 +95,7 @@ describe('settings keep testing tools for admins who ask for them', () => {
         appearance="auto"
         isAdmin={isAdmin}
         notifPrefs={{ replies: true, mentions: true, videoReplies: true, nfcConnects: true, dailyPrompt: true }}
-        onClose={vi.fn()}
+        onClose={onClose}
         onChooseAppearance={vi.fn()}
         onUpdateNotifPrefs={vi.fn()}
         onExportAllData={vi.fn()}
@@ -90,6 +104,16 @@ describe('settings keep testing tools for admins who ask for them', () => {
       />
     );
   };
+
+  it('is a dialog with a name, takes the focus, and closes with Escape', () => {
+    const onClose = vi.fn();
+    settings(false, null, [], onClose);
+    const sheet = screen.getByRole('dialog', { name: 'Preferences' });
+    expect(sheet).toHaveAttribute('aria-modal', 'true');
+    expect(sheet).toHaveFocus();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 
   it('shows members nothing technical, even on a phone where an admin had it on', () => {
     window.localStorage.setItem('bits_debug', '1');

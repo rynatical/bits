@@ -5,22 +5,28 @@ import type { DatabaseSync } from 'node:sqlite';
 import express, { Express, NextFunction, Request, Response } from 'express';
 import { cleanDisplayName, mountAccountRoutes } from './account.ts';
 import { countUnread, markPromptSeen, mountActivityRoutes } from './activity.ts';
+import { Attempts, attemptIdOf } from './attempts.ts';
 import {
   clearSessionCookie,
   createSession,
   describeDevice,
   endExpiredSessions,
+  endSession,
+  endUnheardSession,
   extractSessionToken,
   generateRecoveryCode,
   getAuthenticatedUser,
   hashSecretAsync,
   hashSessionToken,
+  isBetweenTokens,
+  isStillSignedIn,
   isValidHandle,
   lockOthersOut,
   logOut,
   normalizeHandle,
   normalizeRecoveryCode,
   renewSession,
+  sessionHashOf,
   SessionUserRow,
   setSessionCookie,
   SlidingWindowLimiter,
@@ -48,13 +54,15 @@ import {
   parseNotifPrefs,
 } from './db.ts';
 import { mountDeletionRoutes, queueRemoval, removeQueuedFiles } from './deletion.ts';
-import { inviteIsFromBeforeRemoval, mountFriendRoutes } from './friends.ts';
+import { kindAndPlace, kindOf, routeOf } from './errorLog.ts';
+import { inviteIsFromBeforeRemoval, mountFriendRoutes, openClaims } from './friends.ts';
 import { announcePost, mountNewPostRoutes, postsOffFor } from './newPosts.ts';
 import { validateOfficialGifPayload } from './gifValidator.ts';
 import { asTyped, circleWithSelf, isHandleTaken, readerFor, readJson, type Reader } from './handles.ts';
 import { currentPrompt, DailyPromptScheduler, isOnlyInPrompt, isPromptLockedFor } from './promptScheduler.ts';
 import { CaptionWriter } from './captions.ts';
 import { computeEndpointKey, WebPushManager } from './push.ts';
+import { latestOf } from './replacedTokens.ts';
 import { MediaStorageManager, verifyUploadedBufferAuthenticity } from './storage.ts';
 import { refuseTooLong, startOf } from './textLimits.ts';
 import { GitUpdateManager, LiveEventBus } from './updates.ts';
@@ -250,7 +258,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   });
   const push = new WebPushManager(db, { offline: options.pushOffline });
 
-  const notSent = (err: unknown) => console.error('[push]', err instanceof Error ? err.message : err);
+  const notSent = (err: unknown) => console.error('[push]', kindAndPlace(err));
   /** Nobody waits for a notification, and whatever becomes of it, the thing it is about has happened. */
   const notify = (about: Parameters<WebPushManager['notifyUser']>[0]) => void push.notifyUser(about).catch(notSent);
 
@@ -265,7 +273,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       options.enablePromptScheduler ??
       (process.env.VITEST ? false : process.env.BITS_PROMPT_ENABLED !== '0'),
   });
-  const clearingEarlierAnswers = promptScheduler.deleteEarlierAnswers().catch((err) => console.error('[prompt]', err));
+  const clearingEarlierAnswers = promptScheduler.deleteEarlierAnswers().catch((err) => console.error('[prompt]', kindAndPlace(err)));
   promptScheduler.start();
 
   const captions = new CaptionWriter({
@@ -315,14 +323,14 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   endExpiredSessions(db);
   // What is left over when bits stopped in the middle of a deletion, or when the disk was busy
   const tidyUpFiles = () =>
-    removeQueuedFiles(db, storage).catch((err) => console.error('[bits] Could not remove deleted files:', err));
+    removeQueuedFiles(db, storage).catch((err) => console.error('[bits] Could not remove deleted files:', kindAndPlace(err)));
   let removingFiles = tidyUpFiles();
   const cleanupTimer = setInterval(() => {
     const now = Date.now();
     try {
       endExpiredSessions(db);
     } catch (err) {
-      console.error('[bits] Could not end old sign-ins:', err);
+      console.error('[bits] Could not end old sign-ins:', kindAndPlace(err));
     }
     removingFiles = removingFiles.then(tidyUpFiles);
     for (const [k, v] of pqcSessions) {
@@ -446,10 +454,23 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
 
   const requireAuth = (req: AuthedRequest, res: Response, next: NextFunction) => {
     const user = getAuthenticatedUser(db, req);
+    if (!user && isBetweenTokens(db, req)) {
+      res.status(409).json({ error: 'One moment. Please try again.' });
+      return;
+    }
     if (!user) {
+      endUnheardSession(db, req);
       res.status(401).json({ error: 'Authentication required' });
       return;
     }
+    req.user = user;
+    next();
+  };
+
+  /** Also with the token from before a password change whose answer may have got lost. */
+  const requireAuthOrRetry = (req: AuthedRequest, res: Response, next: NextFunction) => {
+    const user = getAuthenticatedUser(db, req, true);
+    if (!user) return requireAuth(req, res, next);
     req.user = user;
     next();
   };
@@ -719,18 +740,14 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       : null;
   }
 
-  /** Signup is invite-only: a live invite, or a waitlist claim token that still has referrals to claim. */
+  /** Signup is invite-only: a live invite, or a waitlist claim token that was given out for one. */
   function mayRegister(inviteCode: string, waitlistClaimToken: string): boolean {
     if (!db.prepare('SELECT 1 FROM users LIMIT 1').get()) return true; // the host's own first account
     const invite = db
       .prepare('SELECT 1 FROM nfc_invites WHERE code = ? AND expires_at >= ? AND uses < max_uses')
       .get(inviteCode, Date.now());
     if (invite) return true;
-    return Boolean(
-      db
-        .prepare('SELECT 1 FROM waitlist_referrals WHERE claim_token_hash = ?')
-        .get(hashSessionToken(waitlistClaimToken))
-    );
+    return openClaims(db, hashSessionToken(waitlistClaimToken)).length > 0;
   }
 
   /**
@@ -744,15 +761,11 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   ): Array<{ id: string; handle: string; displayName: string }> {
     if (!waitlistClaimToken) return [];
     const tokenHash = hashSessionToken(waitlistClaimToken);
-    const refs = db
-      .prepare('SELECT waitlist_id, inviter_user_id, met_context FROM waitlist_referrals WHERE claim_token_hash = ?')
-      .all(tokenHash) as Array<{ waitlist_id: string; inviter_user_id: string; met_context: string }>;
-    if (refs.length === 0) return [];
 
     const connectedFriends: Array<{ id: string; handle: string; displayName: string }> = [];
     const now = Date.now();
 
-    for (const ref of refs) {
+    for (const ref of openClaims(db, tokenHash)) {
       const [a, b] = orderedPair(ref.inviter_user_id, joiningUserId);
       const info = db
         .prepare(
@@ -763,6 +776,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
         .run(a, b, ref.met_context || 'Tapped in person via NFC (Waitlist)', now);
 
       if (Number(info.changes) > 0) {
+        db.prepare('UPDATE nfc_invites SET uses = uses + 1 WHERE code = ?').run(ref.invite_code);
         notify({
           userId: ref.inviter_user_id,
           kind: 'nfc_connect',
@@ -786,18 +800,47 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       }
     }
 
+    // Also when the invite is over and somebody else let them in: the email address goes when the account does
+    db.prepare(
+      `UPDATE waitlist_signups SET status = 'joined', joined_user_id = ?, updated_at = ?
+       WHERE claim_token_hash = ? OR id IN (SELECT waitlist_id FROM waitlist_referrals WHERE claim_token_hash = ?)`
+    ).run(joiningUserId, now, tokenHash, tokenHash);
     db.prepare('UPDATE waitlist_referrals SET claim_token_hash = NULL WHERE claim_token_hash = ?').run(tokenHash);
-    db.prepare('UPDATE waitlist_signups SET status = ?, joined_user_id = ?, updated_at = ? WHERE id = ?').run(
-      'joined',
-      joiningUserId,
-      now,
-      refs[0].waitlist_id
-    );
 
     return connectedFriends;
   }
 
-  app.post('/api/auth/register', async (req, res) => {
+  /** The sign-in that an answer brought, by its hash, and the password that belongs to it */
+  interface SignedIn {
+    userId: string;
+    tokenHash: string;
+    passwordHash: string;
+  }
+  /**
+   * The answer to that got lost, and the same was sent again. Nobody saw the recovery code or got the sign-in,
+   * so new ones take their place. False when the account has changed since.
+   */
+  async function signInAgain(req: Request, res: Response, done: SignedIn, recoveryCode: string): Promise<boolean> {
+    const codeHash = await hashSecretAsync(recoveryCode);
+    const renewed = db
+      .prepare('UPDATE users SET recovery_code_hash = ? WHERE id = ? AND password_hash = ?')
+      .run(codeHash, done.userId, done.passwordHash);
+    if (Number(renewed.changes) === 0) return false;
+    endSession(db, done.userId, latestOf(done.tokenHash));
+    done.tokenHash = signIn(req, res, done.userId);
+    return true;
+  }
+  /** Signs this device in and returns the hash of its token. */
+  function signIn(req: Request, res: Response, userId: string): string {
+    const { token } = createSession(db, userId, describeDevice(String(req.headers['user-agent'] ?? '')));
+    setSessionCookie(res, token, isSecureReq(req));
+    return hashSessionToken(token);
+  }
+
+  const signUps = new Attempts<SignedIn & { connections: { connectedWith: unknown; retroactiveConnections: unknown } }>();
+  app.post('/api/auth/register', (req, res) => signUps.inTurn(attemptIdOf(req), () => register(req, res)));
+
+  async function register(req: Request, res: Response) {
     const rl = limiter.check(`reg:${req.ip}`, 20, 60_000);
     if (!rl.allowed) {
       res.status(429).setHeader('Retry-After', String(rl.retryAfterSec)).json({ error: 'Too many attempts. Wait a minute and try again.' });
@@ -824,6 +867,23 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       res.status(400).json({ error: 'Password must be between 8 and 128 characters' });
       return;
     }
+    const id = attemptIdOf(req);
+    const attempt = id && `${handle}:${id}`;
+    const recoveryCode = generateRecoveryCode();
+    const welcome = (userId: string, connections: object) => {
+      const userRow = db
+        .prepare(
+          'SELECT id, handle, display_name, bio, current_vibe, avatar_gradient, role, notif_prefs_json, created_at FROM users WHERE id = ?'
+        )
+        .get(userId) as unknown as SessionUserRow;
+      res.status(201).json({ user: formatUserPublic(userRow), recoveryCode, ...connections });
+    };
+
+    const done = signUps.get(attempt);
+    if (done && (await verifySecretAsync(password, done.passwordHash))) {
+      if (await signInAgain(req, res, done, recoveryCode)) return welcome(done.userId, done.connections);
+    }
+
     const refuse = () => {
       if (!mayRegister(inviteCode, waitlistClaimToken)) {
         res.status(403).json({
@@ -841,7 +901,6 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     };
     if (refuse()) return;
 
-    const recoveryCode = generateRecoveryCode();
     const [passwordHash, recoveryHash] = await Promise.all([
       hashSecretAsync(password),
       hashSecretAsync(recoveryCode),
@@ -851,35 +910,22 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
 
     const userCount = (db.prepare('SELECT COUNT(*) AS c FROM users').get() as { c: number }).c;
     const role = userCount === 0 ? 'admin' : 'member';
-    const id = `u_${crypto.randomBytes(8).toString('hex')}`;
+    const userId = `u_${crypto.randomBytes(8).toString('hex')}`;
     const now = Date.now();
 
     db.prepare(
       `INSERT INTO users (id, handle, display_name, bio, current_vibe, password_hash, recovery_code_hash, role, notif_prefs_json, created_at)
        VALUES (?, ?, ?, '', '', ?, ?, ?, ?, ?)`
-    ).run(id, handle, displayName, passwordHash, recoveryHash, role, JSON.stringify(DEFAULT_NOTIF_PREFS), now);
+    ).run(userId, handle, displayName, passwordHash, recoveryHash, role, JSON.stringify(DEFAULT_NOTIF_PREFS), now);
 
     hasAccounts = true;
 
-    const directConnected = inviteCode ? connectViaInviteCode(inviteCode, id, displayName) : null;
-    const retroactiveConnections = claimWaitlistReferrals(id, displayName, waitlistClaimToken);
-    const connectedWith = directConnected ?? retroactiveConnections[0] ?? null;
-    const session = createSession(db, id, describeDevice(String(req.headers['user-agent'] ?? '')));
-    setSessionCookie(res, session.token, isSecureReq(req));
-
-    const userRow = db
-      .prepare(
-        'SELECT id, handle, display_name, bio, current_vibe, avatar_gradient, role, notif_prefs_json, created_at FROM users WHERE id = ?'
-      )
-      .get(id) as unknown as SessionUserRow;
-
-    res.status(201).json({
-      user: formatUserPublic(userRow),
-      recoveryCode,
-      connectedWith,
-      retroactiveConnections,
-    });
-  });
+    const retroactiveConnections = claimWaitlistReferrals(userId, displayName, waitlistClaimToken);
+    const directConnected = inviteCode ? connectViaInviteCode(inviteCode, userId, displayName) : null;
+    const connections = { connectedWith: directConnected ?? retroactiveConnections[0] ?? null, retroactiveConnections };
+    signUps.set(attempt, { userId, tokenHash: signIn(req, res, userId), passwordHash, connections });
+    welcome(userId, connections);
+  }
 
   app.post('/api/auth/login', async (req, res) => {
     const rl = limiter.check(`login:${req.ip}`, 30, 60_000);
@@ -910,8 +956,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     }
 
     const connectedWith = inviteCode ? connectViaInviteCode(inviteCode, row.id, row.display_name) : null;
-    const session = createSession(db, row.id, describeDevice(String(req.headers['user-agent'] ?? '')));
-    setSessionCookie(res, session.token, isSecureReq(req));
+    signIn(req, res, row.id);
 
     res.json({
       user: formatUserPublic(row),
@@ -919,7 +964,10 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     });
   });
 
-  app.post('/api/auth/recover', async (req, res) => {
+  const recoveries = new Attempts<SignedIn & { codeHash: string; ended: ReturnType<typeof lockOthersOut> }>();
+  app.post('/api/auth/recover', (req, res) => recoveries.inTurn(attemptIdOf(req), () => recover(req, res)));
+
+  async function recover(req: Request, res: Response) {
     const rl = limiter.check(`recover:${req.ip}`, 10, 60_000);
     if (!rl.allowed) {
       res.status(429).setHeader('Retry-After', String(rl.retryAfterSec)).json({ error: 'Too many attempts. Wait a minute and try again.' });
@@ -941,51 +989,63 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       )
       .get(handle) as (SessionUserRow & { recovery_code_hash: string }) | undefined;
 
+    const nextRecoveryCode = generateRecoveryCode();
+    const id = attemptIdOf(req);
+    const attempt = id && `${handle}:${id}`;
+    const done = recoveries.get(attempt);
+    if (row && done) {
+      const [isCode, isPassword] = await Promise.all([
+        verifySecretAsync(recoveryCode, done.codeHash),
+        verifySecretAsync(newPassword, done.passwordHash),
+      ]);
+      if (isCode && isPassword && (await signInAgain(req, res, done, nextRecoveryCode))) {
+        res.json({ user: formatUserPublic(row), recoveryCode: nextRecoveryCode, ...done.ended });
+        return;
+      }
+    }
+
     const valid = await verifySecretAsync(recoveryCode, row?.recovery_code_hash);
     if (!row || !valid) {
       res.status(401).json({ error: 'Invalid handle or recovery code' });
       return;
     }
 
-    const nextRecoveryCode = generateRecoveryCode();
     const [newPassHash, nextRecHash] = await Promise.all([
       hashSecretAsync(newPassword),
       hashSecretAsync(nextRecoveryCode),
     ]);
 
-    const changed = inTransaction(db, () => {
+    const ended = inTransaction(db, () => {
       // A code works once: whoever sent the same one a moment earlier has used it up
       const info = db
         .prepare('UPDATE users SET password_hash = ?, recovery_code_hash = ? WHERE id = ? AND recovery_code_hash = ?')
         .run(newPassHash, nextRecHash, row.id, row.recovery_code_hash);
-      if (Number(info.changes) === 0) return false;
-      lockOthersOut(db, row.id, null);
-      return true;
+      return Number(info.changes) > 0 && lockOthersOut(db, row.id, null);
     });
-    if (!changed) {
+    if (!ended) {
       res.status(401).json({ error: 'Invalid handle or recovery code' });
       return;
     }
 
-    const session = createSession(db, row.id, describeDevice(String(req.headers['user-agent'] ?? '')));
-    setSessionCookie(res, session.token, isSecureReq(req));
-
+    const tokenHash = signIn(req, res, row.id);
+    recoveries.set(attempt, { userId: row.id, tokenHash, passwordHash: newPassHash, codeHash: row.recovery_code_hash, ended });
     res.json({
       user: formatUserPublic(row),
       recoveryCode: nextRecoveryCode,
+      ...ended,
     });
-  });
+  }
 
   app.post('/api/auth/logout', (req, res) => {
     const token = extractSessionToken(req);
     if (token) {
-      logOut(db, hashSessionToken(token));
+      logOut(db, req);
     }
     clearSessionCookie(res, isSecureReq(req));
     res.json({ ok: true });
   });
 
-  app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res) => {
+  app.get('/api/auth/me', requireAuthOrRetry, (req: AuthedRequest, res) => {
     res.setHeader('Cache-Control', 'no-store');
     renewSession(db, req, res, req.user!.session_expires_at!, isSecureReq(req));
     res.json({ user: formatUserPublic(req.user!) });
@@ -1083,7 +1143,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     }
 
     const code = crypto.randomBytes(6).toString('base64url');
-    const label = String(req.body?.label ?? 'Invite link').trim().slice(0, 60);
+    const label = startOf(String(req.body?.label ?? 'Invite link').trim(), 60);
     const expiresAt = now + 14 * 24 * 3600 * 1000;
     db.prepare(
       `INSERT INTO nfc_invites (code, creator_user_id, label, uses, max_uses, expires_at, created_at)
@@ -1166,7 +1226,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     }
 
     const appleIdEmail = String(req.body?.appleIdEmail ?? '').trim().toLowerCase();
-    const displayName = String(req.body?.displayName ?? '').trim().slice(0, 60);
+    const displayName = startOf(String(req.body?.displayName ?? '').trim(), 60);
     const deviceType = req.body?.deviceType === 'android' ? 'android' : 'ios';
     const inviteCode = typeof req.body?.inviteCode === 'string' ? req.body.inviteCode.trim() : '';
 
@@ -1238,7 +1298,8 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
         `INSERT INTO waitlist_referrals
          (waitlist_id, inviter_user_id, invite_code, met_context, created_at, claim_token_hash)
          VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(waitlist_id, inviter_user_id) DO UPDATE SET claim_token_hash = excluded.claim_token_hash`
+         ON CONFLICT(waitlist_id, inviter_user_id) DO UPDATE
+         SET claim_token_hash = excluded.claim_token_hash, invite_code = excluded.invite_code`
       ).run(waitlistId, inviter.id, inviteCode, inviter.label, now, claimTokenHash);
     }
 
@@ -1377,7 +1438,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     try {
       const saved = await storage.saveVerifiedMedia(raw, mimeType, kind);
       // Saving takes a moment, in which the account can be deleted or this device signed out
-      if (!getAuthenticatedUser(db, req)) {
+      if (!isStillSignedIn(db, req)) {
         queueRemoval(db, saved.mediaKey);
         await removeQueuedFiles(db, storage, [saved.mediaKey]);
         res.status(401).json({ error: 'Authentication required' });
@@ -1405,7 +1466,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       });
     } catch (err: unknown) {
       const { statusCode, message } = err as { statusCode?: number; message?: string };
-      if (!statusCode) console.error('[bits] Upload failed:', err);
+      if (!statusCode) console.error(`[bits] ${routeOf(req)}: 500 ${kindAndPlace(err)}`);
       res.status(statusCode ?? 500).json({ error: statusCode ? message : 'The upload did not work. Please try again.' });
     }
   });
@@ -1469,7 +1530,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
           authorId: origAuthorId,
           authorName:
             origAuthorId === viewerId ? 'Your' : origAuthor ? readerFrom(origAuthorId)(origAuthor.display_name).split(' ')[0] : 'Friend',
-          // Hide, then shorten: a handle that is cut in two is not recognised any more
+          // Hide, then shorten: what is cut off could be what a handle is recognised by
           snippet: origPost ? startOf(readerFrom(origAuthorId)(origPost.text ?? origPost.caption ?? 'Bit'), 62) : undefined,
           originalInCircle: true,
           originalDeleted: origPost ? undefined : true,
@@ -1897,7 +1958,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
 
     /** What was said, as this person may read it. */
     const quoteFor = (userId: string) =>
-      `: "${startOf(readerOf(userId)(text ?? ''), 60)}"`;
+      `: "${startOf(readerOf(userId)(text ?? ''), 60)}"`; // as with the quote above a video reply: hide, then shorten
 
     if (
       target?.authorId &&
@@ -2210,7 +2271,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       label: req.body?.label,
       userAgent: String(req.headers['user-agent'] ?? ''),
       takeOver: Boolean(req.body?.takeOver),
-      sessionHash: hashSessionToken(extractSessionToken(req)!),
+      sessionHash: sessionHashOf(req),
     });
     if (!result.ok) {
       res.status(result.status).json({ error: result.error, reason: result.reason });
@@ -2219,7 +2280,11 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     res.json({ ok: true, device: result.device });
   });
 
-  app.post('/api/push/unsubscribe', requireAuth, (req: AuthedRequest, res) => {
+  app.post('/api/push/unsubscribe', requireAuthOrRetry, (req: AuthedRequest, res) => {
+    // The app turns off this phone before it signs out, which has to work with an old token too. Only the phone
+    // itself knows its endpoint, so somebody with a copy of that token can turn nothing off here.
+    const isThisPhone = typeof req.body?.endpoint === 'string' && req.body.endpoint !== '';
+    if (!isThisPhone && !getAuthenticatedUser(db, req)) return requireAuth(req, res, () => {});
     const removed = push.unsubscribe(req.user!.id, {
       id: typeof req.body?.id === 'string' ? req.body.id : undefined,
       endpoint: typeof req.body?.endpoint === 'string' ? req.body.endpoint : undefined,
@@ -2292,7 +2357,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   });
   mountFriendRoutes(app, { db, bus, requireAuth, publicOrigin });
   mountNewPostRoutes(app, { db, requireAuth, limitChanges });
-  mountAccountRoutes(app, { db, storage, bus, limiter, requireAuth, isSecureReq });
+  mountAccountRoutes(app, { db, storage, bus, limiter, requireAuth, requireAuthOrRetry, isSecureReq });
   mountActivityRoutes(app, { db, requireAuth });
 
   // =========================================================================
@@ -2423,13 +2488,14 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   }
 
   // Without this, a mistake would answer with a page that shows the inside of the server
-  app.use((err: { status?: number }, req: Request, res: Response, next: NextFunction) => {
+  app.use((err: { status?: number }, req: Request, res: Response, _next: NextFunction) => {
     if (res.headersSent) {
-      next(err);
+      console.error(`[bits] ${routeOf(req)}: ${res.statusCode} ${kindAndPlace(err)}`);
+      res.destroy(); // too late for an answer; Express would end it too, but write the whole error down
       return;
     }
     const status = err.status && err.status >= 400 && err.status < 500 ? err.status : 500;
-    if (status === 500) console.error(`[bits] ${req.method} ${req.path}:`, err);
+    console.error(`[bits] ${routeOf(req)}: ${status} ${status === 500 ? kindAndPlace(err) : kindOf(err)}`);
     res.status(status).json({
       error:
         status === 500

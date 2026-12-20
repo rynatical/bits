@@ -85,10 +85,21 @@ export class World {
     fs.rmSync(this.dir, { recursive: true, force: true });
   }
 
-  /** A request as this person, or signed out when `who` is null. */
+  /** A request as this person, or signed out when `who` is null. A new cookie in the answer is kept, as a phone does. */
   call(who: Person | null, method: 'get' | 'post' | 'patch' | 'put' | 'delete', url: string) {
     const req = request(this.srv.app)[method](url);
-    return who ? req.set('Cookie', who.cookies) : req;
+    const check = req.assert.bind(req);
+    // "expected 201, got 500" alone cannot be explained afterwards, so a failure also says what came back
+    req.assert = (failed, res, done) =>
+      check(failed, res, (error, answer) => {
+        if (error) error.message += `\n${method.toUpperCase()} ${url} as ${who?.handle} answered ${res?.status}: ${res?.text}`;
+        done?.(error, answer);
+      });
+    if (!who) return req;
+    req.on('response', (res: request.Response) => {
+      if (cookiesOf(res)?.[0].match(/^bits_session=[^;]/)) who.cookies = cookiesOf(res);
+    });
+    return req.set('Cookie', who.cookies);
   }
 
   /**
@@ -111,6 +122,14 @@ export class World {
       add.run(`dev_${i}`, `https://web.push.apple.com/phone-${who.handle}-${i}`, `key${i}`, who.id);
     });
     return arrived;
+  }
+
+  /** Every route of the server, such as "GET /api/feed". The one that is no plain path is the app itself. */
+  routes(): string[] {
+    const { stack } = (this.srv.app as unknown as { router: { stack: Array<{ route?: any }> } }).router;
+    return stack
+      .filter((layer) => layer.route && !(layer.route.path instanceof RegExp && layer.route.path.test('/connect/x')))
+      .flatMap((layer) => Object.keys(layer.route.methods).map((m) => `${m.toUpperCase()} ${layer.route.path}`));
   }
 
   async signInAgain(who: Person, userAgent = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X)'): Promise<Person> {

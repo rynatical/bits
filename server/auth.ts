@@ -1,6 +1,16 @@
 import crypto from 'node:crypto';
 import type { Request, Response } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
+import { cancelAllInvites } from './friends.ts';
+import {
+  isNewestInUse,
+  latestOf,
+  mayBeOnItsWay,
+  newTokenArrived,
+  rememberReplaced,
+  stillOpens,
+  type StillOpens,
+} from './replacedTokens.ts';
 
 const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 export const SESSION_COOKIE_NAME = 'bits_session';
@@ -137,11 +147,14 @@ export interface SessionUserRow {
   session_expires_at?: number;
 }
 
-export function getAuthenticatedUser(db: DatabaseSync, req: Request): SessionUserRow | null {
+/** `forRetry` is only for what an old token opens while the answer with the new one may be lost. */
+export function getAuthenticatedUser(db: DatabaseSync, req: Request, forRetry = false): SessionUserRow | null {
   const token = extractSessionToken(req);
   if (!token) return null;
 
-  const tokenHash = hashSessionToken(token);
+  const opens = stillOpens(hashSessionToken(token));
+  if (opens === 'nothing' || (opens === 'retry' && !forRetry)) return null;
+  const tokenHash = sessionHashOf(req);
   const now = Date.now();
   const row = db
     .prepare(
@@ -159,7 +172,8 @@ export function getAuthenticatedUser(db: DatabaseSync, req: Request): SessionUse
     return null;
   }
 
-  if (req.headers['x-bits-background'] !== '1') {
+  newTokenArrived(hashSessionToken(token));
+  if (opens === 'everything' && req.headers['x-bits-background'] !== '1') {
     db.prepare('UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?').run(now, tokenHash);
   }
   return row;
@@ -170,8 +184,39 @@ export function renewSession(db: DatabaseSync, req: Request, res: Response, expi
   const until = Date.now() + SESSION_TTL_MS;
   const token = extractSessionToken(req);
   if (!token || until - expiresAt < 24 * 60 * 60 * 1000) return;
+  if (sessionHashOf(req) !== hashSessionToken(token)) return; // the cookie with the new one must not be overwritten
   db.prepare('UPDATE sessions SET expires_at = ? WHERE token_hash = ?').run(until, hashSessionToken(token));
   if (parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME] === token) setSessionCookie(res, token, secure);
+}
+
+/**
+ * Gives a device a new token for the same sign-in, so that a copy of the one it had is worthless.
+ * `oldOpens` is for when the answer gets lost: what the old one still opens until the new one is used.
+ */
+export function replaceToken(db: DatabaseSync, tokenHash: string, oldOpens: StillOpens): string {
+  const token = crypto.randomBytes(32).toString('base64url');
+  const next = hashSessionToken(token);
+  db.prepare('UPDATE sessions SET token_hash = ? WHERE token_hash = ?').run(next, tokenHash);
+  db.prepare('UPDATE push_subscriptions SET session_hash = ? WHERE session_hash = ?').run(next, tokenHash);
+  rememberReplaced(tokenHash, next, oldOpens, SESSION_TTL_MS);
+  return token;
+}
+
+/** The sign-in a request came with. This device can have got a new token for it since. */
+export const sessionHashOf = (req: Request) => latestOf(hashSessionToken(extractSessionToken(req) ?? ''));
+
+/**
+ * Sent with the old token while the new one may still be on its way. Not signed in, but not signed out
+ * either: the app would show the sign-in screen.
+ */
+export const isBetweenTokens = (db: DatabaseSync, req: Request) =>
+  mayBeOnItsWay(hashSessionToken(extractSessionToken(req) ?? '')) && isStillSignedIn(db, req);
+
+/** For work that began signed in and took a moment: whether this device still is. */
+export function isStillSignedIn(db: DatabaseSync, req: Request): boolean {
+  return Boolean(
+    db.prepare('SELECT 1 FROM sessions WHERE token_hash = ? AND expires_at >= ?').get(sessionHashOf(req), Date.now())
+  );
 }
 
 const NOTE_KEPT_MS = 90 * 24 * 60 * 60 * 1000;
@@ -194,13 +239,18 @@ const dropPushOfUnknownDevices = (db: DatabaseSync, userId: string) =>
 
 /** Signs one device out. Its notifications stop too: they would show names and words to whoever holds it. */
 export function endSession(db: DatabaseSync, userId: string, tokenHash: string) {
-  db.prepare('DELETE FROM push_subscriptions WHERE session_hash = ?').run(tokenHash);
+  dropPush(db, 'session_hash = ?', tokenHash);
   dropPushOfUnknownDevices(db, userId);
   db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
 }
 
-/** Somebody signs out on the device in their hand. */
-export function logOut(db: DatabaseSync, tokenHash: string) {
+/**
+ * Somebody signs out on the device in their hand. The app there keeps the note itself. It works with an old
+ * token too, as long as the device cannot have heard of the new one.
+ */
+export function logOut(db: DatabaseSync, req: Request) {
+  if (!isNewestInUse(hashSessionToken(extractSessionToken(req) ?? ''))) return;
+  const tokenHash = sessionHashOf(req);
   const session = db.prepare('SELECT user_id FROM sessions WHERE token_hash = ?').get(tokenHash) as
     | { user_id: string }
     | undefined;
@@ -209,12 +259,23 @@ export function logOut(db: DatabaseSync, tokenHash: string) {
   db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
 }
 
+/**
+ * For a request that is told to sign in again. When its token was replaced and nobody ever used the new one,
+ * that answer got lost. The sign-in would go on without a device, and its notifications on a phone that is signed out.
+ */
+export function endUnheardSession(db: DatabaseSync, req: Request) {
+  const old = hashSessionToken(extractSessionToken(req) ?? '');
+  const current = latestOf(old);
+  if (current === old || !isNewestInUse(old)) return;
+  const session = db.prepare('SELECT user_id FROM sessions WHERE token_hash = ?').get(current) as
+    | { user_id: string }
+    | undefined;
+  if (session) endSession(db, session.user_id, current);
+}
+
 /** Signs out every device but `keepHash`, or all of them when it is null. Returns how many. */
 export function endOtherSessions(db: DatabaseSync, userId: string, keepHash: string | null): number {
-  db.prepare(
-    'DELETE FROM push_subscriptions WHERE user_id = ? AND session_hash IS NOT NULL AND session_hash IS NOT ?'
-  ).run(userId, keepHash);
-  dropPushOfUnknownDevices(db, userId);
+  dropPush(db, "user_id = ? AND COALESCE(session_hash, '') <> ?", userId, keepHash ?? '-');
   const info = db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash IS NOT ?').run(userId, keepHash);
   return Number(info.changes);
 }
@@ -226,13 +287,8 @@ export function endOtherSessions(db: DatabaseSync, userId: string, keepHash: str
  */
 export function lockOthersOut(db: DatabaseSync, userId: string, keepHash: string | null) {
   const signedOut = endOtherSessions(db, userId, keepHash);
-  const invites = db
-    .prepare('SELECT COUNT(*) AS c FROM nfc_invites WHERE creator_user_id = ? AND expires_at >= ? AND uses < max_uses')
-    .get(userId, Date.now()) as { c: number };
-  db.prepare('DELETE FROM nfc_invites WHERE creator_user_id = ?').run(userId);
-  // Whoever waits for an invitation was let in by such an invite as well
-  db.prepare('UPDATE waitlist_referrals SET claim_token_hash = NULL WHERE inviter_user_id = ?').run(userId);
-  return { signedOut, invitesCancelled: invites.c };
+  const { invites, waiting } = cancelAllInvites(db, userId);
+  return { signedOut, invitesCancelled: invites, waitingCancelled: waiting };
 }
 
 /** Sign-ins whose time is over, and notifications on phones where nobody is signed in any more. */

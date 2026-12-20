@@ -349,7 +349,15 @@ describe('ComposeSheet opens the camera by itself', () => {
     expect(await screen.findByAltText('Your photo')).toBeInTheDocument();
     expect(open.every((s) => s.stopped)).toBe(true);
 
+    // What is already taken is never thrown away by a slip of the thumb
     fireEvent.click(screen.getByRole('button', { name: 'Retake' }));
+    expect(screen.getByRole('alertdialog')).toHaveTextContent("Your photo isn't posted yet, and it won't be kept.");
+    fireEvent.click(screen.getByRole('button', { name: 'Keep it' }));
+    expect(screen.getByAltText('Your photo')).toBeInTheDocument();
+    expect(open.every((s) => s.stopped)).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retake' }));
+    fireEvent.click(screen.getAllByRole('button', { name: 'Discard' }).at(-1)!);
     await waitFor(() => expect(open.filter((s) => !s.stopped)).toHaveLength(1));
     expect(screen.queryByAltText('Your photo')).toBeNull();
     expect(queryPostButton()).toBeNull();

@@ -1,5 +1,6 @@
 import type { Response } from 'express';
 import { isTooLong, TEXT_LIMITS } from '../src/utils/textLimits.ts';
+import { findWritten } from './handles.ts';
 
 const LIMITS = { ...TEXT_LIMITS, onVideo: 120 };
 
@@ -25,7 +26,11 @@ export function refuseTooLong(res: Response, texts: { [what in keyof typeof LIMI
   return false;
 }
 
-/** The start of a longer text, which shows that it is only the start. */
+/**
+ * The start of a longer text, which shows that it is only the start. A handle on the cut goes as a whole:
+ * nobody recognises half of one, so it could not be hidden later, when its owner has left the circle or bits.
+ * Half of a mail address would look like a handle.
+ */
 export function startOf(text: string, max: number): string {
   if (text.length <= max) return text;
   let start = '';
@@ -33,5 +38,8 @@ export function startOf(text: string, max: number): string {
     if (start.length + character.length > max - 1) break;
     start += character;
   }
-  return `${start.trimEnd()}…`;
+  const onTheCut = findWritten(text).find(
+    ({ kind, start: from, end }) => kind !== 'link' && from < start.length && end > start.length
+  );
+  return `${start.slice(0, onTheCut?.start).trimEnd()}…`;
 }

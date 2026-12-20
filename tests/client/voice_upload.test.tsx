@@ -92,7 +92,7 @@ describe('the sound itself goes to the server', () => {
     await wait(400);
     await tap('Record voice comment');
     mic.advance(3000);
-    await tap('Stop voice comment'); // sent at once
+    await tap('Send voice comment');
     await until('/api/posts/p3/comments');
 
     expect(upload).toHaveBeenCalledTimes(1);

@@ -11,21 +11,23 @@ const SOMEONE = '@someone';
 /** Marks on letters and characters nobody sees. They must not keep a handle from being found. */
 const UNSEEN = /[\p{M}\p{Cf}\p{Default_Ignorable_Code_Point}]|[^\P{Cc}\s]/gu;
 
-/** In jane@me.com no person is meant, even if somebody here goes by @me. */
-const MAIL_PROVIDERS = new Set(
-  'aol fastmail gmail gmx googlemail hey hotmail icloud live mac mail me msn outlook pm proton protonmail web yahoo ymail zoho'.split(' ')
-);
+/** A run of characters that a link can consist of. Spaces, quotes, <> and emoji end it. */
+const LINK_CHARACTERS = /[\p{L}\p{M}\p{N}\p{Cf}!#$%&()*+,\-./:;=?@[\]~_'|\\^`{}]+/gu;
+/** Where in such a run the link begins: at https://, at www. or at a domain with a path or ?a=b behind it. */
+const LINK_START = /[a-z\d]:\/\/|(?<![\p{L}\p{N}])www\.|[\p{L}\p{N}]\.\p{L}{2,}(?::\d+)?(?:\/|\?[\w-]+=)/iu;
+/** The part of a mail address after the @ */
+const DOMAIN = /(?:[\p{L}\p{N}-]+\.)+\p{L}{2,}/uy;
 
 interface Written {
   /** Where it stands in the text as it was typed, the @ included */
   start: number;
   end: number;
-  /** The letters after the @, as plain small ones */
-  letters: string;
-  /** Between a mailbox name and a domain ending, as in mail@letters.example */
-  inAddress: boolean;
-  /** As in mail@letters-more.example */
-  goesOn: boolean;
+  /** The word after the @, in plain small letters */
+  word: string;
+  /** In https://pics.example/@quill and jane@quill.example no person is meant. These stay as they were typed. */
+  kind: 'mention' | 'link' | 'address';
+  /** Not certain for "@quill.cooks", which may be another name. Good enough to hide it, not to change it for good. */
+  certain: boolean;
   /** Letters stand right before the @ */
   glued: boolean;
 }
@@ -36,63 +38,89 @@ interface Person {
   id: string | null;
 }
 
-/** Everything in a text that could be a handle, however it is written. */
-function findWritten(text: string): Written[] {
+/** Every word after an @ in a text, however it is written. */
+export function findWritten(text: string): Written[] {
   if (!/[@\uff20\ufe6b]|%40/.test(text)) return [];
   let plain = '';
   const start: number[] = [];
   const end: number[] = [];
   let at = 0;
   for (const char of text) {
-    for (const letter of char.normalize('NFKD').replace(UNSEEN, '').toLowerCase().split('')) {
+    const letters = /[ -~]/.test(char) ? char : char.normalize('NFKD').replace(UNSEEN, '');
+    for (const letter of letters.toLowerCase().split('')) {
       plain += letter;
       start.push(at);
       end.push(at + char.length);
     }
     at += char.length;
   }
-  return [...plain.matchAll(/(?:@|%40)([a-z0-9_]{2,})/g)].map((m) => {
-    const last = m.index + m[0].length;
+
+  const links: Array<{ from: number; to: number }> = [];
+  for (const { 0: run, index } of text.matchAll(LINK_CHARACTERS)) {
+    const from = run.search(LINK_START);
+    if (from >= 0) links.push({ from: index + from, to: index + run.length });
+  }
+  /** Where the domain that begins here ends, or 0 when none does. */
+  const endOfDomain = (from: number) => {
+    DOMAIN.lastIndex = from;
+    return DOMAIN.test(plain) ? DOMAIN.lastIndex : 0;
+  };
+
+  let link = 0;
+  return [...plain.matchAll(/(@|%40)([a-z0-9_\p{Script=Latin}]{2,})/gu)].map((m) => {
+    const word = m.index + m[1].length;
+    const last = word + m[2].length;
     const before = plain[m.index - 1] ?? '';
-    const domain = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2}/.test(m[1] + plain.slice(last));
-    return {
-      start: start[m.index],
-      end: end[last - 1],
-      letters: m[1],
-      inAddress: domain && /[a-z0-9._+-]/.test(before),
-      goesOn: plain[last] === '-',
-      glued: /[a-z0-9_]/.test(before),
-    };
+    const written = { start: start[m.index], end: end[last - 1], word: m[2], glued: /[a-z0-9_]/.test(before) };
+    while (links[link]?.to <= written.start) link++;
+    const inLink = links[link]?.from < written.start;
+    const behindLink = inLink && /[),;!]/.test(before); // "https://pics.example/a,@quill" is rather two things
+    if (inLink && !behindLink) return { ...written, kind: 'link', certain: true };
+    // jane@quill.example, or the first half of @quill@social.example
+    const address = /[\p{L}\p{N}_+]/u.test(before) ? endOfDomain(word) : plain[last] === '@' ? endOfDomain(last + 1) : 0;
+    if (address) return { ...written, end: end[address - 1], kind: 'address', certain: true };
+    return { ...written, kind: 'mention', certain: !behindLink && !/^[.-][a-z0-9]/.test(plain.slice(last, last + 2)) };
   });
 }
 
 const hashOf = (handle: string) => crypto.createHash('sha256').update(`bits-handle:${handle}`).digest('hex');
 
-/**
- * Whose handle these letters are, or begin with: "@quill_" and "@quillhello" still name @quill.
- * The longest handle counts. Domains of mail addresses have to match as a whole.
- */
-function whoIs(db: DatabaseSync, { letters, inAddress, goesOn }: Written): Person | undefined {
-  if (inAddress && (goesOn || MAIL_PROVIDERS.has(letters))) return undefined;
-  const possible: string[] = [];
-  for (let length = Math.min(letters.length, 24); length >= 2; length--) possible.push(letters.slice(0, length));
-  if (inAddress) possible.splice(letters.length > 24 ? 0 : 1);
+/** Whom a word after an @ means. Reads the lists of handles once, and only when a text has an @ in it. */
+function whoIsWho(db: DatabaseSync) {
+  let people: Map<string, Person | undefined>;
+  let gone: Set<string>;
+  const find = (handle: string): Person | undefined => {
+    if (!people.has(handle)) people.set(handle, gone.size && gone.has(hashOf(handle)) ? { handle, id: null } : undefined);
+    return people.get(handle);
+  };
 
-  const member = db
-    .prepare('SELECT id, handle FROM users WHERE handle IN (SELECT value FROM json_each(?)) ORDER BY length(handle) DESC LIMIT 1')
-    .get(JSON.stringify(possible)) as { id: string; handle: string } | undefined;
-  const left = db
-    .prepare('SELECT handle_hash FROM retired_handles WHERE handle_hash IN (SELECT value FROM json_each(?))')
-    .all(JSON.stringify(possible.map(hashOf))) as Array<{ handle_hash: string }>;
-  const gone = left.length ? possible.find((handle) => left.some((l) => l.handle_hash === hashOf(handle))) : undefined;
-  return gone && gone.length > (member?.handle.length ?? 0) ? { handle: gone, id: null } : member;
+  return (word: string): Person | undefined => {
+    people ??= new Map(
+      (db.prepare('SELECT id, handle FROM users').all() as Array<{ id: string; handle: string }>).map((u) => [u.handle, u])
+    );
+    gone ??= new Set(
+      (db.prepare('SELECT handle_hash FROM retired_handles').all() as Array<{ handle_hash: string }>).map((g) => g.handle_hash)
+    );
+    // "@quill_" and "@quill__" mean @quill as well, unless somebody goes by just that
+    let letters = word.length;
+    while (word[letters - 1] === '_') letters--;
+    for (let length = Math.min(word.length, 24); length >= Math.max(letters, 2); length--) {
+      const person = find(word.slice(0, length));
+      if (person) return person;
+    }
+    return undefined;
+  };
 }
 
-function hideHandles(db: DatabaseSync, text: string, isHidden: (person: Person, written: Written) => boolean): string {
+function hideHandles(
+  whoIs: (word: string) => Person | undefined,
+  text: string,
+  isHidden: (person: Person, written: Written) => boolean
+): string {
   let shown = '';
   let at = 0;
   for (const written of findWritten(text)) {
-    const person = whoIs(db, written);
+    const person = written.kind === 'mention' && whoIs(written.word);
     if (!person || !isHidden(person, written)) continue;
     shown += text.slice(at, written.start) + SOMEONE;
     at = written.end;
@@ -104,22 +132,26 @@ export function circleWithSelf(db: DatabaseSync, userId: string): Set<string> {
   return new Set([userId, ...getCircleIds(db, userId)]);
 }
 
-/** A text as this viewer may read it, and the handles in it that they know. */
-export function wordsFor(db: DatabaseSync, visible: Set<string>, text: string): { text: string; mentions: string[] } {
-  const mentions = new Set<string>();
-  const shown = hideHandles(db, text, (person, { letters, inAddress, glued }) => {
-    if (!person.id || !visible.has(person.id)) return true;
-    if (letters === person.handle && !inAddress && !glued) mentions.add(letters);
-    return false;
-  });
-  return { text: shown, mentions: [...mentions] };
+/** Reads texts the way somebody with this circle may, and says which handles in them they know. */
+export function wordsReaderFor(db: DatabaseSync, visible: Set<string>) {
+  const whoIs = whoIsWho(db);
+  return (text: string): { text: string; mentions: string[] } => {
+    const mentions = new Set<string>();
+    const shown = hideHandles(whoIs, text, (person, { word, glued }) => {
+      if (!person.id || !visible.has(person.id)) return true;
+      if (word === person.handle && !glued) mentions.add(word);
+      return false;
+    });
+    return { text: shown, mentions: [...mentions] };
+  };
 }
 
 export type Reader = (text: string) => string;
 
 /** Reads texts the way somebody with this circle may. */
 export function readerFor(db: DatabaseSync, visible: Set<string>): Reader {
-  return (text) => wordsFor(db, visible, text).text;
+  const read = wordsReaderFor(db, visible);
+  return (text) => read(text).text;
 }
 
 /** For what somebody wrote themselves. Changing that would tell them whose handle exists. */
@@ -130,7 +162,7 @@ export function readJson(json: string, read: Reader) {
   return JSON.parse(json, (_key, value) => (typeof value === 'string' ? read(value) : value));
 }
 
-/** Every column that keeps something people typed. In JSON the text is replaced in place. */
+/** Every column that keeps something people typed. */
 const WRITTEN_IN: Array<[table: string, column: string]> = [
   ['users', 'display_name'],
   ['users', 'bio'],
@@ -150,17 +182,19 @@ const WRITTEN_IN: Array<[table: string, column: string]> = [
 
 /**
  * For an account that is being deleted: takes the handle out of what others wrote, and never gives
- * it to anybody else, so that no old text ends up pointing to a stranger. Call it while the account
- * still exists.
+ * it to anybody else, so that no old text ends up pointing to a stranger. Nobody can undo this, so
+ * only what certainly means this person changes. Call it while the account still exists.
  */
 export function retireHandle(db: DatabaseSync, handle: string) {
+  const whoIs = whoIsWho(db);
+  const read = (text: string) => hideHandles(whoIs, text, (person, { certain }) => certain && person.handle === handle);
   for (const [table, column] of WRITTEN_IN) {
     const rows = db
       .prepare(`SELECT rowid AS row, ${column} AS words FROM ${table} WHERE ${column} GLOB '*[@\uff20\ufe6b]*' OR instr(${column}, '%40') > 0`)
       .all() as Array<{ row: number; words: string }>;
     const save = db.prepare(`UPDATE ${table} SET ${column} = ? WHERE rowid = ?`);
     for (const { row, words } of rows) {
-      const left = hideHandles(db, words, (person) => person.handle === handle);
+      const left = column.endsWith('_json') ? JSON.stringify(readJson(words, read)) : read(words);
       if (left !== words) save.run(left, row);
     }
   }

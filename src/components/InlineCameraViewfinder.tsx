@@ -6,7 +6,7 @@ import { usePageVisible } from '../utils/pageVisibility';
 import { proxyPictureSize, savedPictureSize, verticalCrop } from '../utils/pictureShape';
 import { playSoftTap, playVoiceNoteCue } from '../utils/sound';
 import { formatAudioTime } from './AudioBubble';
-import { openVerticalStream, VerticalStream } from '../utils/verticalStream';
+import { canRedraw, openVerticalStream, VerticalStream } from '../utils/verticalStream';
 
 /** mediaUrl is a signed JPEG data URL: the photo itself, or the video's poster frame. */
 export type InlineCameraCaptureResult =
@@ -127,6 +127,9 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
     return () => onRecordingChangeRef.current?.(false);
   }, [recording]);
 
+  // A selfie is kept the way the viewfinder shows it, so it is only shown mirrored where it can be kept that way
+  const mirrored = facingMode === 'user' && (mode === 'photo' || canRedraw());
+
   // The camera and microphone are only held while someone is looking, or until a recording is wrapped up
   const pageVisible = usePageVisible();
   const cameraWanted = pageVisible || recording;
@@ -204,43 +207,40 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
     };
   }, [facingMode, mode, stopStream, cameraWanted]);
 
-  const snapCanvasFrame = useCallback(
-    (mirrored: boolean): { photoUrl: string; proxyUrl: string } | null => {
-      const vid = videoRef.current;
-      if (!vid || !vid.videoWidth || !vid.videoHeight) return null;
+  const snapCanvasFrame = useCallback((): { photoUrl: string; proxyUrl: string } | null => {
+    const vid = videoRef.current;
+    if (!vid || !vid.videoWidth || !vid.videoHeight) return null;
 
-      const crop = verticalCrop({ width: vid.videoWidth, height: vid.videoHeight });
-      const size = savedPictureSize(crop);
-      const canvas = document.createElement('canvas');
-      canvas.width = size.width;
-      canvas.height = size.height;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return null;
+    const crop = verticalCrop({ width: vid.videoWidth, height: vid.videoHeight });
+    const size = savedPictureSize(crop);
+    const canvas = document.createElement('canvas');
+    canvas.width = size.width;
+    canvas.height = size.height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
 
-      if (mirrored) {
-        ctx.translate(size.width, 0);
-        ctx.scale(-1, 1);
-      }
-      ctx.drawImage(vid, crop.x, crop.y, crop.width, crop.height, 0, 0, size.width, size.height);
-      const photoUrl = embedBitsSignatureInJpegDataUrl(
-        canvas.toDataURL('image/jpeg', 0.77),
-        `source=bits_inline|res=${size.width}x${size.height}`
-      );
+    if (mirrored) {
+      ctx.translate(size.width, 0);
+      ctx.scale(-1, 1);
+    }
+    ctx.drawImage(vid, crop.x, crop.y, crop.width, crop.height, 0, 0, size.width, size.height);
+    const photoUrl = embedBitsSignatureInJpegDataUrl(
+      canvas.toDataURL('image/jpeg', 0.77),
+      `source=bits_inline|res=${size.width}x${size.height}`
+    );
 
-      // Tiny ~1.2 KB blurred proxy, same shape as the photo
-      const proxySize = proxyPictureSize(size);
-      const pCanvas = document.createElement('canvas');
-      pCanvas.width = proxySize.width;
-      pCanvas.height = proxySize.height;
-      pCanvas.getContext('2d')?.drawImage(canvas, 0, 0, proxySize.width, proxySize.height);
-      return { photoUrl, proxyUrl: pCanvas.toDataURL('image/jpeg', 0.45) };
-    },
-    []
-  );
+    // Tiny ~1.2 KB blurred proxy, same shape as the photo
+    const proxySize = proxyPictureSize(size);
+    const pCanvas = document.createElement('canvas');
+    pCanvas.width = proxySize.width;
+    pCanvas.height = proxySize.height;
+    pCanvas.getContext('2d')?.drawImage(canvas, 0, 0, proxySize.width, proxySize.height);
+    return { photoUrl, proxyUrl: pCanvas.toDataURL('image/jpeg', 0.45) };
+  }, [mirrored]);
 
   const handleSnapPhoto = () => {
     playSoftTap();
-    const frame = snapCanvasFrame(facingMode === 'user'); // a selfie looks like the preview did
+    const frame = snapCanvasFrame();
     if (!frame) return;
     stopStream();
     onCapture({ kind: 'photo', mediaUrl: frame.photoUrl, proxyDataUrl: frame.proxyUrl });
@@ -303,11 +303,11 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
     const mimeType = RECORDING_FORMATS.find((c) => MediaRecorder.isTypeSupported(c)) ?? '';
     chunksRef.current = [];
     setNothingRecorded(false);
-    posterDuringRecRef.current = snapCanvasFrame(false)?.photoUrl; // the recording is not mirrored
+    posterDuringRecRef.current = snapCanvasFrame()?.photoUrl;
     recStartRef.current = Date.now();
 
     try {
-      const vertical = openVerticalStream(vid, camera);
+      const vertical = openVerticalStream(vid, camera, mirrored);
       verticalRef.current = vertical;
       const recorder = new MediaRecorder(vertical.stream, {
         ...(mimeType && { mimeType }),
@@ -408,16 +408,11 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
               handlePictureSize();
             }}
             onResize={handlePictureSize}
-            className={`absolute inset-0 w-full h-full object-cover ${facingMode === 'user' ? 'scale-x-[-1]' : ''}`}
+            className={`absolute inset-0 w-full h-full object-cover ${mirrored ? 'scale-x-[-1]' : ''}`}
           />
         </div>
       </div>
-      <div
-        className={`pointer-events-none absolute inset-x-0 top-0 bg-gradient-to-b to-transparent ${
-          heading && !recording ? 'h-64 from-black/75 via-black/60' : 'h-36 from-black/55'
-        }`}
-      />
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-72 bg-gradient-to-t from-black/75 via-black/60 to-transparent" />
+      <div className="foot-fade pointer-events-none absolute inset-x-0 bottom-0 h-[calc(env(safe-area-inset-bottom,0px)+150px+6rem)]" />
 
       {!ready && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
@@ -428,7 +423,8 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
         </div>
       )}
 
-      <div className="pointer-events-none absolute inset-x-0 top-0 safe-top">
+      <div className="isolate pointer-events-none absolute inset-x-0 top-0 safe-top">
+        <div className="head-fade absolute inset-x-0 top-0 -bottom-24 -z-10" />
         <div className="h-11 px-2 flex justify-end">
           {!recording && (
             <button
