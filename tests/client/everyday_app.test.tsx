@@ -188,6 +188,50 @@ describe('public website and sign-up routing', () => {
   });
 });
 
+describe('swiping horizontally between Feed, Circle, and Profile', () => {
+  const swipe = async (fromX: number, toX: number, fromY = 300, toY = 304) => {
+    const surface = screen.getByTestId('tab-swipe-surface');
+    fireEvent.pointerDown(surface, { pointerId: 21, button: 0, clientX: fromX, clientY: fromY });
+    fireEvent.pointerMove(surface, { pointerId: 21, clientX: (fromX + toX) / 2, clientY: (fromY + toY) / 2 });
+    fireEvent.pointerMove(surface, { pointerId: 21, clientX: toX, clientY: toY });
+    fireEvent.pointerUp(surface, { pointerId: 21, clientX: toX, clientY: toY });
+    await wait(300);
+  };
+
+  it('swipes Feed -> Circle -> Profile and back, ignores vertical scrolls and open sheets', async () => {
+    await start();
+    // Feed has Comments on the right and no Video Reply button on the card itself
+    expect(screen.queryByRole('button', { name: 'Video Reply' })).toBeNull();
+    expect(screen.getAllByTestId('card-actions')[0]).toHaveClass('justify-end');
+
+    // Vertical drag must NOT switch tabs
+    await swipe(200, 210, 420, 180);
+    expect(screen.getByRole('button', { name: 'Share a new Bit' })).toBeInTheDocument();
+
+    // Swipe left: Feed -> Circle
+    await swipe(300, 120);
+    expect(screen.getByRole('heading', { name: /^Circle/ })).toBeInTheDocument();
+
+    // Swipe left: Circle -> Profile (You)
+    await swipe(300, 120);
+    expect(screen.getByRole('button', { name: 'Preferences' })).toBeInTheDocument();
+
+    // Swipe right: Profile -> Circle -> Feed
+    await swipe(100, 290);
+    expect(screen.getByRole('heading', { name: /^Circle/ })).toBeInTheDocument();
+    await swipe(100, 290);
+    expect(screen.getByRole('button', { name: 'Share a new Bit' })).toBeInTheDocument();
+
+    // While Comments sheet is open, horizontal swipe must NOT switch underlying tabs
+    fireEvent.click(screen.getAllByRole('button', { name: /comment/i })[0]);
+    await wait(400);
+    expect(screen.getByRole('dialog', { name: 'Comments' })).toBeInTheDocument();
+    await swipe(300, 100);
+    expect(screen.getByRole('dialog', { name: 'Comments' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: /^Circle/ })).toBeNull();
+  });
+});
+
 describe('the activity list', () => {
   beforeEach(() => {
     server.unread = 3;

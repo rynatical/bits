@@ -530,6 +530,7 @@ export const HeroAudioPlayer: React.FC<HeroAudioPlayerProps> = ({
             ref={morphRef}
             role="button"
             tabIndex={0}
+            data-no-tab-swipe={playing ? 'true' : undefined}
             aria-label={playing ? 'Tap to pause or hold to scrub voice memo' : 'Play voice memo'}
             onKeyDown={(e) => {
               if (e.key === ' ' || e.key === 'Enter') {
@@ -707,6 +708,7 @@ export const HeroAudioPlayer: React.FC<HeroAudioPlayerProps> = ({
               ref={morphRef}
               role="button"
               tabIndex={0}
+              data-no-tab-swipe={playing ? 'true' : undefined}
               aria-label={playing ? 'Tap to pause or hold to scrub voice memo' : 'Play voice memo'}
               onKeyDown={(e) => {
                 if (e.key === ' ' || e.key === 'Enter') {

@@ -96,10 +96,11 @@ describe('tapping a picture in a profile', () => {
     expect(pushed()).toHaveLength(2);
     expect(within(top()).getByText('Lighthouse at dusk')).toBeInTheDocument();
     expect(button('Kim', top())).toBeInTheDocument();
-    expect(button('Video Reply', top())).toBeInTheDocument();
+    expect(within(top()).queryByRole('button', { name: 'Video Reply' })).toBeNull();
     expect(within(top()).queryByText('Original Bit')).toBeNull();
 
     await tap(button('1 comment', top()));
+    expect(screen.getByRole('button', { name: 'Video Reply' })).toBeInTheDocument();
     expect(screen.getByText('Taken from the pier')).toBeInTheDocument();
   });
 

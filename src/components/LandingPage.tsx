@@ -28,7 +28,6 @@ import {
   Smartphone,
   Sparkles,
   Users,
-  Video,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -417,15 +416,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                               </span>
                             </div>
 
-                            {/* Hidden Comments + Video Reply */}
-                            <div className="flex items-center justify-between gap-2">
+                            {/* Hidden Comments */}
+                            <div className="flex items-center justify-end gap-2">
                               <span className="h-8 px-3 rounded-full bg-white/18 backdrop-blur-md border border-white/20 text-[11px] font-semibold inline-flex items-center gap-1.5">
                                 <MessageCircle className="w-3.5 h-3.5" />
                                 3 comments
-                              </span>
-                              <span className="h-8 px-3 rounded-full bg-white/18 backdrop-blur-md border border-white/20 text-[11px] font-semibold inline-flex items-center gap-1.5">
-                                <Video className="w-3.5 h-3.5" />
-                                Video Reply
                               </span>
                             </div>
 
@@ -559,14 +554,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                             </p>
                           </div>
 
-                          <div className="flex items-center justify-between pt-2 border-t border-white/10">
+                          <div className="flex items-center justify-end pt-2 border-t border-white/10">
                             <span className="h-8 px-3 rounded-full bg-white/10 text-[11px] font-semibold inline-flex items-center gap-1.5">
                               <MessageCircle className="w-3.5 h-3.5" />
                               4 comments
-                            </span>
-                            <span className="h-8 px-3 rounded-full bg-white/10 text-[11px] font-semibold inline-flex items-center gap-1.5">
-                              <Video className="w-3.5 h-3.5" />
-                              Video Reply
                             </span>
                           </div>
                         </motion.div>
@@ -815,9 +806,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       <p className="text-[11px] text-white/90 leading-snug">
                         Sunday night ramen broth finally hit the spot.
                       </p>
-                      <div className="flex items-center justify-between text-[10px] font-semibold">
+                      <div className="flex items-center justify-end text-[10px] font-semibold">
                         <span className="px-2.5 py-1 rounded-full bg-white/15">3 comments</span>
-                        <span className="px-2.5 py-1 rounded-full bg-white/15">Video Reply</span>
                       </div>
                     </div>
                   </div>

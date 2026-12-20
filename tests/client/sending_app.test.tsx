@@ -120,7 +120,7 @@ const cases: Case[] = [
   },
   { name: 'a photo', path: '/api/posts', send: 'Post', uploads: 1, make: async () => (await compose('Photo'), await tap('take photo')) },
   { name: 'a video', path: '/api/posts', send: 'Post', uploads: 2, make: async () => (await compose('Video'), await tap('take video')) },
-  { name: 'a video reply', path: '/api/posts', send: 'Post', uploads: 2, make: async () => (await tap('Video Reply'), await tap('take video')) },
+  { name: 'a video reply', path: '/api/posts', send: 'Post', uploads: 2, make: async () => (await tap(/comment/i), await tap('Video Reply'), await tap('take video')) },
   {
     name: 'a video from the studio', path: '/api/posts', send: 'Publish', uploads: 2,
     make: async () => (await compose('Video'), await tap('take video'), await tap('Edit in Video Studio')),

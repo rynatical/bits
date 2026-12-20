@@ -716,8 +716,10 @@ describe('ComposeSheet + App post draft persistence across app drops', () => {
     await flushAsync();
     first.unmount();
 
-    // Reopen and start a Video Reply on a friend's post: must NOT show or overwrite the normal Talk draft
+    // Reopen and start a Video Reply from a friend's post comments: must NOT show or overwrite the normal Talk draft
     await startApp();
+    await tap('Comments');
+    await flushAsync();
     await tap('Video Reply');
     await flushAsync();
     expect(screen.getByRole('dialog', { name: 'Video Reply' })).toBeInTheDocument();

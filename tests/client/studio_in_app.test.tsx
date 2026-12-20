@@ -87,10 +87,11 @@ async function openStudioFromCompose() {
   fireEvent.click(await screen.findByRole('button', { name: 'Video' }));
   return chooseClipAndEdit(container);
 }
-/** The same, as a reply to somebody's post in the feed. */
+/** The same, as a reply to somebody's post via its Comments sheet. */
 async function openStudioFromReply(authorId = 'kim') {
   posts = [{ id: 'p7', authorId, type: 'discussion', text: 'Hello', createdAt: 1, timestamp: 'now', commentCount: 0 }];
   const { container } = render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: /comment/i }));
   fireEvent.click(await screen.findByRole('button', { name: 'Video Reply' }));
   return chooseClipAndEdit(container);
 }
@@ -178,6 +179,7 @@ describe('the studio in the app', () => {
   it('asks for a reply to your own bit in words that make sense', async () => {
     posts = [{ id: 'p7', authorId: 'sam', type: 'discussion', text: 'Hello', createdAt: 1, timestamp: 'now', commentCount: 0 }];
     render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: /comment/i }));
     fireEvent.click(await screen.findByRole('button', { name: 'Video Reply' }));
     expect(await screen.findByText('Video reply to yourself')).toBeInTheDocument();
   });

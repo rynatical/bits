@@ -7,7 +7,6 @@ import {
   MessageCircle,
   MoreHorizontal,
   Pause,
-  Video,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -33,7 +32,7 @@ interface FeedCardProps {
   onSelectFriend: (friendId: string) => void;
   onOpenComments: (post: FeedPost) => void;
   onOpenOriginalPost?: (postId: string) => void;
-  onStartVideoReply: (post: FeedPost, authorName: string) => void;
+  onStartVideoReply?: (post: FeedPost, authorName: string) => void;
   /** Only your own posts have a menu. */
   onOpenMenu?: (postId: string) => void;
   onShowToast: (message: string) => void;
@@ -64,7 +63,6 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
   onSelectFriend,
   onOpenComments,
   onOpenOriginalPost,
-  onStartVideoReply,
   onOpenMenu,
   onShowToast,
 }) => {
@@ -524,7 +522,7 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
 
         <div
           data-testid="card-actions"
-          className="relative pt-1 flex items-center justify-between gap-2"
+          className="relative pt-1 flex items-center justify-end gap-2"
         >
           <motion.button
             type="button"
@@ -541,19 +539,6 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
                 ? 'Comments'
                 : `${displayCommentCount} ${displayCommentCount === 1 ? 'comment' : 'comments'}`}
             </span>
-          </motion.button>
-
-          <motion.button
-            type="button"
-            whileTap={{ scale: 0.94 }}
-            onClick={() => {
-              playSoftTap();
-              onStartVideoReply(post, author.isYou ? 'Your' : author.firstName);
-            }}
-            className={`tap-area h-10 px-3.5 rounded-full border-[0.5px] text-[13px] font-semibold flex items-center gap-1.5 cursor-pointer ${look.button}`}
-          >
-            <Video className="w-4 h-4" />
-            <span>Video Reply</span>
           </motion.button>
 
           {showSwipeHint && (

@@ -223,6 +223,7 @@ const activePalette = getPaletteById(DEFAULT_PALETTE_ID);
 const FEED_PAGE = 15;
 const CAUGHT_UP = 'caught-up';
 const WAITING = 'waiting-for-older-posts';
+const TAB_ORDER: readonly TabId[] = ['today', 'circle', 'you'];
 
 export function App() {
   const { appearance, chooseAppearance, surfaceMode } = useAppearance();
@@ -281,6 +282,15 @@ export function App() {
 
   // Core App Data (loaded from live backend!)
   const [activeTab, setActiveTab] = useState<TabId>('today');
+  const [tabSlideDir, setTabSlideDir] = useState<number>(0);
+  const [tabDragX, setTabDragX] = useState<number>(0);
+  const tabSwipeRef = useRef<{
+    id: number;
+    x: number;
+    y: number;
+    t: number;
+    axis: 'x' | 'y' | null;
+  } | null>(null);
   const [friends, setFriends] = useState<Friend[]>([]);
   const [posts, setPosts] = useState<FeedPost[]>([]);
   const [feedCursor, setFeedCursor] = useState<number | null>(null);
@@ -1006,9 +1016,58 @@ export function App() {
   const handleTabChange = (next: TabId) => {
     playSoftTap();
     const wasToday = activeTab === 'today';
+    if (next !== activeTab) {
+      pauseVoicePlayback();
+      const prevIdx = TAB_ORDER.indexOf(activeTab);
+      const nextIdx = TAB_ORDER.indexOf(next);
+      setTabSlideDir(nextIdx > prevIdx ? 1 : -1);
+    }
     setActiveTab(next);
     setDockVisible(true);
     if (next === 'today' && wasToday) goToTop();
+  };
+
+  const handleTabSwipeDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || hasSheetOpen || visibleScreens.length > 0) return;
+    if (e.pointerType === 'touch' && e.clientX < 18) return; // preserve iOS edge back-swipe
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('[role="slider"], input, textarea, [data-no-tab-swipe="true"]')) return;
+    tabSwipeRef.current = { id: e.pointerId, x: e.clientX, y: e.clientY, t: Date.now(), axis: null };
+  };
+
+  const handleTabSwipeMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const s = tabSwipeRef.current;
+    if (!s || s.id !== e.pointerId) return;
+    const dx = e.clientX - s.x;
+    const dy = e.clientY - s.y;
+    if (s.axis === null) {
+      if (Math.hypot(dx, dy) < 12) return;
+      s.axis = Math.abs(dx) > Math.abs(dy) * 1.35 ? 'x' : 'y';
+    }
+    if (s.axis !== 'x') return;
+    const idx = TAB_ORDER.indexOf(activeTab);
+    const atEdge = (idx === 0 && dx > 0) || (idx === TAB_ORDER.length - 1 && dx < 0);
+    const nextDrag = atEdge
+      ? Math.max(-36, Math.min(36, dx * 0.2))
+      : Math.max(-110, Math.min(110, dx * 0.65));
+    setTabDragX(nextDrag);
+  };
+
+  const finishTabSwipe = (e: React.PointerEvent<HTMLDivElement>, cancelled: boolean) => {
+    const s = tabSwipeRef.current;
+    if (!s || s.id !== e.pointerId) return;
+    tabSwipeRef.current = null;
+    setTabDragX(0);
+    if (cancelled || s.axis !== 'x') return;
+    const dx = e.clientX - s.x;
+    const dt = Math.max(1, Date.now() - s.t);
+    const vx = Math.abs(dx) / dt;
+    if (Math.abs(dx) < 56 && !(Math.abs(dx) >= 28 && vx >= 0.35)) return;
+    const dir = dx < 0 ? 1 : -1;
+    const nextIdx = TAB_ORDER.indexOf(activeTab) + dir;
+    if (nextIdx >= 0 && nextIdx < TAB_ORDER.length) {
+      handleTabChange(TAB_ORDER[nextIdx]);
+    }
   };
 
   // Lazy-load comments ONLY when user taps the comments button (supports pushed Original Bit too! Fixes F10)
@@ -1851,6 +1910,11 @@ export function App() {
       )}
       <div className="relative h-full w-full flex flex-col overflow-hidden bg-[var(--bg-grouped)]">
         <motion.div
+          data-testid="tab-swipe-surface"
+          onPointerDown={handleTabSwipeDown}
+          onPointerMove={handleTabSwipeMove}
+          onPointerUp={(e) => finishTabSwipe(e, false)}
+          onPointerCancel={(e) => finishTabSwipe(e, true)}
           animate={{
             scale: hasSheetOpen ? 0.96 : 1,
             borderRadius: hasSheetOpen ? 24 : 0,
@@ -1858,6 +1922,13 @@ export function App() {
           transition={{ type: 'spring', stiffness: 380, damping: 34 }}
           className="relative flex-1 min-h-0 flex flex-col overflow-hidden origin-top"
         >
+          <motion.div
+            key={activeTab}
+            initial={tabSlideDir !== 0 ? { x: tabSlideDir * 44, opacity: 0.88 } : false}
+            animate={{ x: tabDragX, opacity: 1 }}
+            transition={tabDragX !== 0 ? { duration: 0 } : { type: 'spring', stiffness: 460, damping: 36 }}
+            className="relative flex-1 min-h-0 flex flex-col overflow-hidden"
+          >
           {/* TAB 1: TODAY — 120Hz Virtualized Full-Screen Detent Feed */}
           {activeTab === 'today' && (
             <div className="relative flex-1 min-h-0 w-full overflow-hidden">
@@ -2137,6 +2208,7 @@ export function App() {
               />
             </div>
           )}
+          </motion.div>
 
           {/* Floating Icon-Only Bottom Dock (iPhone GPU Liquid Glass / Android Flat) */}
           <nav
@@ -2356,17 +2428,10 @@ export function App() {
               onOpenVideoReply={(replyPostId) => void handleOpenVideoReply(replyPostId)}
               onDeleted={(id, count) => handleCommentDeleted(activeCommentsPost.id, id, count)}
               onStartVideoReply={() =>
-                setComposeContext({
-                  mode: 'video-reply',
-                  replyingTo: {
-                    postId: activeCommentsPost.id,
-                    authorId: activeCommentsPost.authorId,
-                    authorName: activeCommentsAuthor?.isYou
-                      ? 'Your'
-                      : activeCommentsAuthor?.firstName ?? 'Friend',
-                    snippet: (activeCommentsPost.text ?? activeCommentsPost.caption ?? 'Bit').slice(0, 62),
-                  },
-                })
+                handleStartVideoReply(
+                  activeCommentsPost,
+                  activeCommentsAuthor?.isYou ? 'Your' : activeCommentsAuthor?.firstName ?? 'Friend'
+                )
               }
               onShowToast={showToast}
             />
