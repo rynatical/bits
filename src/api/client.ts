@@ -286,8 +286,12 @@ export const bitsApi = {
       counts: { bits: number; talk: number };
     }>(`/api/feed?author=${encodeURIComponent(authorId)}&limit=${limit}${cursor ? `&cursor=${cursor}` : ''}`),
   getPost: (id: string) => apiFetch<{ post: SentPost }>(`/api/posts/${encodeURIComponent(id)}`),
+  /** `sentAs` comes along when this, or an earlier version of it, was there already (see useSend). */
   createPost: (body: Record<string, unknown>) =>
-    apiFetch<{ post: SentPost }>('/api/posts', { method: 'POST', body: JSON.stringify(body) }),
+    apiFetch<{ post: SentPost; sentAs?: string }>('/api/posts', { method: 'POST', body: JSON.stringify(body) }),
+  /** Whether a send without an answer arrived, in any version, and as which post. */
+  getSentPost: (clientId: string) =>
+    apiFetch<{ post: SentPost | null; sentAs?: string }>(`/api/posts/sent/${encodeURIComponent(clientId)}`),
   uploadMedia: (
     body: {
       kind: 'photo' | 'video' | 'audio';
@@ -412,6 +416,7 @@ export const bitsApi = {
         videoUrl?: string;
         timestamp: string;
       };
+      sentAs?: string;
     }>(`/api/prompt/responses/${encodeURIComponent(responseId)}/replies`, {
       method: 'POST',
       body: JSON.stringify(body),

@@ -1578,22 +1578,30 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   /** The id a phone made up for this send. It repeats the id when it got no answer and sends again. */
   /** Made up by the phone for one send. The same one under another post or prompt answer is another send. */
   function clientIdOf(req: Request): string | null {
-    const id = req.body?.clientId;
+    const { clientId: asked, ...place } = req.params;
+    const id = asked ?? req.body?.clientId;
     if (typeof id !== 'string' || !/^[\w-]{8,64}$/.test(id)) return null;
-    return [...Object.values(req.params), id].join(':');
+    return [...Object.values(place), id].join(':');
   }
 
-  /** What this same send already created, so that sending again never posts twice. */
+  /**
+   * What this same send already created, so that sending again never posts twice. Something that was changed
+   * before it is sent again goes as "<id>-v2", "<id>-v3" ...: only one version of it is ever kept.
+   */
   function findSentBefore(
     table: 'posts' | 'comments' | 'prompt_visual_replies',
     req: AuthedRequest
   ): Record<string, unknown> | undefined {
     const clientId = clientIdOf(req);
     if (!clientId) return undefined;
+    const first = clientId.replace(/-v\d+$/, '');
+    const changed = `${first}-v`;
     return db
-      .prepare(`SELECT * FROM ${table} WHERE author_id = ? AND client_id = ?`)
-      .get(req.user!.id, clientId) as Record<string, unknown> | undefined;
+      .prepare(`SELECT * FROM ${table} WHERE author_id = ? AND (client_id = ? OR substr(client_id, 1, ?) = ?)`)
+      .get(req.user!.id, first, changed.length, changed) as Record<string, unknown> | undefined;
   }
+  /** Which version of it that was, as the phone called it. */
+  const sentAs = (row: Record<string, unknown>) => String(row.client_id).split(':').at(-1);
 
   app.get('/api/feed', requireAuth, (req: AuthedRequest, res) => {
     const myId = req.user!.id;
@@ -1653,6 +1661,17 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     res.json({ post: serializePostForViewer(row, req.user!.id, circleSet) });
   });
 
+  /** Did this send of mine arrive, and as which post? For a phone that got no answer. */
+  app.get('/api/posts/sent/:clientId', requireAuth, (req: AuthedRequest, res) => {
+    const row = findSentBefore('posts', req);
+    if (!row) {
+      res.json({ post: null });
+      return;
+    }
+    const post = serializePostForViewer(row, req.user!.id, new Set(getCircleIds(db, req.user!.id)));
+    res.json({ post, sentAs: sentAs(row) });
+  });
+
   app.post('/api/posts', requireAuth, async (req: AuthedRequest, res) => {
     const rl = limiter.check(`post:${req.user!.id}`, 30, 60_000);
     if (!rl.allowed) {
@@ -1668,7 +1687,8 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
 
     const sentBefore = findSentBefore('posts', req);
     if (sentBefore) {
-      res.json({ post: serializePostForViewer(sentBefore, req.user!.id, new Set(getCircleIds(db, req.user!.id))) });
+      const post = serializePostForViewer(sentBefore, req.user!.id, new Set(getCircleIds(db, req.user!.id)));
+      res.json({ post, sentAs: sentAs(sentBefore) });
       return;
     }
 
@@ -2184,7 +2204,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
 
     const sentBefore = findSentBefore('prompt_visual_replies', req);
     if (sentBefore) {
-      res.json({ reply: toPromptReply(sentBefore) });
+      res.json({ reply: toPromptReply(sentBefore), sentAs: sentAs(sentBefore) });
       return;
     }
 

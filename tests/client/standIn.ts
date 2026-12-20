@@ -282,9 +282,12 @@ function tooLong(name: string, text: string | undefined, max: number): Answer | 
   return refuse(400, `${name} is ${over} ${over === 1 ? 'character' : 'characters'} too long. The most is ${max}.`);
 }
 
-/** The same send again, because the phone never heard that the first one arrived. */
+/** The same send again, also in a changed version ("<id>-v2"), because the phone never heard that the first one arrived. */
+const firstOf = (clientId: unknown) => String(clientId).replace(/-v\d+$/, '');
 const sentBefore = <T extends Seed>(list: T[], clientId: unknown) =>
-  clientId ? list.find((item) => item.clientId === clientId && item.authorId === server.me.id) : undefined;
+  clientId
+    ? list.find((item) => item.clientId && firstOf(item.clientId) === firstOf(clientId) && item.authorId === server.me.id)
+    : undefined;
 
 const ONE_MOMENT = 'One moment. Please try again.';
 const RETRY_MS = 15 * 60_000;
@@ -478,11 +481,15 @@ export const routes: Record<string, (asked: Asked) => Answer> = {
     });
   },
   'GET /api/posts/:id': ({ id }) => noPost(id) ?? ok({ post: postAnswer(findPost(id)!) }),
+  'GET /api/posts/sent/:id': ({ id }) => {
+    const before = sentBefore(server.posts, id);
+    return ok(before ? { post: postAnswer(before), sentAs: before.clientId } : { post: null });
+  },
   'POST /api/posts': ({ body }) => {
     const { type } = body;
     if (!['photo', 'video', 'discussion', 'video-reply'].includes(type)) return refuse(400, 'Invalid post type');
     const before = sentBefore(server.posts, body.clientId);
-    if (before) return ok({ post: postAnswer(before) });
+    if (before) return ok({ post: postAnswer(before), sentAs: before.clientId });
 
     const picture = fileOf(body.mediaKey, 'photo');
     const video = fileOf(body.videoKey, 'video');
@@ -674,7 +681,7 @@ export const routes: Record<string, (asked: Asked) => Answer> = {
     if (isLocked()) return refuse(403, "Answer today's prompt first, then you can reply");
     if (!['photo', 'video'].includes(body.mediaType)) return refuse(400, 'Prompt replies must be a photo or video');
     const before = sentBefore(answer.visualReplies ?? [], body.clientId);
-    if (before) return ok({ reply: promptReply(before) });
+    if (before) return ok({ reply: promptReply(before), sentAs: before.clientId });
     const picture = fileOf(body.mediaKey, 'photo');
     const video = fileOf(body.videoKey, 'video');
     const refused = picture.refused ?? video.refused;

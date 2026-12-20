@@ -32,8 +32,8 @@ describe('useSend', () => {
     let first!: Promise<boolean>;
     let second!: Promise<boolean>;
     act(() => {
-      first = result.current.send('hello', work);
-      second = result.current.send('hello', work);
+      first = result.current.send({ type: 'discussion', words: 'hello' }, work);
+      second = result.current.send({ type: 'discussion', words: 'hello' }, work);
     });
     expect(result.current.status).toEqual({ kind: 'sending', progress: null });
     await act(async () => server.resolve());
@@ -55,26 +55,26 @@ describe('useSend', () => {
       if (!online) throw new TypeError('Failed to fetch');
     };
 
-    await act(async () => expect(await result.current.send({ caption: 'A' }, work)).toBe(false));
+    await act(async () => expect(await result.current.send({ type: 'photo', words: 'A' }, work)).toBe(false));
     expect(result.current.status).toEqual({
       kind: 'failed',
       message: 'No connection. Check your internet and try again.',
       final: false,
     });
     online = true;
-    await act(async () => expect(await result.current.send({ caption: 'A' }, work)).toBe(true));
+    await act(async () => expect(await result.current.send({ type: 'photo', words: 'A' }, work)).toBe(true));
 
     expect(jobs[0]).toMatch(/^[\w-]{8,64}$/);
     expect(jobs[1]).toBe(jobs[0]);
     expect(upload).toHaveBeenCalledTimes(1);
 
     // The next post is a new one, also when it says the same
-    await act(async () => void (await result.current.send({ caption: 'A' }, work)));
+    await act(async () => void (await result.current.send({ type: 'photo', words: 'A' }, work)));
     expect(jobs[2]).not.toBe(jobs[0]);
     expect(upload).toHaveBeenCalledTimes(2);
   });
 
-  it('counts as a new post when the words changed after a failure, but keeps the upload', async () => {
+  it('counts as a new version when the words changed after a failure, and keeps the upload', async () => {
     const { result } = renderHook(() => useSend());
     const jobs: string[] = [];
     const upload = vi.fn(async () => 'key-1');
@@ -83,10 +83,40 @@ describe('useSend', () => {
       await job.once('blob:photo', upload);
       if (jobs.length === 1) throw new TypeError('Failed to fetch');
     };
-    await act(async () => void (await result.current.send({ caption: 'A' }, work)));
-    await act(async () => void (await result.current.send({ caption: 'B' }, work)));
-    expect(jobs[1]).not.toBe(jobs[0]);
+    await act(async () => void (await result.current.send({ type: 'photo', words: 'A' }, work)));
+    await act(async () => void (await result.current.send({ type: 'photo', words: 'B' }, work)));
+    expect(jobs[1]).toBe(`${jobs[0]}-v2`);
     expect(upload).toHaveBeenCalledTimes(1);
+  });
+
+  it('knows every version of one thing, and what is different since then', async () => {
+    const { result } = renderHook(() => useSend());
+    const jobs: SendJob[] = [];
+    const fails = async (job: SendJob) => {
+      jobs.push(job);
+      throw new TypeError('Failed to fetch');
+    };
+    const versions = [
+      { type: 'photo', made: 'one', words: 'A' },
+      { type: 'photo', made: 'one', words: 'B' },
+      { type: 'photo', made: 'two', words: 'B' },
+      { type: 'photo', made: 'one', words: 'A' },
+    ];
+    for (const version of versions) await act(async () => void (await result.current.send(version, fails)));
+    const [one, two, three, oneAgain] = jobs.map((j) => j.clientId);
+    expect([two, three, oneAgain]).toEqual([`${one}-v2`, `${one}-v3`, one]);
+    expect(jobs[1].changedSince(one)).toBe('words');
+    expect(jobs[2].changedSince(one)).toBe('more');
+    expect(jobs[2].changedSince(two)).toBe('more');
+    expect(jobs[2].changedSince(three)).toBe('nothing');
+    expect(jobs[3].changedSince('never-heard-of')).toBe('more');
+
+    // A Talk is no version of a photo, and what was thrown away has none
+    await act(async () => void (await result.current.send({ type: 'discussion', words: 'A' }, fails)));
+    expect(jobs[4].clientId).not.toContain(one);
+    act(() => result.current.forget());
+    await act(async () => void (await result.current.send({ type: 'discussion', words: 'A' }, fails)));
+    expect(jobs[5].clientId).not.toContain(jobs[4].clientId);
   });
 
   it.each([
@@ -100,7 +130,7 @@ describe('useSend', () => {
   ])('knows whether another try can help after %i', async (status, final) => {
     const { result } = renderHook(() => useSend());
     const refused = async () => Promise.reject(new BitsApiError('No', status));
-    await act(async () => void (await result.current.send('x', refused)));
+    await act(async () => void (await result.current.send({ type: 'photo' }, refused)));
     expect(result.current.status).toMatchObject({ kind: 'failed', final });
   });
 
@@ -109,7 +139,7 @@ describe('useSend', () => {
     const server = pending();
     let job!: SendJob;
     act(() => {
-      void result.current.send('x', (j) => {
+      void result.current.send({ type: 'photo' }, (j) => {
         job = j;
         return server.promise;
       });
