@@ -41,6 +41,7 @@ import {
 } from './db.ts';
 import { validateOfficialGifPayload } from './gifValidator.ts';
 import { DailyPromptScheduler } from './promptScheduler.ts';
+import { CaptionWriter } from './captions.ts';
 import { computeEndpointKey, WebPushManager } from './push.ts';
 import { MediaStorageManager, verifyUploadedBufferAuthenticity } from './storage.ts';
 import { GitUpdateManager, LiveEventBus } from './updates.ts';
@@ -53,6 +54,8 @@ export interface BitsServerOptions {
   pushOffline?: boolean;
   atRestPqc?: boolean;
   enablePromptScheduler?: boolean;
+  /** Speech-to-text service for voice-only Talk posts. Without one there are no captions. */
+  captionsUrl?: string;
   version?: string;
   onGracefulRestart?: () => Promise<void>;
 }
@@ -65,6 +68,7 @@ export interface BitsServerInstance {
   bus: LiveEventBus;
   updates: GitUpdateManager;
   promptScheduler: DailyPromptScheduler;
+  captions: CaptionWriter;
   pqcIdentity: HybridKeyPair;
   close: () => Promise<void>;
 }
@@ -237,6 +241,14 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       (process.env.VITEST ? false : process.env.BITS_PROMPT_ENABLED !== '0'),
   });
   promptScheduler.start();
+
+  const captions = new CaptionWriter({
+    db,
+    storage,
+    bus,
+    url: options.captionsUrl ?? (process.env.VITEST ? undefined : process.env.BITS_CAPTIONS_URL),
+  });
+  captions.sweep();
 
   const updates = new GitUpdateManager({
     repoDir,
@@ -1365,10 +1377,13 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     };
   }
 
-  /** Older versions stored words nobody said as an "auto-caption"; those never leave the server. */
+  /**
+   * `caption` is what the caption writer heard. Older versions stored words nobody said as
+   * `autoCaption`; those never leave the server.
+   */
   function readVoiceMemo(json: string) {
-    const { autoCaption: _invented, ...memo } = JSON.parse(json);
-    return memo;
+    const { autoCaption: _invented, caption, ...memo } = JSON.parse(json);
+    return caption ? { ...memo, autoCaption: caption } : memo;
   }
 
   app.get('/api/feed', requireAuth, (req: AuthedRequest, res) => {
@@ -1545,6 +1560,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     }
 
     bus.publish('feed.new_post', { postId: id, authorId: req.user!.id });
+    if (voiceMemoJson && !text) captions.sweep();
 
     const created = db.prepare('SELECT * FROM posts WHERE id = ?').get(id) as Record<string, unknown>;
     const circleSet = new Set(getCircleIds(db, req.user!.id));
@@ -2116,7 +2132,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       bus.since(since, (ev) => {
         if (ev.type === 'prompt.triggered' || ev.type === 'hub.update_ready') return true;
         if (ev.type.startsWith('hub.')) return isAdmin;
-        if (ev.type === 'feed.new_post') {
+        if (ev.type === 'feed.new_post' || ev.type === 'post.updated') {
           const authorId = typeof ev.payload?.authorId === 'string' ? ev.payload.authorId : '';
           return circleSet.has(authorId);
         }
@@ -2218,6 +2234,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     clearInterval(healthTimer);
     clearInterval(cleanupTimer);
     promptScheduler.stop();
+    await captions.stop();
     for (const v of pqcSessions.values()) {
       v.key.fill(0);
     }
@@ -2225,5 +2242,5 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     checkpointAndCloseDatabase(db);
   };
 
-  return { app, db, storage, push, bus, updates, promptScheduler, pqcIdentity, close };
+  return { app, db, storage, push, bus, updates, promptScheduler, captions, pqcIdentity, close };
 }

@@ -364,6 +364,17 @@ export function App() {
         if (res.events.some((e) => e.type === 'hub.update_ready')) {
           setUpdateBannerVersion(res.version);
         }
+        // A caption is written a few seconds after a voice post goes out.
+        const updatedIds = new Set(res.events.filter((e) => e.type === 'post.updated').map((e) => String(e.payload?.postId)));
+        for (const id of updatedIds) {
+          bitsApi
+            .getPost(id)
+            .then(({ post }) => {
+              if (!active) return;
+              setPosts((prev) => prev.map((p) => (p.id === id ? { ...p, voiceMemo: post.voiceMemo } : p)));
+            })
+            .catch(() => {});
+        }
         liveCursorRef.current = { bootId: res.bootId, seq: res.seq, version: res.version };
       } catch {
         // Silent retry on disconnect / restart drain

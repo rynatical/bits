@@ -344,6 +344,16 @@ export class MediaStorageManager {
     }
   }
 
+  /** The whole file as it was uploaded, decrypted when files are stored encrypted. */
+  async readMedia(mediaKey: string): Promise<{ buffer: Buffer; mimeType: string }> {
+    if (!/^[a-f0-9]{32}\.[a-z0-9]{2,5}$/.test(mediaKey)) throw new Error('Invalid media key');
+    const stored = await fsp.readFile(path.join(this.mediaDir, mediaKey));
+    const buffer = this.pqcAtRestKeyPair
+      ? Buffer.from(decryptAtRest(this.pqcAtRestKeyPair, JSON.parse(stored.toString('utf8')), `media:${mediaKey}`))
+      : stored;
+    return { buffer, mimeType: this.mimeForExt(path.extname(mediaKey)) };
+  }
+
   async serveMedia(mediaKey: string, req: Request, res: Response) {
     if (!/^[a-f0-9]{32}\.[a-z0-9]{2,5}$/.test(mediaKey)) {
       res.status(400).json({ error: 'Invalid media key' });
