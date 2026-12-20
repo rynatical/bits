@@ -131,6 +131,7 @@ export interface FeedPost {
   caption?: string;
   videoEdit?: VideoEditMeta;
   replyingTo?: {
+    /** Only sent when the original is by somebody in your circle */
     postId: string;
     authorId?: string;
     authorName?: string;

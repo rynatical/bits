@@ -1331,7 +1331,11 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     circleSet: Set<string>
   ) {
     // Fixes H-P2-4: count ONLY comments from people in viewer's mutual circle (plus viewer)
-    const commentCount = countVisibleComments(db, row.id as string, new Set([viewerId, ...circleSet]));
+    const visible = new Set([viewerId, ...circleSet]);
+    const commentCount = countVisibleComments(db, row.id as string, visible);
+    /** What somebody wrote, without the handles of people the viewer does not know. */
+    const readable = (words: string | null, authorId: unknown) =>
+      words && authorId !== viewerId ? wordsFor(db, visible, words).text : (words ?? undefined);
 
     let replyingTo = undefined;
     if (row.replying_to_post_id) {
@@ -1350,13 +1354,14 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
           postId: row.replying_to_post_id as string,
           authorId: origAuthorId,
           authorName: origAuthorId === viewerId ? 'Your' : origAuthor?.display_name.split(' ')[0] ?? 'Friend',
-          snippet: origPost ? (origPost.text ?? origPost.caption ?? 'Bit').slice(0, 62) : undefined,
+          snippet: origPost
+            ? (readable(origPost.text ?? origPost.caption, origAuthorId) ?? 'Bit').slice(0, 62)
+            : undefined,
           originalInCircle: true,
           originalDeleted: origPost ? undefined : true,
         };
       } else {
         replyingTo = {
-          postId: row.replying_to_post_id as string,
           originalInCircle: false,
           // No author is left only when that person deleted their account
           originalDeleted: origAuthorId ? undefined : true,
@@ -1375,8 +1380,8 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       createdAt,
       editedAt: (row.edited_at as number | null) ?? undefined,
       isOlder,
-      text: (row.text as string | null) ?? undefined,
-      caption: (row.caption as string | null) ?? undefined,
+      text: readable(row.text as string | null, row.author_id),
+      caption: readable(row.caption as string | null, row.author_id),
       mediaUrl: (row.media_url as string | null) ?? (row.media_key ? `/media/${row.media_key}` : undefined),
       proxyDataUrl: (row.proxy_data_url as string | null) ?? undefined,
       videoUrl: (row.video_url as string | null) ?? (row.video_key ? `/media/${row.video_key}` : undefined),

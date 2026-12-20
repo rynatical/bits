@@ -44,7 +44,8 @@ export function wordsFor(
 export function forgetHandle(db: DatabaseSync, handle: string) {
   const forget = (text: string) =>
     text.replace(HANDLE_RE, (typed: string, found: string) => (found.toLowerCase() === handle ? SOMEONE : typed));
-  for (const [table, column] of [['comments', 'text'], ['notifications', 'body']]) {
+  const written = [['comments', 'text'], ['posts', 'text'], ['posts', 'caption'], ['notifications', 'body']];
+  for (const [table, column] of written) {
     const rows = db
       .prepare(`SELECT id, ${column} AS words FROM ${table} WHERE instr(lower(${column}), ?) > 0`)
       .all(`@${handle}`) as Array<{ id: string; words: string }>;

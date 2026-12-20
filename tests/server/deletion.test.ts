@@ -129,7 +129,7 @@ describe('Deleting and editing what you shared', () => {
         originalDeleted: true,
       });
       // Dan does not know Ana: he learns what he learned before, nothing.
-      expect(await seen(w.dan)).toEqual({ postId: original, originalInCircle: false });
+      expect(await seen(w.dan)).toEqual({ originalInCircle: false });
     });
 
     it('tells only the circle, live', async () => {

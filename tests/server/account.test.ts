@@ -290,7 +290,7 @@ describe('Your account', () => {
       const comments = await w.call(w.ana, 'get', `/api/posts/${anasPost}/comments`).expect(200);
       expect(comments.body.comments.map((c: { id: string }) => c.id)).toEqual([cleosComment]);
       const reply = await w.call(w.ana, 'get', `/api/posts/${cleosReply}`).expect(200);
-      expect(reply.body.post.replyingTo).toEqual({ postId: bensPost, originalInCircle: false, originalDeleted: true });
+      expect(reply.body.post.replyingTo).toEqual({ originalInCircle: false, originalDeleted: true });
 
       // No trace of the person in any table
       const tables = w.srv.db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all() as { name: string }[];

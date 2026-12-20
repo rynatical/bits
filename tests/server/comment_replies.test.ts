@@ -215,3 +215,49 @@ describe('Replies between people who do not share the same friends', () => {
     expect(res.status).toBe(409);
   });
 });
+
+describe('Posts that name or answer somebody the reader does not know', () => {
+  let w: World;
+  beforeEach(async () => {
+    w = await World.create();
+  });
+  afterEach(() => w.close());
+
+  it('shows handles of strangers in Talks and captions as "someone", and leaves your own words alone', async () => {
+    const talk = await w.post(w.ben, { type: 'discussion', text: 'Dinner with @dan and @ana' });
+    const photo = await w.post(w.ben, {
+      type: 'photo',
+      mediaKey: await w.upload(w.ben, 'photo'),
+      caption: 'Photo by @Dan',
+    });
+    const reply = await w.post(w.cleo, {
+      type: 'video-reply',
+      videoKey: await w.upload(w.cleo, 'video'),
+      replyingToPostId: talk,
+    });
+
+    const feed = await w.call(w.ana, 'get', '/api/feed').expect(200);
+    const byId = (id: string) => feed.body.posts.find((p: { id: string }) => p.id === id);
+    expect(byId(talk).text).toBe('Dinner with @someone and @ana');
+    expect(byId(photo).caption).toBe('Photo by @someone');
+    expect(byId(reply).replyingTo.snippet).toBe('Dinner with @someone and @ana');
+    expect(feed.text.toLowerCase()).not.toContain('dan');
+
+    const own = await w.call(w.ben, 'get', `/api/posts/${photo}`).expect(200);
+    expect(own.body.post.caption).toBe('Photo by @Dan');
+    await w.call(w.dan, 'post', '/api/account/delete').send({ password: 'Password123!' }).expect(200);
+    expect((await w.call(w.ana, 'get', `/api/posts/${talk}`)).body.post.text).toBe('Dinner with @someone and @ana');
+  });
+
+  it('does not say which post a reply answers when you cannot see that post', async () => {
+    const dans = await w.post(w.dan, { type: 'discussion', text: 'Only for my friends' });
+    const reply = await w.post(w.ben, {
+      type: 'video-reply',
+      videoKey: await w.upload(w.ben, 'video'),
+      replyingToPostId: dans,
+    });
+    const res = await w.call(w.ana, 'get', `/api/posts/${reply}`).expect(200);
+    expect(res.body.post.replyingTo).toEqual({ originalInCircle: false });
+    for (const secret of [dans, w.dan.id, 'dan']) expect(res.text.toLowerCase()).not.toContain(secret.toLowerCase());
+  });
+});
