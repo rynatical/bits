@@ -37,7 +37,7 @@ interface Person {
 }
 
 /** Everything in a text that could be a handle, however it is written. */
-function findWritten(text: string): Written[] {
+export function findWritten(text: string): Written[] {
   if (!/[@\uff20\ufe6b]|%40/.test(text)) return [];
   let plain = '';
   const start: number[] = [];

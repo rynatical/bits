@@ -5,6 +5,7 @@ import type { CaptionWriter } from './captions.ts';
 import { countVisibleComments, rememberWhoWasAnswered } from './comments.ts';
 import { areConnected, inTransaction } from './db.ts';
 import { circleWithSelf } from './handles.ts';
+import { kindOf } from './errorLog.ts';
 import type { MediaStorageManager } from './storage.ts';
 import { refuseTooLong } from './textLimits.ts';
 import type { LiveEventBus } from './updates.ts';
@@ -84,7 +85,7 @@ export async function removeQueuedFiles(db: DatabaseSync, storage: MediaStorageM
       await storage.deleteMedia(key);
       db.prepare('DELETE FROM media_removals WHERE media_key = ?').run(key);
     } catch (err) {
-      console.error(`[bits] Could not remove the deleted file ${key}, will try again:`, err);
+      console.error(`[bits] Could not remove a deleted file, will try again: ${kindOf(err)}`);
     }
   }
 }

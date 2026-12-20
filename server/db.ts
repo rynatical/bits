@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { findWritten } from './handles.ts';
+import { startOf } from './textLimits.ts';
 
 export interface NotificationPrefs {
   replies: boolean;
@@ -321,6 +323,17 @@ function addEverydayColumns(db: DatabaseSync) {
     db.exec(
       `CREATE UNIQUE INDEX IF NOT EXISTS idx_${table}_client ON ${table}(author_id, client_id) WHERE client_id IS NOT NULL;`
     );
+  }
+
+  // The quotes in older notifications were cut after 60 characters, also through a handle, and half of one
+  // can be neither recognised nor hidden
+  const old = db
+    .prepare("SELECT id, body FROM notifications WHERE target_comment_id IS NULL AND kind = 'comment_reply'")
+    .all() as Array<{ id: string; body: string }>;
+  for (const { id, body } of old) {
+    const [, start, quote] = /^(.* commented: ")(.{60})"$/s.exec(body) ?? [];
+    if (!quote || !findWritten(quote).some((handle) => handle.end === quote.length)) continue;
+    db.prepare('UPDATE notifications SET body = ? WHERE id = ?').run(`${start}${startOf(`${quote}…`, 60)}"`, id);
   }
 
   // Older notifications did not say which comment or prompt reply they were about. The one written

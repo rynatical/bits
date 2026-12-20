@@ -111,13 +111,14 @@ describe('settings keep testing tools for admins who ask for them', () => {
   });
 
   it('lists who waits for an iPhone app in plain words, outside Debug as well', async () => {
-    const waiting = (id: string, status: 'pending' | 'invited', tappedInBy: { displayName: string; handle: string }[]) => ({
+    const waiting = (id: string, status: 'pending' | 'invited' | 'joined', tappedInBy: { displayName: string; handle: string }[]) => ({
       id, appleIdEmail: `${id}@example.com`, displayName: '', deviceType: 'ios' as const, status, tappedInBy,
     });
-    const people = [waiting('eve', 'pending', [{ displayName: 'Ana', handle: 'ana' }]), waiting('tom', 'invited', [])];
+    const people = [waiting('eve', 'pending', [{ displayName: 'Ana', handle: 'ana' }]), waiting('tom', 'joined', [])];
     const { container } = settings(true, null, people);
     expect(await screen.findByText('Waiting for an iPhone app')).toBeInTheDocument();
-    expect(screen.getByText('2 people, 1 still waiting')).toBeInTheDocument();
+    expect(screen.getByText('2 people, 1 with an account')).toBeInTheDocument();
+    expect(screen.getByText('No account yet')).toBeInTheDocument();
     expect(screen.getByText('Invited by @ana')).toBeInTheDocument();
     expect(container.textContent).not.toMatch(/testflight|apple id|waitlist|\bCSV\b|tapped in|signup/i);
     cleanup();

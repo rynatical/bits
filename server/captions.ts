@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { kindOf } from './errorLog.ts';
 import type { MediaStorageManager } from './storage.ts';
 import { startOf } from './textLimits.ts';
 import type { LiveEventBus } from './updates.ts';
@@ -88,7 +89,7 @@ export class CaptionWriter {
         } catch (err) {
           if (this.abort.signal.aborted) return;
           this.attempts.set(post.id, (this.attempts.get(post.id) ?? 0) + 1);
-          console.warn(`[captions] ${post.id}: ${err instanceof Error ? err.message : String(err)}`);
+          console.warn(`[captions] ${post.id}: ${kindOf(err)}`);
         }
       }
     } while (this.again);
@@ -126,9 +127,9 @@ export class CaptionWriter {
       body: form,
       signal: AbortSignal.any([this.abort.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
     });
-    if (!res.ok) throw new Error(`speech service answered ${res.status}`);
+    if (!res.ok) throw Object.assign(new Error('The speech service could not do it'), { code: `answered ${res.status}` });
     const { text } = (await res.json()) as { text?: unknown };
-    if (typeof text !== 'string') throw new Error('speech service sent no text');
+    if (typeof text !== 'string') throw Object.assign(new Error('The speech service sent no text'), { code: 'answered without text' });
     return cleanTranscript(text);
   }
 

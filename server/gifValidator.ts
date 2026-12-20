@@ -1,3 +1,5 @@
+import { startOf } from './textLimits.ts';
+
 export type GifProvider = 'giphy' | 'klipy';
 
 export interface ValidatedCommentGif {
@@ -85,7 +87,7 @@ export function validateOfficialGifPayload(input: unknown): {
       : 165;
   const title =
     typeof obj.title === 'string' && obj.title.trim().length > 0
-      ? obj.title.trim().slice(0, 80)
+      ? startOf(obj.title.trim(), 80)
       : 'GIF';
 
   return {

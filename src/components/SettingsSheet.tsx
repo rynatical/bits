@@ -391,7 +391,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                           <p className="text-[11.5px] text-[var(--label-secondary)]">
                             {`${waitlistData.entries.length} ${
                               waitlistData.entries.length === 1 ? 'person' : 'people'
-                            }, ${waitlistData.pendingCount} still waiting`}
+                            }, ${waitlistData.entries.filter((w) => w.status === 'joined').length} with an account`}
                           </p>
                         </div>
                       </div>
@@ -428,7 +428,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                             )}
                           </div>
                           <span className="text-[11.5px] font-semibold text-[var(--label-secondary)] shrink-0">
-                            {{ pending: 'Waiting', invited: 'Invited', joined: 'Has an account' }[w.status]}
+                            {{ pending: 'No account yet', invited: 'Invited', joined: 'Has an account' }[w.status]}
                           </span>
                         </div>
                       ))}
