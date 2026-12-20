@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { bitsApi } from '../api/client';
 import { NotificationPrefs, PushDeviceInfo } from '../types';
+import { useBackLayer } from '../utils/backStack';
 import {
   checkPushGate,
   enablePushOnThisDevice,
@@ -92,6 +93,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   onLogout,
   onShowToast,
 }) => {
+  useBackLayer(onClose);
   const [devices, setDevices] = useState<PushDeviceInfo[]>([]);
   const [hereDeviceId, setHereDeviceId] = useState<string | null>(null);
   const [pushBusy, setPushBusy] = useState(false);

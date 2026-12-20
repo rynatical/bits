@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion, useIsPresent } from 'framer-motion';
 import {
   Camera,
@@ -18,6 +18,7 @@ import { DailyPrompt, Friend, PromptResponse, PromptVisualReply } from '../types
 import { Avatar } from './Avatar';
 import { FullScreenMedia, StoppedVideoButton } from './FullScreenMedia';
 import { MediaLightbox } from './MediaLightbox';
+import { useBackLayer } from '../utils/backStack';
 import { playSoftTap } from '../utils/sound';
 import { useBitVideo } from '../utils/useBitVideo';
 
@@ -27,6 +28,8 @@ const MISSED_TEXT =
 interface DailyPromptViewerProps {
   prompt: DailyPrompt;
   initialIndex: number;
+  /** Opens this photo or video reply to the first answer shown, as from a notification. */
+  initialReplyId?: string;
   friendsMap: Record<string, Friend>;
   hasUserAnswered: boolean;
   expiresAt: number;
@@ -111,6 +114,7 @@ const PromptAnswerMedia: React.FC<{
 export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
   prompt,
   initialIndex,
+  initialReplyId,
   friendsMap,
   hasUserAnswered,
   expiresAt,
@@ -127,8 +131,9 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
   const [direction, setDirection] = useState(0);
   const [videoProgress, setVideoProgress] = useState(0);
   const [inspectingVisualReply, setInspectingVisualReply] = useState<PromptVisualReply | null>(
-    null
+    () => prompt.responses[initialIndex]?.visualReplies.find((r) => r.id === initialReplyId) ?? null
   );
+  useBackLayer(onClose, { path: '/prompt' });
   // Local 1Hz live countdown strictly while modal is mounted (fixes M-P2-5!)
   const [secondsRemaining, setSecondsRemaining] = useState(() =>
     Math.max(0, Math.floor((expiresAt - Date.now()) / 1000))
@@ -150,8 +155,10 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
   const current = prompt.responses[index];
   const author = current ? friendsMap[current.authorId] : undefined;
 
+  const answerOfReply = useRef(current?.id);
   useEffect(() => {
-    setInspectingVisualReply(null);
+    if (answerOfReply.current !== current?.id || isLocked) setInspectingVisualReply(null);
+    answerOfReply.current = current?.id;
     if (!isLocked) setShownId(current?.id);
   }, [current?.id, isLocked]);
 

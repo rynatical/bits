@@ -6,6 +6,7 @@ import { AudioBubble, formatAudioTime } from './AudioBubble';
 import { CaptureStage } from './CaptureStage';
 import { useAskBeforeLeaving } from './DiscardDialog';
 import { Segments } from './Segments';
+import { useBackLayer } from '../utils/backStack';
 import { CapturedPhoto, CapturedVideo } from '../utils/captureFile';
 import { playSoftTap } from '../utils/sound';
 import { MAX_VOICE_SEC, useVoiceRecorder, VoiceRecording } from '../utils/useVoiceRecorder';
@@ -93,6 +94,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
   const handleClose = () => {
     if (!posting) leave(onClose);
   };
+  useBackLayer(handleClose);
 
   const handleEnterStudio = () => {
     if (!video) return;

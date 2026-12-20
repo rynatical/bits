@@ -46,7 +46,9 @@ import {
   Reply,
   TabId,
 } from './types';
+import { BackLayer, closeSheets, settleAddress } from './utils/backStack';
 import { FeedMediaCacheManager, getMountWindow } from './utils/mediaCache';
+import { listenForOpenRequests, OpenRequest, requestFromAddress } from './utils/openRequests';
 import { getCurrentEndpoint, registerBitsServiceWorker } from './utils/pushClient';
 import { playDetentClick, playSoftTap } from './utils/sound';
 import { useAppearance } from './utils/useAppearance';
@@ -61,6 +63,7 @@ import { VoiceRecording } from './utils/useVoiceRecorder';
 const noAccess = (err: unknown) => err instanceof BitsApiError && (err.status === 403 || err.status === 404);
 const GONE = 'That bit is gone, or not shared with you';
 const isSignedOut = (err: unknown) => err instanceof BitsApiError && err.status === 401;
+const notAvailable = (what: string) => `This ${what} isn't available any more.`;
 const messageOf = (err: unknown) => (err instanceof Error ? err.message : 'Something went wrong. Please try again.');
 
 function formatCountdown(totalSec: number): string {
@@ -214,13 +217,18 @@ export function App() {
   };
 
   // Modals, Sheets & Lazy Comments State
-  const [promptViewerIndex, setPromptViewerIndex] = useState<number | null>(null);
+  const [promptViewer, setPromptViewer] = useState<{ key: number; index: number; replyId?: string } | null>(null);
   const [promptCaptureCtx, setPromptCaptureCtx] = useState<PromptCaptureContext | null>(null);
   const [pushedScreens, setPushedScreens] = useState<PushedScreen[]>([]);
   // The newest state of every post that was opened on its own; null once it is gone
   const [openedPosts, setOpenedPosts] = useState<Record<string, FeedPost | null>>({});
   const [commentsPostId, setCommentsPostId] = useState<string | null>(null);
   const [commentsLoading, setCommentsLoading] = useState(false);
+  const [commentsError, setCommentsError] = useState<string | null>(null);
+  /** Counts how often comments were opened, and which comment a notification was about */
+  const [commentsOpening, setCommentsOpening] = useState<{ key: number; commentId?: string }>({ key: 0 });
+  /** What a notification or the address asks for, until it can be shown */
+  const [wanted, setWanted] = useState<OpenRequest | null>(requestFromAddress);
   const [showNfcSheet, setShowNfcSheet] = useState(false);
   const [showSettingsSheet, setShowSettingsSheet] = useState(false);
   const [composeContext, setComposeContext] = useState<ComposeContext | null>(null);
@@ -243,7 +251,11 @@ export function App() {
   pushedScreensRef.current = pushedScreens;
   const openedPostsRef = useRef<Record<string, FeedPost | null>>({});
   openedPostsRef.current = openedPosts;
+  /** Numbers for everything that opens, so the same thing can open again while it still slides away */
   const screenKeyRef = useRef(0);
+  const commentsKeyRef = useRef(0);
+  const showingRef = useRef(0);
+  const friendsMapRef = useRef<Record<string, Friend>>({});
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -253,20 +265,23 @@ export function App() {
 
   const loadCircle = useCallback(async (user: ApiUser) => {
     const { friends: circle } = await bitsApi.getCircle();
-    setFriends([
+    const everyone = [
       apiUserToFriend(user, true),
       ...circle.map((f) => ({
         ...apiUserToFriend(f, false),
         metViaNfcDate: f.metViaNfcDate,
         mutualFriendIds: f.mutualFriendIds,
       })),
-    ]);
+    ];
+    setFriends(everyone);
+    return new Set(everyone.map((f) => f.id));
   }, []);
 
   const loadPrompt = useCallback(async () => {
     const { prompt } = await bitsApi.getTodayPrompt();
     setDailyPrompt(prompt && { id: prompt.id, question: prompt.question, responses: prompt.responses });
     setPromptExpiresAt(prompt ? Date.now() + prompt.secondsRemaining * 1000 : 0);
+    return prompt;
   }, []);
 
   /** Puts the newest page on top of what is loaded, keeping comments that were already opened. */
@@ -422,7 +437,7 @@ export function App() {
     setPushedScreens([]);
     setOpenedPosts({});
     setCommentsPostId(null);
-    setPromptViewerIndex(null);
+    setPromptViewer(null);
     setPromptCaptureCtx(null);
     setShowNfcSheet(false);
     setShowSettingsSheet(false);
@@ -520,6 +535,7 @@ export function App() {
     for (const f of friends) map[f.id] = f;
     return map;
   }, [friends]);
+  friendsMapRef.current = friendsMap;
 
   const you = currentUser ? friendsMap[currentUser.id] ?? apiUserToFriend(currentUser, true) : null;
   const todayPosts = useMemo(() => posts.filter((p) => !p.isOlder), [posts]);
@@ -590,19 +606,22 @@ export function App() {
     : false;
 
   // Stable memoized callbacks so React.memo(FeedCard) avoids re-renders at 120Hz (Fixes M-P2-2!)
-  const handleSelectFriend = useCallback((fid: string) => {
+  const openProfile = useCallback((fid: string) => {
     const screens = pushedScreensRef.current;
-    if (!friendsMap[fid] || lastOf(screens)?.friendId === fid) return;
+    if (lastOf(screens)?.friendId === fid) return;
     pauseVoicePlayback();
     // From a post back to the profile it was opened from, instead of the same profile twice
     const isBelow =
       screens.length > 1
         ? screens[screens.length - 2].friendId === fid
-        : screens.length === 1 && activeTab === 'you' && friendsMap[fid].isYou;
+        : screens.length === 1 && activeTab === 'you' && friendsMapRef.current[fid]?.isYou;
     setPushedScreens(
       isBelow ? screens.slice(0, -1) : [...screens, { key: ++screenKeyRef.current, friendId: fid }]
     );
-  }, [activeTab, friendsMap]);
+  }, [activeTab]);
+  const handleSelectFriend = useCallback((fid: string) => {
+    if (friendsMapRef.current[fid]) openProfile(fid);
+  }, [openProfile]);
 
   const handleStartVideoReply = useCallback((p: FeedPost, authorName: string) => {
     setComposeContext({
@@ -692,9 +711,14 @@ export function App() {
   };
 
   // Lazy-load comments ONLY when user taps the comments button (supports pushed Original Bit too! Fixes F10)
-  const handleOpenComments = useCallback(async (post: FeedPost) => {
+  const handleOpenComments = useCallback(async (post: FeedPost, commentId?: string) => {
+    const key = ++screenKeyRef.current;
+    const isOpen = () => commentsKeyRef.current === key;
+    commentsKeyRef.current = key;
     setCommentsPostId(post.id);
-    setCommentsLoading(!post.commentsLoaded);
+    setCommentsOpening({ key, commentId });
+    setCommentsLoading(!post.commentsLoaded || commentId !== undefined);
+    setCommentsError(null);
     try {
       const { comments } = await bitsApi.getComments(post.id);
       changePost(post.id, (p) => ({
@@ -703,12 +727,12 @@ export function App() {
         commentCount: comments.length,
         commentsLoaded: true,
       }));
-    } catch {
-      showToast('Could not load comments');
+    } catch (err) {
+      if (isOpen()) setCommentsError(messageOf(err));
     } finally {
-      setCommentsLoading(false);
+      if (isOpen()) setCommentsLoading(false);
     }
-  }, [changePost, showToast]);
+  }, [changePost]);
 
   const handleAddFeedReply = async (postId: string, { job, ...comment }: NewComment) => {
     const audio = await job.once(`audio ${comment.audioUrl}`, () =>
@@ -849,14 +873,16 @@ export function App() {
   const closeScreen = (key: number) => setPushedScreens((prev) => prev.filter((s) => s.key !== key));
 
   /** Opens one post over whatever is on the screen; Back returns there. */
-  const openPost = useCallback((post: FeedPost, isOriginal = false) => {
+  const openPost = useCallback((post: FeedPost, isOriginal = false, isNewest = false) => {
     const screens = pushedScreensRef.current;
+    const known = postsRef.current.find((p) => p.id === post.id) ?? openedPostsRef.current[post.id];
+    const newest = isNewest && known ? { ...post, replies: known.replies, commentsLoaded: known.commentsLoaded } : null;
+    if (newest) changePost(post.id, () => newest);
     if (lastOf(screens)?.postId === post.id) return; // a double tap
     pauseVoicePlayback();
-    const known = postsRef.current.find((p) => p.id === post.id) ?? openedPostsRef.current[post.id] ?? post;
-    setOpenedPosts((prev) => ({ ...prev, [post.id]: known }));
+    setOpenedPosts((prev) => ({ ...prev, [post.id]: newest ?? known ?? post }));
     setPushedScreens([...screens, { key: ++screenKeyRef.current, postId: post.id, isOriginal }]);
-  }, []);
+  }, [changePost]);
 
   const handleOpenPost = useCallback(async (post: FeedPost) => {
     openPost(post);
@@ -885,9 +911,75 @@ export function App() {
     }
   }, [openPost, showToast]);
 
+  /** Shows what a notification, the activity list or the address asks for, over where the person is. */
+  const show = useCallback(
+    async ({ link, account }: OpenRequest, user: ApiUser) => {
+      const key = ++screenKeyRef.current;
+      showingRef.current = key;
+      const isLatest = () => showingRef.current === key;
+      const showFeed = (message?: string) => {
+        setPushedScreens([]);
+        setActiveTab('today');
+        setDockVisible(true);
+        if (message) showToast(message);
+      };
+
+      try {
+        if (account && account !== user.id) {
+          showToast('That was for another account on this phone.');
+          return;
+        }
+        if (!(await closeSheets()) || !isLatest()) return;
+        if (!link) {
+          showFeed();
+        } else if (link.kind === 'post') {
+          const { post } = await bitsApi.getPost(link.postId);
+          if (!friendsMapRef.current[post.authorId]) await loadCircle(user); // a new friend
+          if (!isLatest()) return;
+          openPost({ ...post, replies: [], commentsLoaded: false }, false, true);
+          if (link.commentId) void handleOpenComments(post, link.commentId);
+        } else if (link.kind === 'friend') {
+          const isKnown = friendsMapRef.current[link.friendId] || (await loadCircle(user)).has(link.friendId);
+          if (!isLatest()) return;
+          if (isKnown) openProfile(link.friendId);
+          else showFeed(notAvailable('profile'));
+        } else {
+          const prompt = await loadPrompt();
+          if (!isLatest()) return;
+          const answers = prompt?.responses ?? [];
+          const index = link.answerId ? answers.findIndex((r) => r.id === link.answerId) : 0;
+          if (!prompt || index === -1) {
+            showFeed(notAvailable(prompt ? 'answer' : 'Daily Prompt'));
+          } else if (prompt.secondsRemaining > 0 && !answers.some((r) => r.authorId === user.id)) {
+            setPromptCaptureCtx({ mode: 'answer' });
+          } else {
+            setPromptViewer({ key, index, replyId: link.replyId });
+            if (link.replyId && !answers[index].visualReplies.some((r) => r.id === link.replyId)) {
+              showToast(notAvailable('reply'));
+            }
+          }
+        }
+      } catch (err) {
+        if (!isLatest()) return;
+        if (noAccess(err)) showFeed(notAvailable('post'));
+        else showToast(messageOf(err));
+      } finally {
+        settleAddress(); // also when nothing opened: then it is the feed's again
+      }
+    },
+    [handleOpenComments, loadCircle, loadPrompt, openPost, openProfile, showToast]
+  );
+
+  useEffect(() => listenForOpenRequests(setWanted), []);
+  useEffect(() => {
+    if (!wanted || !currentUser || booting || nfcInviteCode) return;
+    setWanted(null);
+    void show(wanted, currentUser);
+  }, [wanted, currentUser, booting, nfcInviteCode, show]);
+
   const openPromptViewer = () => {
     playSoftTap();
-    setPromptViewerIndex(0);
+    setPromptViewer({ key: ++screenKeyRef.current, index: 0 });
     loadPrompt().catch(() => {}); // friends may have answered since
   };
 
@@ -923,7 +1015,7 @@ export function App() {
           durationSec: payload.durationSec && Math.max(1, Math.round(payload.durationSec)),
         });
         setDailyPrompt((prev) => prev && { ...prev, responses: [res.response, ...prev.responses.filter((r) => r.id !== res.response.id)] });
-        setPromptViewerIndex(0);
+        setPromptViewer({ key: ++screenKeyRef.current, index: 0 });
         showToast('Moment posted · Not added to your profile');
       } else {
         const targetId = promptCaptureCtx.responseId;
@@ -1035,7 +1127,7 @@ export function App() {
     commentsPostId !== null;
 
   // Whatever lies under another screen must not play or make sound
-  const screensCovered = hasSheetOpen || promptViewerIndex !== null || studioSession !== null;
+  const screensCovered = hasSheetOpen || promptViewer !== null || studioSession !== null;
   const visibleScreens = pushedScreens.filter((s) =>
     s.postId !== undefined ? openedPosts[s.postId] : friendsMap[s.friendId]
   );
@@ -1150,6 +1242,16 @@ export function App() {
 
   return (
     <MobileShell surfaceMode={surfaceMode}>
+      {/* Going back from another tab leads to the feed, and only from there out of the app */}
+      {activeTab !== 'today' && (
+        <BackLayer
+          screen
+          onBack={() => {
+            setActiveTab('today');
+            setDockVisible(true);
+          }}
+        />
+      )}
       <div className="relative h-full w-full flex flex-col overflow-hidden bg-[var(--bg-grouped)]">
         <motion.div
           animate={{
@@ -1476,6 +1578,11 @@ export function App() {
               transition={{ type: 'spring', stiffness: 380, damping: 36 }}
               className="absolute inset-0 z-[45] bg-[var(--bg-grouped)] shadow-2xl overflow-hidden"
             >
+              <BackLayer
+                screen
+                path={screen.postId !== undefined ? `/post/${screen.postId}` : `/friend/${screen.friendId}`}
+                onBack={() => closeScreen(screen.key)}
+              />
               {screen.postId !== undefined ? (
                 <>
                   <div className="pointer-events-none absolute top-0 inset-x-0 z-30 px-3.5 pt-2.5 flex items-center justify-between safe-top">
@@ -1547,15 +1654,17 @@ export function App() {
 
         {/* Daily Prompt Viewer */}
         <AnimatePresence>
-          {promptViewerIndex !== null && dailyPrompt && (
+          {promptViewer && dailyPrompt && (
             <DailyPromptViewer
+              key={promptViewer.key}
               prompt={dailyPrompt}
-              initialIndex={promptViewerIndex}
+              initialIndex={promptViewer.index}
+              initialReplyId={promptViewer.replyId}
               friendsMap={friendsMap}
               hasUserAnswered={hasUserAnsweredPrompt}
               expiresAt={promptExpiresAt}
               covered={promptCaptureCtx !== null}
-              onClose={() => setPromptViewerIndex(null)}
+              onClose={() => setPromptViewer(null)}
               onSelectFriend={handleSelectFriend}
               onOpenPromptAnswer={() => setPromptCaptureCtx({ mode: 'answer' })}
               onOpenVisualReply={(resp, authorFirstName) =>
@@ -1596,7 +1705,7 @@ export function App() {
         <AnimatePresence>
           {activeCommentsPost && (
             <CommentsSheet
-              key={activeCommentsPost.id}
+              key={commentsOpening.key}
               postId={activeCommentsPost.id}
               draftKey={activeCommentsPost.id}
               authorFirstName={
@@ -1604,6 +1713,9 @@ export function App() {
               }
               replies={activeCommentsPost.replies}
               loading={commentsLoading}
+              loadError={commentsError}
+              onRetryLoad={() => void handleOpenComments(activeCommentsPost, commentsOpening.commentId)}
+              showCommentId={commentsOpening.commentId}
               friendsMap={friendsMap}
               currentUserId={currentUser.id}
               allowVideoReply

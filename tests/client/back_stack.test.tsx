@@ -5,7 +5,7 @@ import { MotionGlobalConfig } from 'framer-motion';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { useAskBeforeLeaving } from '../../src/components/DiscardDialog.tsx';
 import { Sheet } from '../../src/components/Sheet.tsx';
-import { BackLayer, closeSheets, settleAddress } from '../../src/utils/backStack.tsx';
+import { BackLayer, closeSheets, settleAddress, useBackLayer } from '../../src/utils/backStack.tsx';
 
 beforeAll(() => void (MotionGlobalConfig.skipAnimations = true));
 afterAll(() => void (MotionGlobalConfig.skipAnimations = false));
@@ -152,6 +152,28 @@ describe('going back', () => {
     pushes.mockRestore();
     await goBack();
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('closes the inner one first when both open at the same moment', async () => {
+    const Outer: React.FC<{ onClose: () => void }> = ({ onClose }) => {
+      useBackLayer(onClose);
+      const [inner, setInner] = useState(true);
+      return inner ? <Draft2 onClose={() => setInner(false)} /> : <p>Only the outer one</p>;
+    };
+    const Draft2: React.FC<{ onClose: () => void }> = ({ onClose }) => {
+      useBackLayer(onClose);
+      return <p>The inner one</p>;
+    };
+    const Both: React.FC = () => {
+      const [open, setOpen] = useState(false);
+      return open ? <Outer onClose={() => setOpen(false)} /> : <button onClick={() => setOpen(true)}>open both</button>;
+    };
+    render(<Both />);
+    await tap('open both');
+    await goBack();
+    expect(screen.getByText('Only the outer one')).toBeInTheDocument();
+    await goBack();
+    expect(screen.getByRole('button', { name: 'open both' })).toBeInTheDocument();
   });
 
   it('puts the steps right after a reload in the middle of something', async () => {

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import { Clock, Loader2, RotateCcw, X } from 'lucide-react';
+import { useBackLayer } from '../utils/backStack';
 import { CapturedPhoto, CapturedVideo, prepareFile } from '../utils/captureFile';
 import { playSoftTap } from '../utils/sound';
 import { CaptureNote, CaptureTop, overPictureButton, PostButton } from './CaptureLayer';
@@ -81,6 +82,11 @@ export const PromptAnswerSheet: React.FC<PromptAnswerSheetProps> = ({
     "It isn't sent yet, and it won't be kept.",
     'Keep it'
   );
+
+  useBackLayer(() => {
+    if (!submitting) leave(onClose);
+  });
+  useBackLayer(() => {}, { open: recording }); // a slip of the thumb must not end a recording
 
   const handlePhoneCamera = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const input = e.target;

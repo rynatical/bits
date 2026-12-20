@@ -3,7 +3,7 @@ import { vi } from 'vitest';
 import { FeedPost } from '../../src/types.ts';
 
 /** A small stand-in for the server: the app talks to it through fetch, as it does for real. */
-const person = (id: string, name: string) => ({
+export const person = (id: string, name: string) => ({
   id,
   handle: id,
   displayName: name,
@@ -37,6 +37,10 @@ export const server = {
   elsewhere: [] as FeedPost[],
   comments: {} as Record<string, unknown[]>,
   prompt: null as unknown,
+  /** Everyone in your circle. */
+  circle: [] as ReturnType<typeof person>[],
+  activity: [] as Record<string, unknown>[],
+  unread: 0,
   events: [] as { seq: number; type: string; at: number; payload?: Record<string, unknown> }[],
   /** "METHOD /path?query" of every request, in order. */
   calls: [] as string[],
@@ -62,9 +66,12 @@ function answer(url: string, method: string, sent?: string): unknown {
   const everything = [...posts, ...server.elsewhere];
   if (path === '/api/auth/me') return { user: person('sam', 'Sam') };
   if (path === '/healthz') return { version: '1', firstAccount: false };
+  if (path === '/api/auth/login') return { user: person('sam', 'Sam') };
+  if (path === '/api/notifications') return { unread: server.unread, notifications: server.activity };
+  if (path === '/api/notifications/read') return { unread: (server.unread = 0) };
   if (path === '/api/auth/logout') return { ok: true };
   if (path === '/api/push/unsubscribe') return { removed: true };
-  if (path === '/api/circle') return { friends: [{ ...person('kim', 'Kim'), metViaNfcDate: 'May 1', mutualFriendIds: [] }] };
+  if (path === '/api/circle') return { friends: server.circle.map((f) => ({ ...f, metViaNfcDate: 'May 1', mutualFriendIds: [] })) };
   if (path === '/api/feed' && author) {
     const theirs = everything.filter((p) => p.authorId === author);
     const talk = theirs.filter((p) => p.type === 'discussion').length;
@@ -75,7 +82,7 @@ function answer(url: string, method: string, sent?: string): unknown {
   if (path.endsWith('/prefs')) return { prefs: {} };
   if (path === '/api/live') {
     const since = new URL(url, 'http://x').searchParams.get('since')?.split(':')[1];
-    return { bootId: 'b', version: '1', seq: events.length, reset: false, events: since ? events.slice(Number(since)) : [] };
+    return { bootId: 'b', version: '1', seq: events.length, reset: false, unread: server.unread, events: since ? events.slice(Number(since)) : [] };
   }
   if (postId && path.endsWith('/comments') && method === 'GET') return { comments: comments[postId] ?? [] };
   if (postId && path.endsWith('/comments') && sent) {
@@ -88,11 +95,15 @@ function answer(url: string, method: string, sent?: string): unknown {
 }
 
 export function installServer() {
+  window.history.replaceState(null, '', '/'); // the app opens what the address says, and the last test left one
   Object.assign(server, {
     posts: [talk('p3', 'Newest thought'), talk('p2', 'Second thought'), talk('p1', 'First thought')],
     elsewhere: [],
     comments: {},
     prompt: null,
+    circle: [person('kim', 'Kim')],
+    activity: [],
+    unread: 0,
     events: [],
     calls: [],
     sent: {},

@@ -19,8 +19,10 @@ import {
   verifyMediaAuthenticity,
   videoLimitReason,
 } from '../utils/mediaAuth';
+import { useBackLayer } from '../utils/backStack';
 import { playSoftTap } from '../utils/sound';
 import { formatAudioTime } from './AudioBubble';
+import { useAskBeforeLeaving } from './DiscardDialog';
 
 export interface StudioEdits {
   caption: string;
@@ -132,6 +134,12 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
     setPublishing(false);
   };
 
+  const { leave, question } = useAskBeforeLeaving(true, "Your video isn't posted yet, and it won't be kept.");
+  const goBack = () => {
+    if (!publishing) leave(onBack);
+  };
+  useBackLayer(goBack);
+
   const filterCss = `brightness(${1 + brightness / 100}) contrast(${1 + contrast / 100})`;
 
   return (
@@ -149,6 +157,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
         onChange={(e) => void handleAddLayer(e)}
         className="hidden"
       />
+      {question}
 
       {/* Top Studio Bar: Back | Save Clip | Publish */}
       <header className="shrink-0 px-3 pt-2.5 pb-2 flex items-center justify-between gap-1.5 safe-top border-b border-white/10">
@@ -158,7 +167,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
           disabled={publishing}
           onClick={() => {
             playSoftTap();
-            onBack();
+            goBack();
           }}
           className="h-8 px-2.5 rounded-full bg-white/10 text-white text-[13px] font-semibold flex items-center gap-0.5 cursor-pointer shrink-0"
         >

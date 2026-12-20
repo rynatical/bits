@@ -7,6 +7,8 @@ import { useIsPresent } from 'framer-motion';
  * and only leave the app when nothing is open. The address is the one of the topmost screen.
  */
 interface Layer {
+  /** When it opened. The higher one lies on top. */
+  order: number;
   goBack: () => void;
   path?: string;
   /** Can stay where it is when something else is opened on top */
@@ -17,6 +19,7 @@ const layers: Layer[] = [];
 /** The layer each step in the browser's history was made for */
 const steps: Layer[] = [];
 const watchers = new Set<() => void>();
+let opened = 0;
 let at = 0;
 /** A timer while the browser moves because we asked it to */
 let moving: number | undefined;
@@ -100,10 +103,15 @@ export function useBackLayer(goBack: () => void, { path, screen = false, open = 
   const latest = useRef(goBack);
   latest.current = goBack;
   const on = open && isPresent;
+  // Given out while rendering, where the outer one comes first. Effects run the other way round.
+  const order = useRef(0);
+  if (!on) order.current = 0;
+  else if (order.current === 0) order.current = ++opened;
   useEffect(() => {
     if (!on) return;
-    const layer: Layer = { goBack: () => latest.current(), path, screen };
+    const layer: Layer = { order: order.current, goBack: () => latest.current(), path, screen };
     layers.push(layer);
+    layers.sort((a, b) => a.order - b.order);
     changed();
     return () => {
       layers.splice(layers.indexOf(layer), 1);

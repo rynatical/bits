@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import { AnimatePresence } from 'framer-motion';
 import { CornerDownRight, Loader2, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { ComposeContext } from '../types';
+import { useBackLayer } from '../utils/backStack';
 import { CapturedPhoto, CapturedVideo, cannotOpen, prepareFile } from '../utils/captureFile';
 import { MAX_VIDEO_SEC, verifyMediaAuthenticity } from '../utils/mediaAuth';
 import { playSoftTap } from '../utils/sound';
@@ -49,6 +50,8 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
   const [preparing, setPreparing] = useState(false);
   const [recording, setRecording] = useState(false);
   const [authModal, setAuthModal] = useState<AuthenticityModalState | null>(null);
+  useBackLayer(() => {}, { open: recording }); // a slip of the thumb must not end a recording
+  useBackLayer(() => setAuthModal(null), { open: authModal?.phase === 'failed' });
   // capture="environment" opens the phone's own camera; the other input picks an existing file
   const phoneCameraRef = useRef<HTMLInputElement>(null);
   const uploadRef = useRef<HTMLInputElement>(null);

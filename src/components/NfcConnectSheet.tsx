@@ -3,6 +3,7 @@ import { motion } from 'framer-motion';
 import { Check, Copy, Loader2, Nfc, Share, X } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { bitsApi } from '../api/client';
+import { useBackLayer } from '../utils/backStack';
 import { playNfcSuccessChime, playSoftTap } from '../utils/sound';
 
 interface NfcConnectSheetProps {
@@ -18,6 +19,7 @@ interface NfcConnectSheetProps {
  * Anyone (even without an account) can open it -> create an account -> join your circle.
  */
 export const NfcConnectSheet: React.FC<NfcConnectSheetProps> = ({ onClose, onShowToast }) => {
+  useBackLayer(onClose);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [inviteUrl, setInviteUrl] = useState<string>('');
