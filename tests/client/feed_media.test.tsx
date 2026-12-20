@@ -406,7 +406,9 @@ describe('video sound', () => {
     const el = videoOf(container, '/media/clip.mp4');
     // Safari lists the tracks a moment after it knows the size, so only a video that moves is asked
     Object.defineProperty(el, 'audioTracks', { configurable: true, value: { length: 0 } });
+    el.currentTime = 0; // elements are shared, and jsdom leaves it where the last test stopped
     fireEvent(el, new Event('loadedmetadata'));
+    fireEvent(el, new Event('timeupdate'));
     expect(screen.getByRole('button', { name: 'Turn sound on' })).toBeInTheDocument();
     Reflect.deleteProperty(el, 'audioTracks');
     for (const [name, value] of Object.entries(knows)) Object.defineProperty(el, name, { configurable: true, value });

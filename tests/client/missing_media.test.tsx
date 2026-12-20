@@ -375,6 +375,7 @@ describe('a picture in a profile', () => {
     const { container } = render(<PictureTile post={clip(1)} onOpen={onOpen} />);
     await wait(500);
     expect(screen.getByText("This video hasn't loaded yet.")).toBeInTheDocument();
+    expect(container.querySelector('img')).not.toBeVisible(); // the browser would draw its broken picture
     fireEvent.click(tryAgain()!);
     await wait(700);
     expect(onOpen).not.toHaveBeenCalled();
@@ -383,6 +384,7 @@ describe('a picture in a profile', () => {
     await wait(300);
     expect(screen.queryByText(/hasn't loaded/)).toBeNull();
     expect(container.querySelector('img')).toHaveAttribute('src', '/media/1.jpg');
+    expect(container.querySelector('img')).toBeVisible();
   });
 
   it('is asked for together with all the others: a whole page of them is no flood', async () => {
