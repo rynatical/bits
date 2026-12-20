@@ -5,7 +5,7 @@ tsconfig.tsbuildinfo
 ios/build/
 
 # Local runtime data, SQLite WAL files, uploaded media, & secrets (NEVER commit!)
-data/
+/data/
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
