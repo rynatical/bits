@@ -253,19 +253,3 @@ body,
 .safe-bottom {
   padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 12px);
 }
-
-@keyframes subtleZoom {
-  0% {
-    transform: scale(1);
-  }
-  50% {
-    transform: scale(1.05);
-  }
-  100% {
-    transform: scale(1);
-  }
-}
-
-.animate-video-motion {
-  animation: subtleZoom 16s ease-in-out infinite;
-}

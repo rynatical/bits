@@ -132,7 +132,7 @@ export const NfcInviteView: React.FC<NfcInviteViewProps> = ({
 
   return (
     <div className="h-full w-full overflow-y-auto no-scrollbar bg-[var(--bg-grouped)] text-[var(--label-primary)] px-5 py-8 safe-top safe-bottom flex flex-col items-center justify-between gap-6 text-center">
-      <BitsWordmark logoId="inline-i" fontSize={28} accentColor={accentColor} />
+      <BitsWordmark fontSize={28} accentColor={accentColor} />
 
       <div className="w-full max-w-[360px] ios-card rounded-[30px] p-6 space-y-5">
         {loading ? (

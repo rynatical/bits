@@ -1,39 +1,13 @@
-import React, { useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
-import {
-  ArrowRight,
-  Camera,
-  CornerDownRight,
-  Image as ImageIcon,
-  Loader2,
-  MessageSquareText,
-  Mic,
-  RotateCcw,
-  ShieldCheck,
-  Square,
-  Trash2,
-  Video,
-} from 'lucide-react';
+import React, { useState } from 'react';
+import { motion } from 'framer-motion';
+import { MessageSquareText, Mic, Square, Trash2 } from 'lucide-react';
 import { ComposeContext, ComposeMode } from '../types';
-import {
-  downscaleImageTo720p,
-  MAX_VIDEO_SEC,
-  readCapturedVideo,
-  verifyMediaAuthenticity,
-  videoLimitReason,
-} from '../utils/mediaAuth';
 import { AudioBubble, formatAudioTime } from './AudioBubble';
-import { AuthenticityModal, AuthenticityModalState } from './AuthenticityModal';
-import { InlineCameraCaptureResult, InlineCameraViewfinder } from './InlineCameraViewfinder';
-import { generateLowResProxyDataUrl } from '../utils/mediaCache';
+import { CapturedPhoto, CapturedVideo, CaptureStage } from './CaptureStage';
 import { playSoftTap } from '../utils/sound';
 import { MAX_VOICE_SEC, useVoiceRecorder, VoiceRecording } from '../utils/useVoiceRecorder';
 
-export interface CapturedVideo {
-  videoUrl: string;
-  posterUrl?: string;
-  durationSec?: number;
-}
+export type { CapturedVideo } from './CaptureStage';
 
 interface ComposeSheetProps {
   context: ComposeContext;
@@ -51,61 +25,55 @@ interface ComposeSheetProps {
   ) => void;
 }
 
-const LiveCamera: React.FC<{
-  mode: 'photo' | 'video';
-  busy: boolean;
-  onCapture: (result: InlineCameraCaptureResult) => void;
-  onOpenPhoneCamera: () => void;
-}> = ({ mode, busy, onCapture, onOpenPhoneCamera }) =>
-  busy ? (
-    <div className="rounded-[22px] aspect-[4/3] bg-[var(--bg-secondary)] border border-[var(--separator)] flex flex-col items-center justify-center gap-3">
-      <Loader2 className="w-5 h-5 animate-spin text-[var(--warm-accent)]" />
-      <p className="text-[13px] font-medium text-[var(--label-secondary)]">One moment…</p>
-    </div>
-  ) : (
-    <InlineCameraViewfinder
-      mode={mode}
-      maxVideoSec={MAX_VIDEO_SEC}
-      onCapture={onCapture}
-      onFallbackNativeCamera={onOpenPhoneCamera}
-    />
-  );
-
-const CaptureButtons: React.FC<{
-  label: 'Photo' | 'Video';
-  captured: boolean;
-  onRetake: () => void;
-  onUpload: () => void;
-}> = ({ label, captured, onRetake, onUpload }) => (
-  <div className="flex gap-2">
-    {captured && (
-      <motion.button
-        type="button"
-        whileTap={{ scale: 0.96 }}
-        onClick={onRetake}
-        className="flex-1 h-11 rounded-[16px] bg-[var(--accent)] text-[var(--accent-fg)] text-[13px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-      >
-        <RotateCcw className="w-4 h-4" />
-        Retake {label}
-      </motion.button>
-    )}
-    <motion.button
-      type="button"
-      whileTap={{ scale: 0.96 }}
-      onClick={onUpload}
-      className="flex-1 h-11 rounded-[16px] bg-[var(--bg-card)] border border-[var(--separator)] text-[var(--label-primary)] text-[13px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer px-2"
-    >
-      <ImageIcon className="w-4 h-4 text-[var(--sage-accent)] shrink-0" />
-      Upload {label}
-    </motion.button>
-  </div>
-);
-
 const SEGMENTS: { id: ComposeMode; label: string }[] = [
   { id: 'discussion', label: 'Talk' },
   { id: 'photo', label: 'Photo' },
   { id: 'video', label: 'Video' },
 ];
+
+const ComposeTabs: React.FC<{
+  mode: ComposeMode;
+  onChoose: (mode: ComposeMode) => void;
+  disabled?: boolean;
+  /** Drawn over the camera or a picture, which is dark in every appearance. */
+  overPicture?: boolean;
+}> = ({ mode, onChoose, disabled, overPicture = false }) => (
+  <div
+    className={`relative grid grid-cols-3 p-1 ${
+      overPicture ? 'rounded-full bg-black/45 backdrop-blur-md' : 'rounded-[14px] bg-[var(--bg-secondary)]'
+    }`}
+  >
+    {SEGMENTS.map((seg) => {
+      const active = mode === seg.id;
+      const colour = overPicture
+        ? active ? 'text-[#141413]' : 'text-white/85'
+        : active ? 'text-[var(--label-primary)]' : 'text-[var(--label-secondary)]';
+      return (
+        <button
+          key={seg.id}
+          type="button"
+          disabled={disabled}
+          aria-pressed={active}
+          onClick={() => onChoose(seg.id)}
+          className={`relative z-10 text-[13px] font-semibold transition-colors cursor-pointer ${
+            overPicture ? 'px-3.5 py-1 rounded-full' : 'py-1.5 rounded-[10px]'
+          } ${colour}`}
+        >
+          {active && (
+            <motion.span
+              layoutId={overPicture ? 'capture-segment-pill' : 'compose-segment-pill'}
+              transition={{ type: 'spring', stiffness: 480, damping: 34 }}
+              className={`absolute inset-0 -z-10 ${
+                overPicture ? 'rounded-full bg-white' : 'rounded-[10px] bg-[var(--bg-card)] shadow-2xs'
+              }`}
+            />
+          )}
+          {seg.label}
+        </button>
+      );
+    })}
+  </div>
+);
 
 export const ComposeSheet: React.FC<ComposeSheetProps> = ({
   context,
@@ -124,87 +92,19 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
   const recorder = useVoiceRecorder(setVoiceMemo, 28);
 
   // Captures start empty: only the camera, or a file that passes the authenticity check, fills them.
-  const [photo, setPhoto] = useState<{ url: string; proxyUrl?: string } | null>(null);
+  const [photo, setPhoto] = useState<CapturedPhoto | null>(null);
   const [video, setVideo] = useState<CapturedVideo | null>(null);
-  const [preparing, setPreparing] = useState(false);
   const [posting, setPosting] = useState(false);
-  const [authModal, setAuthModal] = useState<AuthenticityModalState | null>(null);
-
-  // Live camera inputs (capture="environment" opens the phone's own camera directly)
-  const photoCameraRef = useRef<HTMLInputElement>(null);
-  const videoCameraRef = useRef<HTMLInputElement>(null);
-  // Existing files: only accepted when they come from a phone camera or from bits
-  const photoImportRef = useRef<HTMLInputElement>(null);
-  const videoImportRef = useRef<HTMLInputElement>(null);
-
-  const isVideoReply = mode === 'video-reply';
-  const isVideoMode = mode === 'video' || isVideoReply;
 
   const toggleMemoRecord = () => {
     if (recorder.recording) recorder.stop();
     else void recorder.start();
   };
 
-  const loadPhoto = async (file: File) => {
-    const [url, proxyUrl] = await Promise.all([downscaleImageTo720p(file), generateLowResProxyDataUrl(file)]);
-    setPhoto({ url, proxyUrl });
-  };
-
-  /** Returns false, with the reason on screen, when the clip is over the limits. */
-  const loadVideo = async (file: File): Promise<boolean> => {
-    const { posterUrl, durationSec } = await readCapturedVideo(file);
-    const reason = videoLimitReason(file, durationSec);
-    if (reason) {
-      setAuthModal({ phase: 'failed', title: "This video can't be shared", reason });
-      return false;
-    }
-    setVideo({
-      videoUrl: URL.createObjectURL(file),
-      posterUrl,
-      durationSec: durationSec === undefined ? undefined : Math.max(1, Math.round(durationSec)),
-    });
-    return true;
-  };
-
-  const handleLiveCamera = async (e: React.ChangeEvent<HTMLInputElement>, kind: 'photo' | 'video') => {
-    const input = e.target;
-    const file = input.files?.[0];
-    if (!file) return;
-    setPreparing(true);
-    try {
-      if (kind === 'photo') await loadPhoto(file);
-      else await loadVideo(file);
-    } finally {
-      setPreparing(false);
-      input.value = '';
-    }
-  };
-
-  const handleImport = async (e: React.ChangeEvent<HTMLInputElement>, kind: 'photo' | 'video') => {
-    const input = e.target;
-    const file = input.files?.[0];
-    if (!file) return;
-    setAuthModal({ phase: 'checking' });
-    const check = await verifyMediaAuthenticity(file);
-    if (!check.ok) {
-      setAuthModal({ phase: 'failed', reason: check.reason });
-    } else if (kind === 'photo' && file.type.startsWith('video/')) {
-      setAuthModal({ phase: 'failed', title: 'This is a video', reason: 'Switch to Video to share it.' });
-    } else if (kind === 'photo') {
-      await loadPhoto(file);
-      setAuthModal(null);
-    } else if (await loadVideo(file)) {
-      setAuthModal(null);
-    }
-    input.value = '';
-  };
-
-  const handleInlineCapture = (res: InlineCameraCaptureResult) => {
-    if (res.kind === 'photo') {
-      setPhoto({ url: res.mediaUrl, proxyUrl: res.proxyDataUrl });
-    } else {
-      setVideo({ videoUrl: res.videoUrl, posterUrl: res.mediaUrl, durationSec: res.durationSec });
-    }
+  const chooseMode = (next: ComposeMode) => {
+    playSoftTap();
+    recorder.stop();
+    setMode(next);
   };
 
   const hasSomethingToPost =
@@ -240,8 +140,43 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
     onOpenVideoStudio({ ...video, caption: caption.trim(), replyingTo: context.replyingTo });
   };
 
+  if (mode !== 'discussion') {
+    return (
+      <motion.div
+        key="capture"
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        className="absolute inset-0 z-50"
+      >
+        <CaptureStage
+          kind={mode === 'photo' ? 'photo' : 'video'}
+          photo={photo}
+          video={video}
+          onPhoto={setPhoto}
+          onVideo={setVideo}
+          caption={caption}
+          onCaption={setCaption}
+          posting={posting}
+          onPost={() => void handlePost()}
+          onCancel={handleClose}
+          onOpenStudio={handleEnterStudio}
+          replyingTo={mode === 'video-reply' ? context.replyingTo : undefined}
+          heading={
+            mode === 'video-reply' ? (
+              <h3 className="text-[15.5px] font-semibold">Video Reply</h3>
+            ) : (
+              <ComposeTabs mode={mode} onChoose={chooseMode} disabled={posting} overPicture />
+            )
+          }
+        />
+      </motion.div>
+    );
+  }
+
   return (
     <motion.div
+      key="talk"
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
@@ -270,7 +205,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
             Cancel
           </button>
           <h3 className="text-[15.5px] font-semibold text-[var(--label-primary)]">
-            {isVideoReply ? 'Video Reply' : 'New Bit'}
+            New Bit
           </h3>
           <motion.button
             type="button"
@@ -287,293 +222,98 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
           </motion.button>
         </div>
 
-        {/* 3 Clean Tabs: Talk | Photo | Video */}
-        {!isVideoReply && (
-          <div className="px-4 pb-3 shrink-0">
-            <div className="relative grid grid-cols-3 p-1 rounded-[14px] bg-[var(--bg-secondary)]">
-              {SEGMENTS.map((seg) => {
-                const active = mode === seg.id;
-                return (
-                  <button
-                    key={seg.id}
+        <div className="px-4 pb-3 shrink-0">
+          <ComposeTabs mode={mode} onChoose={chooseMode} disabled={posting} />
+        </div>
+
+        <div className="overflow-y-auto no-scrollbar px-4 pb-7 safe-bottom">
+          <div className="space-y-3">
+            <div className="ios-card rounded-[22px] p-4 space-y-3">
+              <div className="flex items-center gap-2 text-[12px] font-semibold text-[var(--warm-accent)]">
+                <MessageSquareText className="w-4 h-4" />
+                Talk · Text or Voice Memo
+              </div>
+              <textarea
+                rows={4}
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                placeholder="Write a thought, ask a question, or record a voice memo below..."
+                className="w-full bg-transparent text-[16px] leading-relaxed text-[var(--label-primary)] placeholder:text-[var(--label-tertiary)] outline-none resize-none"
+                autoFocus
+              />
+            </div>
+
+            <div className="ios-card rounded-[20px] p-3.5 space-y-2.5">
+              {voiceMemo ? (
+                <>
+                  <div className="flex items-center justify-between gap-3">
+                    <AudioBubble
+                      audioUrl={voiceMemo.audioUrl}
+                      durationSec={voiceMemo.durationSec}
+                      bars={voiceMemo.bars.filter((_, i) => i % 2 === 0)}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        playSoftTap();
+                        URL.revokeObjectURL(voiceMemo.audioUrl);
+                        setVoiceMemo(null);
+                      }}
+                      aria-label="Remove voice memo"
+                      className="w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                  {!text.trim() && (
+                    <p className="text-[12px] leading-snug text-[var(--label-tertiary)] px-1">
+                      A caption is added after you post.
+                    </p>
+                  )}
+                </>
+              ) : (
+                <div className="space-y-2">
+                  <motion.button
                     type="button"
-                    onClick={() => {
-                      playSoftTap();
-                      recorder.stop();
-                      setMode(seg.id);
-                    }}
-                    className={`relative z-10 py-1.5 text-[13px] font-semibold rounded-[10px] transition-colors cursor-pointer ${
-                      active ? 'text-[var(--label-primary)]' : 'text-[var(--label-secondary)]'
+                    whileTap={{ scale: 0.97 }}
+                    onClick={toggleMemoRecord}
+                    className={`w-full h-10 rounded-full text-[13.5px] font-semibold flex items-center justify-center gap-2 cursor-pointer ${
+                      recorder.recording
+                        ? 'bg-[var(--warm-accent)] text-[var(--warm-accent-fg)]'
+                        : 'bg-[var(--bg-secondary)] text-[var(--label-primary)]'
                     }`}
                   >
-                    {active && (
-                      <motion.span
-                        layoutId="compose-segment-pill"
-                        transition={{ type: 'spring', stiffness: 480, damping: 34 }}
-                        className="absolute inset-0 -z-10 rounded-[10px] bg-[var(--bg-card)] shadow-2xs"
+                    {recorder.recording ? (
+                      <>
+                        <Square className="w-3 h-3 fill-current" />
+                        <span className="tabular-nums">
+                          Recording · {formatAudioTime(recorder.seconds)} / 1:00 (Tap to stop)
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <Mic className="w-4 h-4 text-[var(--warm-accent)]" />
+                        <span>Record Voice Memo (1:00 max)</span>
+                      </>
+                    )}
+                  </motion.button>
+                  {recorder.error && (
+                    <p className="text-[12px] leading-snug text-[var(--warm-accent)] px-1">{recorder.error}</p>
+                  )}
+                  {recorder.recording && (
+                    <div className="h-1 w-full rounded-full bg-[var(--bg-secondary)] overflow-hidden">
+                      <div
+                        className="h-full bg-[var(--warm-accent)] rounded-full transition-all duration-300"
+                        style={{ width: `${Math.min(100, (recorder.seconds / MAX_VOICE_SEC) * 100)}%` }}
                       />
-                    )}
-                    {seg.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        <div className="overflow-y-auto no-scrollbar px-4 pb-7 space-y-3.5 safe-bottom">
-          {isVideoReply && context.replyingTo && (
-            <div className="ios-card rounded-[18px] p-3 flex items-start gap-2.5">
-              <CornerDownRight className="w-4 h-4 text-[var(--warm-accent)] mt-0.5 shrink-0" />
-              <div className="min-w-0">
-                <p className="text-[12px] font-semibold text-[var(--label-primary)]">
-                  Video reply to {context.replyingTo.authorName}
-                </p>
-                <p className="text-[12px] text-[var(--label-secondary)] truncate mt-0.5">
-                  &ldquo;{context.replyingTo.snippet}&rdquo;
-                </p>
-              </div>
-            </div>
-          )}
-
-          {/* TAB 1: TALK */}
-          {mode === 'discussion' && (
-            <div className="space-y-3">
-              <div className="ios-card rounded-[22px] p-4 space-y-3">
-                <div className="flex items-center gap-2 text-[12px] font-semibold text-[var(--warm-accent)]">
-                  <MessageSquareText className="w-4 h-4" />
-                  Talk · Text or Voice Memo
-                </div>
-                <textarea
-                  rows={4}
-                  value={text}
-                  onChange={(e) => setText(e.target.value)}
-                  placeholder="Write a thought, ask a question, or record a voice memo below..."
-                  className="w-full bg-transparent text-[16px] leading-relaxed text-[var(--label-primary)] placeholder:text-[var(--label-tertiary)] outline-none resize-none"
-                  autoFocus
-                />
-              </div>
-
-              <div className="ios-card rounded-[20px] p-3.5 space-y-2.5">
-                {voiceMemo ? (
-                  <>
-                    <div className="flex items-center justify-between gap-3">
-                      <AudioBubble
-                        audioUrl={voiceMemo.audioUrl}
-                        durationSec={voiceMemo.durationSec}
-                        bars={voiceMemo.bars.filter((_, i) => i % 2 === 0)}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          playSoftTap();
-                          URL.revokeObjectURL(voiceMemo.audioUrl);
-                          setVoiceMemo(null);
-                        }}
-                        aria-label="Remove voice memo"
-                        className="w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                    {!text.trim() && (
-                      <p className="text-[12px] leading-snug text-[var(--label-tertiary)] px-1">
-                        A caption is added after you post.
-                      </p>
-                    )}
-                  </>
-                ) : (
-                  <div className="space-y-2">
-                    <motion.button
-                      type="button"
-                      whileTap={{ scale: 0.97 }}
-                      onClick={toggleMemoRecord}
-                      className={`w-full h-10 rounded-full text-[13.5px] font-semibold flex items-center justify-center gap-2 cursor-pointer ${
-                        recorder.recording
-                          ? 'bg-[var(--warm-accent)] text-[var(--warm-accent-fg)]'
-                          : 'bg-[var(--bg-secondary)] text-[var(--label-primary)]'
-                      }`}
-                    >
-                      {recorder.recording ? (
-                        <>
-                          <Square className="w-3 h-3 fill-current" />
-                          <span className="tabular-nums">
-                            Recording · {formatAudioTime(recorder.seconds)} / 1:00 (Tap to stop)
-                          </span>
-                        </>
-                      ) : (
-                        <>
-                          <Mic className="w-4 h-4 text-[var(--warm-accent)]" />
-                          <span>Record Voice Memo (1:00 max)</span>
-                        </>
-                      )}
-                    </motion.button>
-                    {recorder.error && (
-                      <p className="text-[12px] leading-snug text-[var(--warm-accent)] px-1">{recorder.error}</p>
-                    )}
-                    {recorder.recording && (
-                      <div className="h-1 w-full rounded-full bg-[var(--bg-secondary)] overflow-hidden">
-                        <div
-                          className="h-full bg-[var(--warm-accent)] rounded-full transition-all duration-300"
-                          style={{ width: `${Math.min(100, (recorder.seconds / MAX_VOICE_SEC) * 100)}%` }}
-                        />
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          {(mode === 'photo' || isVideoMode) && (
-            <div className="rounded-[18px] p-3 flex items-start gap-2.5 border bg-[var(--sage-tint)] border-[var(--sage-accent)]/25">
-              <ShieldCheck className="w-4 h-4 text-[var(--sage-accent)] mt-0.5 shrink-0" />
-              <p className="text-[12.5px] leading-snug text-[var(--label-primary)]">
-                Only live camera captures, phone camera, or Bits exported media allowed.
-              </p>
-            </div>
-          )}
-
-          {/* TAB 2: PHOTO — the camera is open at once; a file can be uploaded instead */}
-          {mode === 'photo' && (
-            <>
-              <input
-                ref={photoCameraRef}
-                type="file"
-                accept="image/*"
-                capture="environment"
-                onChange={(e) => void handleLiveCamera(e, 'photo')}
-                className="hidden"
-              />
-              <input
-                ref={photoImportRef}
-                type="file"
-                accept="image/*"
-                onChange={(e) => void handleImport(e, 'photo')}
-                className="hidden"
-              />
-
-              {photo ? (
-                <div className="relative rounded-[22px] overflow-hidden aspect-[4/3] bg-[#141413] border border-[var(--separator)]">
-                  <img src={photo.url} alt="Your photo" className="w-full h-full object-cover" />
-                </div>
-              ) : (
-                <LiveCamera
-                  key="photo"
-                  mode="photo"
-                  busy={preparing}
-                  onCapture={handleInlineCapture}
-                  onOpenPhoneCamera={() => photoCameraRef.current?.click()}
-                />
-              )}
-
-              <CaptureButtons
-                label="Photo"
-                captured={photo !== null}
-                onRetake={() => setPhoto(null)}
-                onUpload={() => photoImportRef.current?.click()}
-              />
-
-              <div className="ios-card rounded-[18px] px-3.5 py-2.5 flex items-center gap-2">
-                <Camera className="w-4 h-4 text-[var(--label-tertiary)] shrink-0" />
-                <input
-                  type="text"
-                  value={caption}
-                  onChange={(e) => setCaption(e.target.value)}
-                  placeholder="Add a short note (optional)..."
-                  className="flex-1 bg-transparent text-[16px] text-[var(--label-primary)] placeholder:text-[var(--label-tertiary)] outline-none"
-                />
-              </div>
-            </>
-          )}
-
-          {/* TAB 3: VIDEO — the camera is open at once, then optionally the Video Studio */}
-          {isVideoMode && (
-            <>
-              <input
-                ref={videoCameraRef}
-                type="file"
-                accept="video/*"
-                capture="environment"
-                onChange={(e) => void handleLiveCamera(e, 'video')}
-                className="hidden"
-              />
-              <input
-                ref={videoImportRef}
-                type="file"
-                accept="video/*"
-                onChange={(e) => void handleImport(e, 'video')}
-                className="hidden"
-              />
-
-              {video ? (
-                <div className="relative rounded-[22px] overflow-hidden aspect-[4/3] bg-[#141413] border border-[var(--separator)]">
-                  <video
-                    key={video.videoUrl}
-                    src={video.videoUrl}
-                    poster={video.posterUrl || undefined}
-                    muted
-                    loop
-                    playsInline
-                    autoPlay
-                    className="w-full h-full object-cover"
-                  />
-                  {video.durationSec !== undefined && (
-                    <div className="absolute bottom-2.5 left-2.5 px-2.5 py-1 rounded-full bg-black/62 backdrop-blur-md text-white text-[11.5px] font-semibold tabular-nums">
-                      {formatAudioTime(video.durationSec)} / {formatAudioTime(MAX_VIDEO_SEC)}
                     </div>
                   )}
                 </div>
-              ) : (
-                <LiveCamera
-                  key="video"
-                  mode="video"
-                  busy={preparing}
-                  onCapture={handleInlineCapture}
-                  onOpenPhoneCamera={() => videoCameraRef.current?.click()}
-                />
               )}
-
-              <CaptureButtons
-                label="Video"
-                captured={video !== null}
-                onRetake={() => setVideo(null)}
-                onUpload={() => videoImportRef.current?.click()}
-              />
-
-              <div className="ios-card rounded-[18px] px-3.5 py-2.5">
-                <input
-                  type="text"
-                  value={caption}
-                  onChange={(e) => setCaption(e.target.value)}
-                  placeholder="Add a caption (optional)..."
-                  className="w-full bg-transparent text-[16px] text-[var(--label-primary)] placeholder:text-[var(--label-tertiary)] outline-none"
-                />
-              </div>
-
-              {/* Optional Step 2: Next → Full-Page Video Studio */}
-              <motion.button
-                type="button"
-                disabled={!video || posting}
-                whileTap={video ? { scale: 0.97 } : undefined}
-                onClick={handleEnterStudio}
-                className={`w-full h-12 rounded-full text-[14.5px] font-semibold flex items-center justify-center gap-2 shadow-sm ${
-                  video
-                    ? 'bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer'
-                    : 'bg-[var(--bg-tertiary)] text-[var(--label-tertiary)]'
-                }`}
-              >
-                <span>Next · Open Video Studio</span>
-                <ArrowRight className="w-4 h-4" />
-              </motion.button>
-            </>
-          )}
+            </div>
+          </div>
         </div>
       </motion.div>
-
-      <AnimatePresence>
-        {authModal && <AuthenticityModal state={authModal} onDismiss={() => setAuthModal(null)} />}
-      </AnimatePresence>
     </motion.div>
   );
 };
