@@ -127,6 +127,15 @@ describe('When the answer gets lost on its way and the app sends the same again'
       expect(await logIn('ben', 'From the tablet')).toBe(200);
     });
 
+    it('cannot undo a second change from the same device when it arrives late', async () => {
+      await change(w.ben).expect(200);
+      const second = { currentPassword: NEXT, newPassword: 'Even newer 1', attemptId: crypto.randomUUID() };
+      const { recoveryCode } = (await change(w.ben, second).expect(200)).body;
+      expect((await change(w.ben)).body).toEqual(wrong);
+      expect([await logIn('ben', NEXT), await logIn('ben', 'Even newer 1')]).toEqual([401, 200]);
+      expect(await recover('ben', recoveryCode)).toBe(200);
+    });
+
     it('helps nobody to guess', async () => {
       await unheard(w.ben, change);
       const tries = [];
