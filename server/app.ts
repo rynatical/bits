@@ -493,7 +493,8 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   // =========================================================================
   app.get('/sw.js', (_req, res) => {
     res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache');
+    // `private` because Cloudflare stores .js files and rewrites plain no-cache to max-age=4h.
+    res.setHeader('Cache-Control', 'private, no-cache');
     res.setHeader('Service-Worker-Allowed', '/');
     const swPath = path.join(publicDir, 'sw.js');
     if (fs.existsSync(swPath)) {
@@ -668,93 +669,80 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     return creator ? { id: creator.id, handle: creator.handle, displayName: creator.display_name } : null;
   }
 
+  /** Signup is invite-only: a live invite, or a waitlist claim token that still has referrals to claim. */
+  function mayRegister(inviteCode: string, waitlistClaimToken: string): boolean {
+    if (!db.prepare('SELECT 1 FROM users LIMIT 1').get()) return true; // the host's own first account
+    const invite = db
+      .prepare('SELECT 1 FROM nfc_invites WHERE code = ? AND expires_at >= ? AND uses < max_uses')
+      .get(inviteCode, Date.now());
+    if (invite) return true;
+    return Boolean(
+      db
+        .prepare('SELECT 1 FROM waitlist_referrals WHERE claim_token_hash = ?')
+        .get(hashSessionToken(waitlistClaimToken))
+    );
+  }
+
   /**
-   * Retroactively connects a newly registered/logged-in user with EVERY friend who tapped them in
-   * on the TestFlight waitlist (matched via Apple ID email or saved device claim token).
+   * Retroactively connects a newly registered user with the friends who tapped them in on the TestFlight
+   * waitlist. Only the claim token counts: an email address is not proof of who is signing up.
    */
   function claimWaitlistReferrals(
     joiningUserId: string,
     joiningDisplayName: string,
-    opts: { appleIdEmail?: string; waitlistClaimToken?: string }
+    waitlistClaimToken: string
   ): Array<{ id: string; handle: string; displayName: string }> {
-    const email = (opts.appleIdEmail ?? '').trim().toLowerCase();
-    const claimToken = (opts.waitlistClaimToken ?? '').trim();
-    if (!email && !claimToken) return [];
-
-    const matchedIds = new Set<string>();
-    if (email && EMAIL_RE.test(email)) {
-      const byEmail = db
-        .prepare('SELECT id, joined_user_id FROM waitlist_signups WHERE apple_id_email = ?')
-        .get(email) as { id: string; joined_user_id: string | null } | undefined;
-      if (byEmail && (!byEmail.joined_user_id || byEmail.joined_user_id === joiningUserId)) {
-        matchedIds.add(byEmail.id);
-      }
-    }
-    if (claimToken) {
-      const tokenHash = hashSessionToken(claimToken);
-      const byToken = db
-        .prepare('SELECT id, joined_user_id FROM waitlist_signups WHERE claim_token_hash = ?')
-        .get(tokenHash) as { id: string; joined_user_id: string | null } | undefined;
-      if (byToken && (!byToken.joined_user_id || byToken.joined_user_id === joiningUserId)) {
-        matchedIds.add(byToken.id);
-      }
-    }
-
-    if (matchedIds.size === 0) return [];
+    if (!waitlistClaimToken) return [];
+    const tokenHash = hashSessionToken(waitlistClaimToken);
+    const refs = db
+      .prepare('SELECT waitlist_id, inviter_user_id, met_context FROM waitlist_referrals WHERE claim_token_hash = ?')
+      .all(tokenHash) as Array<{ waitlist_id: string; inviter_user_id: string; met_context: string }>;
+    if (refs.length === 0) return [];
 
     const connectedFriends: Array<{ id: string; handle: string; displayName: string }> = [];
-    const seenInviters = new Set<string>();
     const now = Date.now();
 
-    for (const wlId of matchedIds) {
-      const refs = db
-        .prepare('SELECT inviter_user_id, met_context FROM waitlist_referrals WHERE waitlist_id = ?')
-        .all(wlId) as Array<{ inviter_user_id: string; met_context: string }>;
+    for (const ref of refs) {
+      const [a, b] = orderedPair(ref.inviter_user_id, joiningUserId);
+      const info = db
+        .prepare(
+          `INSERT INTO connections (user_a, user_b, met_via, met_context, created_at)
+           VALUES (?, ?, 'nfc', ?, ?)
+           ON CONFLICT(user_a, user_b) DO NOTHING`
+        )
+        .run(a, b, ref.met_context || 'Tapped in person via NFC (Waitlist)', now);
 
-      for (const ref of refs) {
-        if (ref.inviter_user_id === joiningUserId || seenInviters.has(ref.inviter_user_id)) continue;
-        seenInviters.add(ref.inviter_user_id);
-
-        const [a, b] = orderedPair(ref.inviter_user_id, joiningUserId);
-        const info = db
-          .prepare(
-            `INSERT INTO connections (user_a, user_b, met_via, met_context, created_at)
-             VALUES (?, ?, 'nfc', ?, ?)
-             ON CONFLICT(user_a, user_b) DO NOTHING`
-          )
-          .run(a, b, ref.met_context || 'Tapped in person via NFC (Waitlist)', now);
-
-        if (Number(info.changes) > 0) {
-          void push.notifyUser({
-            userId: ref.inviter_user_id,
-            kind: 'nfc_connect',
-            actorId: joiningUserId,
-            title: 'bits',
-            body: `${joiningDisplayName} joined bits from your earlier NFC tap!`,
-            url: '/',
-          });
-          bus.publish('circle.connected', { userA: a, userB: b });
-        }
-
-        const inviter = db
-          .prepare('SELECT id, handle, display_name FROM users WHERE id = ?')
-          .get(ref.inviter_user_id) as { id: string; handle: string; display_name: string } | undefined;
-        if (inviter) {
-          connectedFriends.push({
-            id: inviter.id,
-            handle: inviter.handle,
-            displayName: inviter.display_name,
-          });
-        }
+      if (Number(info.changes) > 0) {
+        void push.notifyUser({
+          userId: ref.inviter_user_id,
+          kind: 'nfc_connect',
+          actorId: joiningUserId,
+          title: 'bits',
+          body: `${joiningDisplayName} joined bits from your earlier NFC tap!`,
+          url: '/',
+        });
+        bus.publish('circle.connected', { userA: a, userB: b });
       }
 
-      db.prepare('UPDATE waitlist_signups SET status = ?, joined_user_id = ?, updated_at = ? WHERE id = ?').run(
-        'joined',
-        joiningUserId,
-        now,
-        wlId
-      );
+      const inviter = db
+        .prepare('SELECT id, handle, display_name FROM users WHERE id = ?')
+        .get(ref.inviter_user_id) as { id: string; handle: string; display_name: string } | undefined;
+      if (inviter) {
+        connectedFriends.push({
+          id: inviter.id,
+          handle: inviter.handle,
+          displayName: inviter.display_name,
+        });
+      }
     }
+
+    db.prepare('UPDATE waitlist_referrals SET claim_token_hash = NULL WHERE claim_token_hash = ?').run(tokenHash);
+    db.prepare('UPDATE waitlist_signups SET status = ?, joined_user_id = ?, updated_at = ? WHERE id = ?').run(
+      'joined',
+      joiningUserId,
+      now,
+      refs[0].waitlist_id
+    );
 
     return connectedFriends;
   }
@@ -770,7 +758,6 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     const displayName = String(req.body?.displayName ?? '').trim().slice(0, 40);
     const password = String(req.body?.password ?? '');
     const inviteCode = typeof req.body?.inviteCode === 'string' ? req.body.inviteCode.trim() : '';
-    const appleIdEmail = typeof req.body?.appleIdEmail === 'string' ? req.body.appleIdEmail.trim().toLowerCase() : '';
     const waitlistClaimToken =
       typeof req.body?.waitlistClaimToken === 'string' ? req.body.waitlistClaimToken.trim() : '';
 
@@ -784,6 +771,10 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     }
     if (password.length < 8 || password.length > 128) {
       res.status(400).json({ error: 'Password must be between 8 and 128 characters' });
+      return;
+    }
+    if (!mayRegister(inviteCode, waitlistClaimToken)) {
+      res.status(403).json({ error: 'bits is invite-only. Tap phones with a friend who is already here to join.' });
       return;
     }
 
@@ -815,10 +806,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     }
 
     const directConnected = inviteCode ? connectViaInviteCode(inviteCode, id, displayName) : null;
-    const retroactiveConnections = claimWaitlistReferrals(id, displayName, {
-      appleIdEmail,
-      waitlistClaimToken,
-    });
+    const retroactiveConnections = claimWaitlistReferrals(id, displayName, waitlistClaimToken);
     const connectedWith = directConnected ?? retroactiveConnections[0] ?? null;
     const session = createSession(db, id, String(req.headers['user-agent'] ?? 'Mobile').slice(0, 64));
     setSessionCookie(res, session.token, isSecureReq(req));
@@ -1113,24 +1101,35 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     }
 
     const now = Date.now();
-    const claimToken = crypto.randomBytes(24).toString('base64url');
-    const claimTokenHash = hashSessionToken(claimToken);
-
     const existing = db
       .prepare('SELECT id, display_name FROM waitlist_signups WHERE apple_id_email = ?')
       .get(appleIdEmail) as { id: string; display_name: string } | undefined;
 
+    // A phone that sends its earlier claim token keeps it, so it can collect several inviters. Anyone
+    // else submitting this email gets a new token that only covers the invite they present now.
+    const earlierToken =
+      typeof req.body?.waitlistClaimToken === 'string' ? req.body.waitlistClaimToken.trim() : '';
+    const samePhone = Boolean(
+      existing &&
+        db
+          .prepare('SELECT 1 FROM waitlist_referrals WHERE waitlist_id = ? AND claim_token_hash = ?')
+          .get(existing.id, hashSessionToken(earlierToken))
+    );
+    const claimToken = samePhone ? earlierToken : crypto.randomBytes(24).toString('base64url');
+    const claimTokenHash = hashSessionToken(claimToken);
+
     let waitlistId: string;
     if (existing) {
       waitlistId = existing.id;
-      db.prepare(
-        `UPDATE waitlist_signups
-         SET display_name = CASE WHEN ? != '' THEN ? ELSE display_name END,
-             device_type = ?,
-             claim_token_hash = ?,
-             updated_at = ?
-         WHERE id = ?`
-      ).run(displayName, displayName, deviceType, claimTokenHash, now, waitlistId);
+      if (inviter || samePhone) {
+        db.prepare(
+          `UPDATE waitlist_signups
+           SET display_name = CASE WHEN ? != '' THEN ? ELSE display_name END,
+               device_type = ?,
+               updated_at = ?
+           WHERE id = ?`
+        ).run(displayName, displayName, deviceType, now, waitlistId);
+      }
     } else {
       waitlistId = `wl_${crypto.randomBytes(8).toString('hex')}`;
       db.prepare(
@@ -1142,10 +1141,11 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
 
     if (inviter && inviteCode) {
       db.prepare(
-        `INSERT INTO waitlist_referrals (waitlist_id, inviter_user_id, invite_code, met_context, created_at)
-         VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(waitlist_id, inviter_user_id) DO NOTHING`
-      ).run(waitlistId, inviter.id, inviteCode, inviter.label, now);
+        `INSERT INTO waitlist_referrals
+         (waitlist_id, inviter_user_id, invite_code, met_context, created_at, claim_token_hash)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(waitlist_id, inviter_user_id) DO UPDATE SET claim_token_hash = excluded.claim_token_hash`
+      ).run(waitlistId, inviter.id, inviteCode, inviter.label, now, claimTokenHash);
     }
 
     res.status(201).json({

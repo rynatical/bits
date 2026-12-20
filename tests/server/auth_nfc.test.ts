@@ -4,6 +4,7 @@ import path from 'node:path';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createBitsServer, BitsServerInstance } from '../../server/app.ts';
+import { registerUnconnected } from './helpers.ts';
 
 describe('Auth, Recovery Code, Forgot Password & NFC Non-Account Onboarding', () => {
   let tmpDir: string;
@@ -169,10 +170,7 @@ describe('Auth, Recovery Code, Forgot Password & NFC Non-Account Onboarding', ()
       .expect(201);
     const ryanCookies = ryanReg.headers['set-cookie'];
 
-    const mayaReg = await request(srv.app)
-      .post('/api/auth/register')
-      .send({ handle: 'maya', displayName: 'Maya Lin', password: 'MayaPassword123!' })
-      .expect(201);
+    const mayaReg = await registerUnconnected(srv, { handle: 'maya', displayName: 'Maya Lin', password: 'MayaPassword123!' });
     const mayaCookies = mayaReg.headers['set-cookie'];
 
     const ryanInv = await request(srv.app)
@@ -216,6 +214,7 @@ describe('Auth, Recovery Code, Forgot Password & NFC Non-Account Onboarding', ()
         appleIdEmail: 'alex.test@icloud.com',
         deviceType: 'ios',
         inviteCode: mayaInv.body.invite.code,
+        waitlistClaimToken: wl1.body.claimToken,
       })
       .expect(201);
     expect(wl2.body.tappedInBy.handle).toBe('maya');
@@ -237,14 +236,14 @@ describe('Auth, Recovery Code, Forgot Password & NFC Non-Account Onboarding', ()
     expect(adminList.body.testFlightCsv).toContain('First Name,Last Name,Email');
     expect(adminList.body.testFlightCsv).toContain('"Alex","Rivera","alex.test@icloud.com"');
 
-    // Weeks later, Alex gets TestFlight and registers with their Apple ID email (NO inviteCode needed!)
+    // Weeks later, Alex gets TestFlight and registers with the claim token saved on their phone (NO inviteCode needed!)
     const alexReg = await request(srv.app)
       .post('/api/auth/register')
       .send({
         handle: 'alex',
         displayName: 'Alex Rivera',
         password: 'AlexPassword123!',
-        appleIdEmail: 'alex.test@icloud.com',
+        waitlistClaimToken: wl2.body.claimToken,
       })
       .expect(201);
     const alexCookies = alexReg.headers['set-cookie'];

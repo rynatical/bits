@@ -60,4 +60,4 @@ npx tsc --noEmit
 npx tsc -p tsconfig.server.json
 npm test
 ```
-All tests must pass (currently **52/52**). Never force-push `main`.
+All tests must pass (currently **60/60**). Never force-push `main`.

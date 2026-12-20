@@ -5,6 +5,7 @@ import path from 'node:path';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BitsServerInstance, createBitsServer } from '../../server/app.ts';
+import { registerUnconnected } from './helpers.ts';
 import { isBlockedPushIp } from '../../server/push.ts';
 
 function makeSignedFakeJpeg(): Buffer {
@@ -47,16 +48,10 @@ describe('Gauntlet Security & Persistence Regression Suite (C1-C5, H1-H7, M1-M5)
       .expect(201);
     ryanCookies = r1.headers['set-cookie'];
 
-    const r2 = await request(srv.app)
-      .post('/api/auth/register')
-      .send({ handle: 'maya', displayName: 'Maya', password: 'Password123!' })
-      .expect(201);
+    const r2 = await registerUnconnected(srv, { handle: 'maya', displayName: 'Maya', password: 'Password123!' });
     mayaCookies = r2.headers['set-cookie'];
 
-    const r3 = await request(srv.app)
-      .post('/api/auth/register')
-      .send({ handle: 'jordan', displayName: 'Jordan', password: 'Password123!' })
-      .expect(201);
+    const r3 = await registerUnconnected(srv, { handle: 'jordan', displayName: 'Jordan', password: 'Password123!' });
     jordanCookies = r3.headers['set-cookie'];
 
     // Connect Ryan <-> Maya and Maya <-> Jordan (NOT Ryan <-> Jordan)

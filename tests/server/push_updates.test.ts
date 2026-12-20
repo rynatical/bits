@@ -40,7 +40,7 @@ describe('GC Hub-Style Web Push, Notification Preferences & Graceful Updates', (
 
   it('serves /sw.js and /manifest.webmanifest without auth and with correct cache headers', async () => {
     const sw = await request(srv.app).get('/sw.js').expect(200);
-    expect(sw.headers['cache-control']).toContain('no-cache');
+    expect(sw.headers['cache-control']).toBe('private, no-cache'); // private: CDNs must not store it
     expect(sw.headers['service-worker-allowed']).toBe('/');
     expect(sw.text).toContain('skipWaiting');
     expect(sw.text).toContain('notificationclick');

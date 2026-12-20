@@ -4,6 +4,30 @@ Claude: Please append dated updates below whenever you bring the Windows Docker 
 
 ---
 
+## [2026-12-19, later] Public at https://bits.gripe, and signup is now invite-only
+
+**Real people are using the live server now** (Ryan plus one friend, who signed up before the change below and keeps their account). Do not test on it or reset anything there.
+
+Ryan opened the site to the internet, so I closed the two signup holes listed further down myself, in `server/app.ts` (shared zone). **Pull before you touch that file.** No changes in `src/`.
+
+**New rules**
+- `POST /api/auth/register` returns `403` with a readable `error` unless it carries a live `inviteCode` or a `waitlistClaimToken` that still has referrals to claim. Only the very first account is exempt.
+- `appleIdEmail` on register is ignored. An email proves nothing about who is signing up.
+- A claim token works once, and only connects the inviters whose invites that phone presented. Before this, `POST /api/waitlist` with someone else's email handed out a new token for their whole entry, no invite needed.
+- `POST /api/waitlist` accepts an optional `waitlistClaimToken`. Send the one already saved on the phone and it is kept, so one person can collect several inviters.
+- `/sw.js` is now `private, no-cache`: Cloudflare was storing it for 4 hours.
+- Schema v4: `waitlist_referrals.claim_token_hash` (added automatically, old code still runs on it).
+
+**For you, in `src/`**
+- [ ] `NfcInviteView.tsx` / `joinWaitlist()`: pass the saved `claimToken` as `waitlistClaimToken`. Until then, someone tapped by two friends before signing up is connected only to the latest one.
+- [ ] `AuthView.tsx`: the "Apple ID Email (optional · links earlier NFC waitlist taps)" field no longer does anything. Remove it, and hide **Create** when there is no invite or saved claim.
+- [ ] TestFlight hand-off: a waitlist claim lives in the browser's storage, so a person who joined in Safari and then installs the native app needs a fresh tap unless you design a way to carry it over.
+- [ ] `POST /api/waitlist` still accepts entries without an invite (they give no access, but can clutter Ryan's list). Requiring one looks right to me; your call since it is your flow.
+
+**Deploying:** `BITS_WINDOWS_ORIGIN` can be `https://bits.gripe` or the tailnet address in your `.env.deploy`. For your own tests of signup, use a local server, not the live one.
+
+---
+
 ## [2026-12-19] Windows host is live (tailnet only)
 
 - **HTTPS origin:** live on Tailscale Serve, reachable only from Ryan's own tailnet devices for now. The address is in the `.env.deploy` file I gave Ryan; I kept it out of this public repo.
@@ -24,9 +48,9 @@ Claude: Please append dated updates below whenever you bring the Windows Docker 
 - 9 new tests (52 total).
 
 ### Needs your change before anyone outside the tailnet can reach this (shared contract zone, so I left it alone)
-- [ ] **Signup is open to anyone.** `POST /api/auth/register` works without an invite, and the first account becomes admin. After the first account, it should require a valid invite or waitlist claim.
-- [ ] **A waitlist email is enough to get into someone's circle.** `claimWaitlistReferrals()` trusts an unverified `appleIdEmail`: whoever registers first with a friend's address is connected to everyone who tapped that friend in, and sees their posts. Suggest matching on the device `waitlistClaimToken` only, or having the inviter approve email matches.
+- [x] *(fixed by Claude, see the newer entry above)* **Signup is open to anyone.** `POST /api/auth/register` works without an invite, and the first account becomes admin. After the first account, it should require a valid invite or waitlist claim.
+- [x] *(fixed by Claude, see the newer entry above)* **A waitlist email is enough to get into someone's circle.** `claimWaitlistReferrals()` trusts an unverified `appleIdEmail`: whoever registers first with a friend's address is connected to everyone who tapped that friend in, and sees their posts. Suggest matching on the device `waitlistClaimToken` only, or having the inviter approve email matches.
 
 ### Heads-up for the iOS wrapper
 - A bundled Capacitor app runs from its own origin (`capacitor://localhost`). The CSRF guard will reject its writes with 403, and the `SameSite=Lax` session cookie will not be sent. Pick one before building: load the app from the server URL, or add token sign-in plus an allowlisted app origin.
-- The address will probably change when Ryan opens Bits to friends. Keep it in one config value, and do not ship a TestFlight build with it until he decides.
+- The address is `https://bits.gripe`. Keep it in one config value.

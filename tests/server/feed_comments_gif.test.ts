@@ -4,6 +4,7 @@ import path from 'node:path';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createBitsServer, BitsServerInstance } from '../../server/app.ts';
+import { registerUnconnected } from './helpers.ts';
 
 function makeSignedFakeJpeg(): Buffer {
   // Minimal JPEG SOI + COM marker containing BITS_VERIFIED_V1 + EOI
@@ -39,17 +40,11 @@ describe('Feed, Lazy Comments, @Mentions, GIF Allowlist, Video Reply Privacy & M
       .expect(201);
     ryanCookies = r1.headers['set-cookie'];
 
-    const r2 = await request(srv.app)
-      .post('/api/auth/register')
-      .send({ handle: 'maya', displayName: 'Maya Lin', password: 'Password123!' })
-      .expect(201);
+    const r2 = await registerUnconnected(srv, { handle: 'maya', displayName: 'Maya Lin', password: 'Password123!' });
     mayaCookies = r2.headers['set-cookie'];
     mayaId = r2.body.user.id;
 
-    const r3 = await request(srv.app)
-      .post('/api/auth/register')
-      .send({ handle: 'jordan', displayName: 'Jordan Outside', password: 'Password123!' })
-      .expect(201);
+    const r3 = await registerUnconnected(srv, { handle: 'jordan', displayName: 'Jordan Outside', password: 'Password123!' });
     strangerCookies = r3.headers['set-cookie'];
     strangerId = r3.body.user.id;
 

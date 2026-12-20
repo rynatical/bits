@@ -232,11 +232,19 @@ export function openBitsDatabase(dataDir: string): DatabaseSync {
       invite_code TEXT NOT NULL,
       met_context TEXT NOT NULL DEFAULT 'Tapped in person via NFC',
       created_at INTEGER NOT NULL,
+      claim_token_hash TEXT, -- held by the phone that presented this inviter's invite; NULL once used
       PRIMARY KEY (waitlist_id, inviter_user_id)
     );
   `);
 
-  db.exec('PRAGMA user_version = 3;');
+  const referralColumns = db.prepare("SELECT name FROM pragma_table_info('waitlist_referrals')").all() as {
+    name: string;
+  }[];
+  if (!referralColumns.some((c) => c.name === 'claim_token_hash')) {
+    db.exec('ALTER TABLE waitlist_referrals ADD COLUMN claim_token_hash TEXT;');
+  }
+
+  db.exec('PRAGMA user_version = 4;');
   return db;
 }
 
