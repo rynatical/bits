@@ -20,7 +20,7 @@ import { ApiUser, apiUserToFriend, bitsApi, BitsApiError } from './api/client';
 import { UnreadDot } from './components/ActivitySheet';
 import { AuthView } from './components/AuthView';
 import { BitsWordmark } from './components/BitsLogos';
-import { NewComment } from './components/CommentsSheet';
+import { DiscardDialog, Question } from './components/DiscardDialog';
 import {
   AccountSheet,
   ActivitySheet,
@@ -41,6 +41,7 @@ import {
 import { LandingPage } from './components/LandingPage';
 import { MobileShell } from './components/MobileShell';
 import { NfcInviteView } from './components/NfcInviteView';
+import { NoticeBar } from './components/NoticeBar';
 import { PullToRefresh, RefreshTitle } from './components/PullToRefresh';
 import { StudioEdits } from './components/VideoStudioPage';
 import {
@@ -70,7 +71,8 @@ import { playDetentClick, playSoftTap } from './utils/sound';
 import { useAppearance } from './utils/useAppearance';
 import { readWaitlistClaim } from './utils/waitlistClaim';
 import { CapturedVideo } from './utils/captureFile';
-import { clearDrafts } from './utils/drafts';
+import { CommentOutbox, useNotice } from './utils/commentOutbox';
+import { clearDrafts, getDraft, openDrafts } from './utils/drafts';
 import { withoutComments } from './utils/sentPost';
 import { freshPosts, freshPrompt } from './utils/timeLabels';
 import { uploadLocalMediaIfNeeded } from './utils/uploadMedia';
@@ -264,6 +266,10 @@ export function App() {
   const [composeContext, setComposeContext] = useState<ComposeContext | null>(null);
   const [studioSession, setStudioSession] = useState<StudioSession | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  /** Asked over everything, before something is lost */
+  const [question, setQuestion] = useState<Question | null>(null);
+  const [outbox] = useState(() => new CommentOutbox());
+  const notice = useNotice(outbox, commentsPostId);
   // One for all: only one of the sheets that send something is open
   const { status: sendStatus, send, forget } = useSend();
 
@@ -316,6 +322,9 @@ export function App() {
       const post = openedPostsRef.current[id] ?? postsRef.current.find((p) => p.id === id);
       return post !== undefined && isKnown(post);
     };
+    for (const post of [...postsRef.current, ...Object.values(openedPostsRef.current)]) {
+      if (post && !isKnown(post)) outbox.postGone(post.id);
+    }
     setPosts((prev) => prev.filter(isKnown).map(withoutThem));
     setOpenedPosts((prev) =>
       Object.fromEntries(Object.entries(prev).map(([id, p]) => [id, p && isKnown(p) ? withoutThem(p) : null]))
@@ -333,7 +342,7 @@ export function App() {
             .map((r) => ({ ...r, visualReplies: r.visualReplies.filter(isKnown) })),
         }
     );
-  }, []);
+  }, [outbox]);
 
   const loadCircle = useCallback(async (user: ApiUser) => {
     const { friends: circle } = await bitsApi.getCircle();
@@ -404,11 +413,12 @@ export function App() {
   }, []);
 
   const removePost = useCallback((id: string) => {
+    outbox.postGone(id);
     setPosts((prev) => prev.filter((p) => p.id !== id));
     setOpenedPosts((prev) => ({ ...prev, [id]: null }));
     setPushedScreens((prev) => (prev.some((s) => s.postId === id) ? prev.filter((s) => s.postId !== id) : prev));
     setCommentsPostId((prev) => (prev === id ? null : prev));
-  }, []);
+  }, [outbox]);
 
   /** Fetches one post again, and its comments while they are open. */
   const reloadPost = useCallback(
@@ -420,13 +430,14 @@ export function App() {
         if (noAccess(err)) removePost(id);
         throw err;
       });
+      if (open) outbox.saw(id, open.comments);
       changePost(id, (p) => ({
         ...post,
         replies: open?.comments ?? p.replies,
         commentsLoaded: open ? true : p.commentsLoaded,
       }));
     },
-    [changePost, removePost]
+    [changePost, outbox, removePost]
   );
 
   const refreshAll = useCallback(
@@ -439,6 +450,8 @@ export function App() {
 
   const hydrateUserData = useCallback(
     async (user: ApiUser) => {
+      openDrafts(user.id);
+      outbox.open(user.id);
       const [page, { prefs }] = await Promise.all([
         bitsApi.getFeed(null, FEED_PAGE),
         bitsApi.getNotifPrefs(),
@@ -449,7 +462,7 @@ export function App() {
       setNotifPrefs(prefs);
       lastRefreshRef.current = Date.now();
     },
-    [loadCircle, loadPrompt, applyNewestPage]
+    [loadCircle, loadPrompt, applyNewestPage, outbox]
   );
 
   useEffect(() => void registerBitsServiceWorker(), []);
@@ -479,6 +492,7 @@ export function App() {
             }),
         ]);
         if (user) await hydrateUserData(user);
+        else clearDrafts(); // signed out while the app was closed
         if (!active) return;
         setFirstAccount(health?.firstAccount === true);
         setWritesCaptions(health?.writesCaptions === true);
@@ -514,7 +528,9 @@ export function App() {
   // Fixes H-P2-5: completely clear all user-scoped in-memory state on logout so zero data flashes to next user!
   const endSession = useCallback(() => {
     getMediaCache().clearAll();
+    outbox.clear();
     clearDrafts();
+    setQuestion(null);
     liveCursorRef.current = null;
     prevSlideRef.current = 0;
     setCurrentUser(null);
@@ -547,7 +563,7 @@ export function App() {
     setStudioSession(null);
     setUnauthedScreen('auth');
     setAuthInitialMode('login');
-  }, [forget]);
+  }, [forget, outbox]);
 
   // GC Hub-style background /api/live poller for graceful update & version-change detection
   useEffect(() => {
@@ -603,6 +619,7 @@ export function App() {
             showToast('Daily Prompt · 10 minutes to answer');
           } else if (happened.has('prompt.answers')) await loadPrompt();
         }
+        if (outbox.hasQuestions()) void outbox.check();
         // Only now: after a failed request the same events are handled again
         liveCursorRef.current = { bootId: res.bootId, seq: res.seq, version: res.version };
         // Last, because it starts this effect over: any earlier, and while a request above keeps failing
@@ -635,7 +652,7 @@ export function App() {
       if (timer) window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [currentUser, loadCircle, loadPrompt, checkForNewBits, refreshAll, reloadPost, removePost, endSession, showToast]);
+  }, [currentUser, loadCircle, loadPrompt, checkForNewBits, refreshAll, reloadPost, removePost, endSession, showToast, outbox]);
 
   // Once the 10 minutes are up the answers open for everybody, also while the app stays open
   const lockedUntil = dailyPrompt?.locked ? promptExpiresAt : null;
@@ -858,6 +875,7 @@ export function App() {
     }
     try {
       const { comments } = await bitsApi.getComments(post.id);
+      outbox.saw(post.id, comments);
       changePost(post.id, (p) => ({
         ...p,
         replies: comments,
@@ -869,27 +887,23 @@ export function App() {
     } finally {
       if (isOpen()) setCommentsLoading(false);
     }
-  }, [changePost]);
+  }, [changePost, outbox]);
 
-  const handleAddFeedReply = async (postId: string, { job, ...comment }: NewComment) => {
-    const audio = await job.once(`audio ${comment.audioUrl}`, () =>
-      uploadLocalMediaIfNeeded(comment.audioUrl, 'audio', undefined, job.onProgress)
-    );
-    const res = await bitsApi.addComment(postId, {
-      type: comment.type,
-      text: comment.text,
-      replyToCommentId: comment.answersCommentId,
-      audioKey: audio.mediaKey,
-      audioDurationSec: comment.audioDurationSec,
-      audioBars: comment.audioBars,
-      gif: comment.gif,
-      clientId: job.clientId,
-    });
-    changePost(postId, (p) =>
-      p.replies.some((r) => r.id === res.comment.id) // the live update was faster
-        ? p
-        : { ...p, replies: [...p.replies, res.comment], commentCount: (p.commentCount ?? p.replies.length) + 1 }
-    );
+  outbox.events = {
+    listed: (postId, comments) =>
+      changePost(postId, (p) => ({ ...p, replies: comments, commentCount: comments.length, commentsLoaded: true })),
+    posted: (postId, comment, { name, standsAlone }) => {
+      changePost(postId, (p) => {
+        if (!p.commentsLoaded || p.replies.some((r) => r.id === comment.id)) return p; // the live update was faster
+        const replies = [...p.replies, comment];
+        return { ...p, replies, commentCount: Math.max(p.commentCount ?? 0, replies.length) };
+      });
+      if (standsAlone) showToast('The comment you answered was just deleted, so yours stands on its own.');
+      else if (commentsPostId !== postId) showToast(`Your ${name} is posted`);
+      if (commentsPostId !== postId) reloadPost(postId).catch(() => {}); // how many there are now
+    },
+    deleted: (postId, commentId) => handleCommentDeleted(postId, commentId),
+    gone: removePost,
   };
 
   const handleCommentDeleted = (postId: string, commentId: string, commentCount?: number) =>
@@ -1133,7 +1147,7 @@ export function App() {
           if (!friendsMapRef.current[post.authorId]) await loadCircle(user); // a new friend
           if (!isLatest()) return;
           openPost(withoutComments(post), false, true);
-          if (link.commentId) void handleOpenComments(post, link.commentId);
+          if (link.commentId || link.comments) void handleOpenComments(post, link.commentId);
         } else if (link.kind === 'friend') {
           const isKnown = friendsMapRef.current[link.friendId] || (await loadCircle(user)).has(link.friendId);
           if (!isLatest()) return;
@@ -1172,6 +1186,15 @@ export function App() {
     setWanted(null);
     void show(wanted, currentUser);
   }, [wanted, currentUser, booting, nfcInviteCode, show]);
+
+  /** Back to the words or the recording that could not be posted, also without a connection. */
+  const openUnsent = async (postId: string) => {
+    const known = postsRef.current.find((p) => p.id === postId) ?? openedPostsRef.current[postId];
+    if (!known) return setWanted({ link: { kind: 'post', postId, comments: true } });
+    if (!(await closeSheets())) return;
+    openPost(known);
+    void handleOpenComments(known);
+  };
 
   const openPromptViewer = () => {
     playSoftTap();
@@ -1307,7 +1330,24 @@ export function App() {
     );
   };
 
-  const handleLogout = async () => {
+  const handleLogout = () => {
+    const comments = outbox.count();
+    const lost = [
+      comments > 0 && `${comments} ${comments === 1 ? "comment isn't" : "comments aren't"} posted yet`,
+      getDraft('profile') !== undefined && "the changes to your profile aren't saved",
+    ].filter(Boolean);
+    if (lost.length === 0) return void signOut();
+    const text = `${lost.join(', and ')}. Signing out throws that away.`;
+    setQuestion({
+      title: 'Sign out?',
+      text: text[0].toUpperCase() + text.slice(1),
+      confirmLabel: 'Sign out',
+      cancelLabel: 'Stay signed in',
+      onConfirm: () => void signOut(),
+    });
+  };
+
+  const signOut = async () => {
     try {
       // Whoever holds this phone next must not see this account's notifications
       if (currentUser) await rememberPushBeforeSignOut(currentUser.id);
@@ -1318,6 +1358,21 @@ export function App() {
     } catch (err) {
       showToast(messageOf(err)); // still signed in: the server never heard about it
     }
+  };
+
+  /** The new version of bits. Words are kept on the phone meanwhile, a recording can't be. */
+  const loadNewVersion = () => {
+    if (!outbox.hasRecording()) return window.location.reload();
+    setQuestion({
+      title: 'Reload now?',
+      text: "Your voice comment isn't posted yet, and reloading throws it away.",
+      confirmLabel: 'Reload',
+      cancelLabel: 'Not now',
+      onConfirm: () => {
+        outbox.forgetRecordings();
+        window.location.reload();
+      },
+    });
   };
 
   // Fixes F10: resolve comments for BOTH feed posts AND posts opened on their own!
@@ -1350,22 +1405,31 @@ export function App() {
 
   // Over everything, sheets and the sign-in screen included. Solid, as it may lie on a picture or on text
   const toastLayer = createPortal(
-    <AnimatePresence>
-      {toast && (
-        <motion.div
-          initial={{ opacity: 0, y: -18, scale: 0.92 }}
-          animate={{ opacity: 1, y: 0, scale: 1 }}
-          exit={{ opacity: 0, y: -14, scale: 0.94 }}
-          transition={{ type: 'spring', stiffness: 460, damping: 32 }}
-          role="status"
-          className="pointer-events-none fixed top-14 inset-x-0 mx-auto w-full max-w-app px-4 z-[90] flex justify-center safe-top"
-        >
-          <div className="rounded-[20px] bg-[var(--bg-card)] border border-[var(--separator)] shadow-[var(--shadow-float)] px-4 py-2 text-[13px] font-semibold text-[var(--label-primary)] text-center max-w-[330px]">
+    <div className="pointer-events-none fixed top-14 inset-x-0 mx-auto w-full max-w-app px-4 z-[90] flex flex-col items-center gap-2 safe-top">
+      <AnimatePresence>
+        {toast && (
+          <motion.div
+            key="toast"
+            initial={{ opacity: 0, y: -18, scale: 0.92 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -14, scale: 0.94 }}
+            transition={{ type: 'spring', stiffness: 460, damping: 32 }}
+            role="status"
+            className="rounded-[20px] bg-[var(--bg-card)] border border-[var(--separator)] shadow-[var(--shadow-float)] px-4 py-2 text-[13px] font-semibold text-[var(--label-primary)] text-center max-w-[330px]"
+          >
             {toast}
-          </div>
-        </motion.div>
-      )}
-    </AnimatePresence>,
+          </motion.div>
+        )}
+        {notice && currentUser && (
+          <NoticeBar
+            key={notice.id}
+            text={notice.text}
+            onOpen={notice.postId ? () => void openUnsent(notice.postId!) : undefined}
+            onDismiss={() => outbox.dismiss(notice)}
+          />
+        )}
+      </AnimatePresence>
+    </div>,
     document.body
   );
 
@@ -1569,7 +1633,7 @@ export function App() {
                     initial={{ opacity: 0, y: -16 }}
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: -16 }}
-                    onClick={() => (updateReady ? window.location.reload() : void showNewBits())}
+                    onClick={() => (updateReady ? loadNewVersion() : void showNewBits())}
                     className="absolute top-14 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] text-[12px] font-bold flex items-center gap-1.5 shadow-lg cursor-pointer"
                   >
                     {updateReady ? <RefreshCw className="w-3.5 h-3.5" /> : <ArrowUp className="w-3.5 h-3.5" />}
@@ -1963,7 +2027,7 @@ export function App() {
             <CommentsSheet
               key={commentsOpening.key}
               postId={activeCommentsPost.id}
-              draftKey={activeCommentsPost.id}
+              outbox={outbox}
               authorFirstName={
                 activeCommentsAuthor?.isYou ? 'your' : activeCommentsAuthor?.firstName ?? 'your friend'
               }
@@ -1978,7 +2042,6 @@ export function App() {
               allowVideoReply
               onClose={() => setCommentsPostId(null)}
               onSelectFriend={handleSelectFriend}
-              onAddReply={(comment) => handleAddFeedReply(activeCommentsPost.id, comment)}
               onDeleted={(id, count) => handleCommentDeleted(activeCommentsPost.id, id, count)}
               onStartVideoReply={() =>
                 setComposeContext({
@@ -2018,7 +2081,7 @@ export function App() {
               onClose={() => setShowSettingsSheet(false)}
               onChooseAppearance={chooseAppearance}
               onExportAllData={() => void handleExportAllData()}
-              onLogout={() => void handleLogout()}
+              onLogout={handleLogout}
               onShowToast={showToast}
             />
           )}
@@ -2032,6 +2095,7 @@ export function App() {
               onClose={() => setMenu(null)}
               onEdited={handlePostEdited}
               onDeleted={(id) => {
+                outbox.postGone(id, true);
                 removePost(id);
                 showToast('Deleted');
               }}
@@ -2090,6 +2154,20 @@ export function App() {
                 forget();
                 setStudioSession({ ...init });
               }}
+            />
+          )}
+        </AnimatePresence>
+
+        <AnimatePresence>
+          {question && (
+            <DiscardDialog
+              key="question"
+              {...question}
+              onConfirm={() => {
+                setQuestion(null);
+                question.onConfirm();
+              }}
+              onCancel={() => setQuestion(null)}
             />
           )}
         </AnimatePresence>
