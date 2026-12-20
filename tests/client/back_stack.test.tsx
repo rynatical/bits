@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React, { useState } from 'react';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MotionGlobalConfig } from 'framer-motion';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { useAskBeforeLeaving } from '../../src/components/DiscardDialog.tsx';
@@ -10,21 +10,23 @@ import { BackLayer, closeSheets, settleAddress, useBackLayer } from '../../src/u
 beforeAll(() => void (MotionGlobalConfig.skipAnimations = true));
 afterAll(() => void (MotionGlobalConfig.skipAnimations = false));
 
-const settled = () => act(() => new Promise((r) => setTimeout(r, 60)));
-/** React holds changes back until `act` ends, so something with several steps needs several. */
-const allSettled = async () => {
-  for (let i = 0; i < 4; i++) await settled();
-};
-/** What Android's back button and the back swipe do. */
-const goBack = async () => {
-  window.history.back();
-  await settled();
-};
 const depth = () => window.history.state?.bits ?? 0;
 const address = () => window.location.pathname + window.location.search;
-const tap = async (name: string) => {
+/** Until the browser's history has one step for each thing that is open. However long that takes. */
+const openAre = (count: number) => waitFor(() => expect(depth()).toBe(count), { timeout: 4000 });
+const stepped = () => new Promise((resolve) => window.addEventListener('popstate', resolve, { once: true }));
+/** What Android's back button and the back swipe do. `left` is how many things are open after it. */
+const goBack = async (left: number) => {
+  await act(async () => {
+    const arrived = stepped();
+    window.history.back();
+    await arrived;
+  });
+  await openAre(left);
+};
+const tap = async (name: string, open: number) => {
   fireEvent.click(screen.getByRole('button', { name }));
-  await settled();
+  await openAre(open);
 };
 
 const Draft: React.FC<{ onClose: () => void }> = ({ onClose }) => {
@@ -67,64 +69,70 @@ const Demo: React.FC = () => {
 
 afterEach(async () => {
   cleanup();
-  await settled();
-  expect(depth()).toBe(0); // nothing may stay behind for the next one
+  await openAre(0); // nothing may stay behind for the next one
 });
 
 describe('going back', () => {
   it('closes what lies on top, one at a time, and the address follows', async () => {
     render(<Demo />);
-    await tap('open post');
+    await tap('open post', 1);
     expect(address()).toBe('/post/p1');
-    await tap('open sheet');
-    expect(depth()).toBe(2);
+    await tap('open sheet', 2);
     expect(address()).toBe('/post/p1');
 
-    await goBack();
+    await goBack(1);
     expect(screen.queryByText('words')).toBeNull();
     expect(screen.getByText('The post')).toBeInTheDocument();
-    await goBack();
+    await goBack(0);
     expect(screen.queryByText('The post')).toBeNull();
-    expect(address()).toBe('/');
-    expect(depth()).toBe(0); // so the next step back leaves the app
+    expect(address()).toBe('/'); // no step is left, so the next one leaves the app
   });
 
   it('leaves no steps behind when something is closed with its own button', async () => {
     render(<Demo />);
-    await tap('open post');
-    await tap('open sheet');
-    await tap('Close');
-    expect(depth()).toBe(1);
-    await goBack();
+    await tap('open post', 1);
+    await tap('open sheet', 2);
+    await tap('Close', 1);
+    await goBack(0);
     expect(screen.queryByText('The post')).toBeNull();
-    expect(depth()).toBe(0);
+  });
+
+  it('does not lose a step back that comes while a closed sheet is still being taken out', async () => {
+    render(<Demo />);
+    await tap('open post', 1);
+    await tap('open sheet', 2);
+    // Chrome makes one jump out of two steps that come right after each other
+    const go = vi.spyOn(window.history, 'go').mockImplementationOnce(() => {
+      go.mockRestore();
+      window.history.go(-2);
+    });
+    await tap('Close', 0);
+    expect(screen.queryByText('words')).toBeNull();
+    expect(screen.queryByText('The post')).toBeNull();
+    expect(address()).toBe('/');
   });
 
   it('asks before something unsaved is lost, and a second step back keeps it', async () => {
     render(<Demo />);
-    await tap('open draft');
-    await goBack();
+    await tap('open draft', 1);
+    await goBack(2);
     expect(screen.getByText('A draft')).toBeInTheDocument();
     expect(screen.getByText('Not sent yet.')).toBeInTheDocument();
-    await goBack();
+    await goBack(1);
     expect(screen.queryByText('Not sent yet.')).toBeNull();
     expect(screen.getByText('A draft')).toBeInTheDocument();
-    expect(depth()).toBe(1);
-    await goBack();
-    await tap('Discard');
+    await goBack(2);
+    await tap('Discard', 0);
     expect(screen.queryByText('A draft')).toBeNull();
-    expect(depth()).toBe(0);
   });
 
   it('takes one step for one sheet that makes way for another', async () => {
     render(<Demo />);
-    await tap('open post');
-    await tap('open sheet');
-    await tap('swap');
-    expect(depth()).toBe(2);
+    await tap('open post', 1);
+    await tap('open sheet', 2);
+    await tap('swap', 2);
     expect(screen.queryByText('words')).toBeNull();
-    await tap('open sheet');
-    expect(depth()).toBe(3);
+    await tap('open sheet', 3);
   });
 
   it('goes from a page inside a sheet to its first page, and only then closes it', async () => {
@@ -142,15 +150,15 @@ describe('going back', () => {
       );
     };
     render(<Pages />);
-    await tap('open');
-    await tap('further');
+    await tap('open', 1);
+    await tap('further', 2);
     const pushes = vi.spyOn(window.history, 'pushState');
-    await goBack();
+    await goBack(1);
     expect(screen.getByRole('dialog', { name: 'First' })).toBeInTheDocument();
     // Chrome skips pages that were added without a tap, and a second step back would leave the app
     expect(pushes).not.toHaveBeenCalled();
     pushes.mockRestore();
-    await goBack();
+    await goBack(0);
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
@@ -169,10 +177,10 @@ describe('going back', () => {
       return open ? <Outer onClose={() => setOpen(false)} /> : <button onClick={() => setOpen(true)}>open both</button>;
     };
     render(<Both />);
-    await tap('open both');
-    await goBack();
+    await tap('open both', 2);
+    await goBack(1);
     expect(screen.getByText('Only the outer one')).toBeInTheDocument();
-    await goBack();
+    await goBack(0);
     expect(screen.getByRole('button', { name: 'open both' })).toBeInTheDocument();
   });
 
@@ -180,30 +188,27 @@ describe('going back', () => {
     window.history.pushState({ bits: 1 }, '', '/friend/f1');
     window.history.pushState({ bits: 2 }, '', '/post/p1');
     render(<Demo />);
-    await tap('open post');
-    expect(depth()).toBe(1);
-    expect(address()).toBe('/post/p1');
-    await goBack();
+    await tap('open post', 1);
+    await waitFor(() => expect(address()).toBe('/post/p1'));
+    await goBack(0);
     expect(address()).toBe('/');
   });
 
   it('shows the address of the feed when there was nothing to open', async () => {
     window.history.replaceState(null, '', '/post/gone');
     settleAddress();
-    await settled();
-    expect(address()).toBe('/');
+    await waitFor(() => expect(address()).toBe('/'));
   });
 });
 
 describe('making room for what a notification opens', () => {
   it('closes the sheets and leaves the screens under them', async () => {
     render(<Demo />);
-    await tap('open post');
-    await tap('open sheet');
+    await tap('open post', 1);
+    await tap('open sheet', 2);
     let done: boolean | undefined;
     void closeSheets().then((closed) => (done = closed));
-    await allSettled();
-    expect(done).toBe(true);
+    await waitFor(() => expect(done).toBe(true));
     expect(screen.queryByText('words')).toBeNull();
     expect(screen.getByText('The post')).toBeInTheDocument();
   });
@@ -213,15 +218,14 @@ describe('making room for what a notification opens', () => {
     ['Discard', true],
   ])('asks first when something is unsaved: "%s"', async (answer, closes) => {
     render(<Demo />);
-    await tap('open draft');
-    await tap('open sheet');
+    await tap('open draft', 1);
+    await tap('open sheet', 2);
     let done: boolean | undefined;
     void closeSheets().then((closed) => (done = closed));
-    await allSettled();
+    expect(await screen.findByText('Not sent yet.')).toBeInTheDocument();
     expect(done).toBeUndefined();
-    await tap(answer);
-    await allSettled();
-    expect(done).toBe(closes);
+    await tap(answer, closes ? 0 : 1);
+    await waitFor(() => expect(done).toBe(closes));
     expect(screen.queryByText('A draft') === null).toBe(closes);
   });
 });
