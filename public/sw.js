@@ -17,7 +17,7 @@ const NO_CONNECTION_PAGE = `<!doctype html><html lang="en"><head><meta charset="
 body{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;
 background:var(--bg);color:var(--ink);font:16px/1.45 -apple-system,system-ui,sans-serif;text-align:center}
 h1{font-size:21px;margin:0}p{margin:0;max-width:270px;color:var(--soft)}
-button{margin-top:14px;height:46px;padding:0 24px;border:0;border-radius:23px;background:var(--ink);color:var(--bg);font:600 15px/1 inherit}
+button{margin-top:14px;height:46px;padding:0 24px;border:0;border-radius:23px;background:var(--ink);color:var(--bg);font:inherit;font-weight:600}
 </style></head><body><h1>No connection</h1><p>bits can't be reached. Check your internet and try again.</p>
 <button onclick="location.reload()">Try again</button>
 <script>addEventListener('online',()=>location.reload())</script></body></html>`;

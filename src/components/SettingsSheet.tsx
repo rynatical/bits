@@ -210,7 +210,8 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
             type="button"
             whileTap={{ scale: 0.9 }}
             onClick={onClose}
-            className="w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer"
+            aria-label="Close"
+            className="relative after:absolute after:-inset-1.5 w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer"
           >
             <X className="w-4 h-4" />
           </motion.button>
@@ -460,7 +461,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               className="h-11 rounded-full bg-[var(--bg-secondary)] text-[var(--label-primary)] text-[13px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <Download className="w-4 h-4" />
-              <span>Export JSON</span>
+              <span>Download my data</span>
             </motion.button>
 
             <motion.button
