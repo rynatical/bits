@@ -49,7 +49,7 @@ import {
 } from './db.ts';
 import { mountDeletionRoutes, queueRemoval, removeQueuedFiles } from './deletion.ts';
 import { kindAndPlace, kindOf, routeOf } from './errorLog.ts';
-import { inviteIsFromBeforeRemoval, mountFriendRoutes } from './friends.ts';
+import { inviteIsFromBeforeRemoval, mountFriendRoutes, openClaims } from './friends.ts';
 import { announcePost, mountNewPostRoutes, postsOffFor } from './newPosts.ts';
 import { validateOfficialGifPayload } from './gifValidator.ts';
 import { asTyped, circleWithSelf, isHandleTaken, readerFor, readJson, type Reader } from './handles.ts';
@@ -720,18 +720,14 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       : null;
   }
 
-  /** Signup is invite-only: a live invite, or a waitlist claim token that still has referrals to claim. */
+  /** Signup is invite-only: a live invite, or a waitlist claim token that was given out for one. */
   function mayRegister(inviteCode: string, waitlistClaimToken: string): boolean {
     if (!db.prepare('SELECT 1 FROM users LIMIT 1').get()) return true; // the host's own first account
     const invite = db
       .prepare('SELECT 1 FROM nfc_invites WHERE code = ? AND expires_at >= ? AND uses < max_uses')
       .get(inviteCode, Date.now());
     if (invite) return true;
-    return Boolean(
-      db
-        .prepare('SELECT 1 FROM waitlist_referrals WHERE claim_token_hash = ?')
-        .get(hashSessionToken(waitlistClaimToken))
-    );
+    return openClaims(db, hashSessionToken(waitlistClaimToken)).length > 0;
   }
 
   /**
@@ -745,15 +741,11 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   ): Array<{ id: string; handle: string; displayName: string }> {
     if (!waitlistClaimToken) return [];
     const tokenHash = hashSessionToken(waitlistClaimToken);
-    const refs = db
-      .prepare('SELECT waitlist_id, inviter_user_id, met_context FROM waitlist_referrals WHERE claim_token_hash = ?')
-      .all(tokenHash) as Array<{ waitlist_id: string; inviter_user_id: string; met_context: string }>;
-    if (refs.length === 0) return [];
 
     const connectedFriends: Array<{ id: string; handle: string; displayName: string }> = [];
     const now = Date.now();
 
-    for (const ref of refs) {
+    for (const ref of openClaims(db, tokenHash)) {
       const [a, b] = orderedPair(ref.inviter_user_id, joiningUserId);
       const info = db
         .prepare(
@@ -764,6 +756,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
         .run(a, b, ref.met_context || 'Tapped in person via NFC (Waitlist)', now);
 
       if (Number(info.changes) > 0) {
+        db.prepare('UPDATE nfc_invites SET uses = uses + 1 WHERE code = ?').run(ref.invite_code);
         notify({
           userId: ref.inviter_user_id,
           kind: 'nfc_connect',
@@ -787,13 +780,12 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       }
     }
 
+    // Also when the invite is over and somebody else let them in: the email address goes when the account does
+    db.prepare(
+      `UPDATE waitlist_signups SET status = 'joined', joined_user_id = ?, updated_at = ?
+       WHERE claim_token_hash = ? OR id IN (SELECT waitlist_id FROM waitlist_referrals WHERE claim_token_hash = ?)`
+    ).run(joiningUserId, now, tokenHash, tokenHash);
     db.prepare('UPDATE waitlist_referrals SET claim_token_hash = NULL WHERE claim_token_hash = ?').run(tokenHash);
-    db.prepare('UPDATE waitlist_signups SET status = ?, joined_user_id = ?, updated_at = ? WHERE id = ?').run(
-      'joined',
-      joiningUserId,
-      now,
-      refs[0].waitlist_id
-    );
 
     return connectedFriends;
   }
@@ -862,8 +854,8 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
 
     hasAccounts = true;
 
-    const directConnected = inviteCode ? connectViaInviteCode(inviteCode, id, displayName) : null;
     const retroactiveConnections = claimWaitlistReferrals(id, displayName, waitlistClaimToken);
+    const directConnected = inviteCode ? connectViaInviteCode(inviteCode, id, displayName) : null;
     const connectedWith = directConnected ?? retroactiveConnections[0] ?? null;
     const session = createSession(db, id, describeDevice(String(req.headers['user-agent'] ?? '')));
     setSessionCookie(res, session.token, isSecureReq(req));
@@ -954,16 +946,14 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       hashSecretAsync(nextRecoveryCode),
     ]);
 
-    const changed = inTransaction(db, () => {
+    const ended = inTransaction(db, () => {
       // A code works once: whoever sent the same one a moment earlier has used it up
       const info = db
         .prepare('UPDATE users SET password_hash = ?, recovery_code_hash = ? WHERE id = ? AND recovery_code_hash = ?')
         .run(newPassHash, nextRecHash, row.id, row.recovery_code_hash);
-      if (Number(info.changes) === 0) return false;
-      lockOthersOut(db, row.id, null);
-      return true;
+      return Number(info.changes) > 0 && lockOthersOut(db, row.id, null);
     });
-    if (!changed) {
+    if (!ended) {
       res.status(401).json({ error: 'Invalid handle or recovery code' });
       return;
     }
@@ -974,6 +964,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     res.json({
       user: formatUserPublic(row),
       recoveryCode: nextRecoveryCode,
+      ...ended,
     });
   });
 
@@ -1239,7 +1230,8 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
         `INSERT INTO waitlist_referrals
          (waitlist_id, inviter_user_id, invite_code, met_context, created_at, claim_token_hash)
          VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(waitlist_id, inviter_user_id) DO UPDATE SET claim_token_hash = excluded.claim_token_hash`
+         ON CONFLICT(waitlist_id, inviter_user_id) DO UPDATE
+         SET claim_token_hash = excluded.claim_token_hash, invite_code = excluded.invite_code`
       ).run(waitlistId, inviter.id, inviteCode, inviter.label, now, claimTokenHash);
     }
 

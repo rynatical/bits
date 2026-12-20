@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { Request, Response } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
+import { cancelAllInvites } from './friends.ts';
 
 const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 export const SESSION_COOKIE_NAME = 'bits_session';
@@ -226,13 +227,8 @@ export function endOtherSessions(db: DatabaseSync, userId: string, keepHash: str
  */
 export function lockOthersOut(db: DatabaseSync, userId: string, keepHash: string | null) {
   const signedOut = endOtherSessions(db, userId, keepHash);
-  const invites = db
-    .prepare('SELECT COUNT(*) AS c FROM nfc_invites WHERE creator_user_id = ? AND expires_at >= ? AND uses < max_uses')
-    .get(userId, Date.now()) as { c: number };
-  db.prepare('DELETE FROM nfc_invites WHERE creator_user_id = ?').run(userId);
-  // Whoever waits for an invitation was let in by such an invite as well
-  db.prepare('UPDATE waitlist_referrals SET claim_token_hash = NULL WHERE inviter_user_id = ?').run(userId);
-  return { signedOut, invitesCancelled: invites.c };
+  const { invites, waiting } = cancelAllInvites(db, userId);
+  return { signedOut, invitesCancelled: invites, waitingCancelled: waiting };
 }
 
 /** Sign-ins whose time is over, and notifications on phones where nobody is signed in any more. */
