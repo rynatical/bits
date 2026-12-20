@@ -89,6 +89,14 @@ export function openBitsDatabase(dataDir: string): DatabaseSync {
     );
     CREATE INDEX IF NOT EXISTS idx_connections_b ON connections(user_b);
 
+    -- When two people stopped being friends: invites made before that no longer connect them
+    CREATE TABLE IF NOT EXISTS connection_removals (
+      user_a TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      user_b TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      removed_at INTEGER NOT NULL,
+      PRIMARY KEY (user_a, user_b)
+    );
+
     CREATE TABLE IF NOT EXISTS nfc_invites (
       code TEXT PRIMARY KEY,
       creator_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -243,9 +251,70 @@ export function openBitsDatabase(dataDir: string): DatabaseSync {
   if (!referralColumns.some((c) => c.name === 'claim_token_hash')) {
     db.exec('ALTER TABLE waitlist_referrals ADD COLUMN claim_token_hash TEXT;');
   }
+  addEverydayColumns(db);
 
   db.exec('PRAGMA user_version = 4;');
   return db;
+}
+
+/** Columns added after version 4. Each is added only when missing, so this may run on every start. */
+function addEverydayColumns(db: DatabaseSync) {
+  const added: Array<[table: string, column: string, type: string]> = [
+    ['posts', 'edited_at', 'INTEGER'],
+    // Made up by the phone for one send, so that repeating the send does not post twice
+    ['posts', 'client_id', 'TEXT'],
+    ['comments', 'client_id', 'TEXT'],
+    ['prompt_visual_replies', 'client_id', 'TEXT'],
+    // The comment that was answered; reply_to_comment_id is the top comment of that conversation
+    ['comments', 'reply_to_target_id', 'TEXT'],
+    ['notifications', 'target_comment_id', 'TEXT'],
+    ['notifications', 'target_response_id', 'TEXT'],
+    ['notifications', 'target_reply_id', 'TEXT'],
+    // The sign-in that turned these notifications on; signing that device out ends them
+    ['push_subscriptions', 'session_hash', 'TEXT'],
+  ];
+  for (const [table, column, type] of added) {
+    if (!db.prepare('SELECT 1 FROM pragma_table_info(?) WHERE name = ?').get(table, column)) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type};`);
+    }
+  }
+  for (const table of ['posts', 'comments', 'prompt_visual_replies']) {
+    db.exec(
+      `CREATE UNIQUE INDEX IF NOT EXISTS idx_${table}_client ON ${table}(author_id, client_id) WHERE client_id IS NOT NULL;`
+    );
+  }
+
+  // Older notifications did not say which comment or prompt reply they were about. The one written
+  // just before the notification is it.
+  db.exec(`
+    UPDATE notifications SET target_comment_id = (
+      SELECT c.id FROM comments c
+      WHERE c.post_id = notifications.target_post_id AND c.author_id = notifications.actor_id
+        AND c.created_at <= notifications.created_at
+      ORDER BY c.created_at DESC LIMIT 1)
+    WHERE target_comment_id IS NULL AND target_post_id IS NOT NULL AND kind IN ('comment_reply', 'mention');
+
+    UPDATE notifications SET (target_reply_id, target_response_id) = (
+      SELECT v.id, v.response_id FROM prompt_visual_replies v
+      JOIN prompt_responses r ON r.id = v.response_id
+      WHERE v.author_id = notifications.actor_id AND r.author_id = notifications.user_id
+        AND v.created_at <= notifications.created_at
+      ORDER BY v.created_at DESC LIMIT 1)
+    WHERE target_reply_id IS NULL AND target_post_id IS NULL AND kind = 'comment_reply';
+  `);
+}
+
+/** Runs `work` so that either all of its changes are kept or none. */
+export function inTransaction<T>(db: DatabaseSync, work: () => T): T {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = work();
+    db.exec('COMMIT');
+    return result;
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
 }
 
 export function checkpointAndCloseDatabase(db: DatabaseSync) {

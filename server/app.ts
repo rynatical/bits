@@ -3,9 +3,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import express, { Express, NextFunction, Request, Response } from 'express';
+import { cleanDisplayName, mountAccountRoutes } from './account.ts';
+import { countUnread, markPromptSeen, mountActivityRoutes } from './activity.ts';
 import {
   clearSessionCookie,
   createSession,
+  describeDevice,
+  endOtherSessions,
+  endSession,
   extractSessionToken,
   generateRecoveryCode,
   getAuthenticatedUser,
@@ -14,12 +19,13 @@ import {
   isValidHandle,
   normalizeHandle,
   normalizeRecoveryCode,
-  revokeAllUserSessions,
+  renewSession,
   SessionUserRow,
   setSessionCookie,
   SlidingWindowLimiter,
   verifySecretAsync,
 } from './auth.ts';
+import { circleWithSelf, countVisibleComments, findReplyTarget, listComments, wordsFor } from './comments.ts';
 import {
   decryptPayloadAead,
   deserializeHybridKeyPair,
@@ -39,6 +45,8 @@ import {
   orderedPair,
   parseNotifPrefs,
 } from './db.ts';
+import { mountDeletionRoutes } from './deletion.ts';
+import { inviteIsFromBeforeRemoval, mountFriendRoutes } from './friends.ts';
 import { validateOfficialGifPayload } from './gifValidator.ts';
 import { DailyPromptScheduler } from './promptScheduler.ts';
 import { computeEndpointKey, WebPushManager } from './push.ts';
@@ -69,7 +77,7 @@ export interface BitsServerInstance {
   close: () => Promise<void>;
 }
 
-interface AuthedRequest extends Request {
+export interface AuthedRequest extends Request {
   user?: SessionUserRow;
 }
 
@@ -84,6 +92,8 @@ function csvSafeCell(raw: string): string {
 }
 const MEDIA_KEY_RE = /^[a-f0-9]{32}\.[a-z0-9]{2,5}$/;
 const MAX_PQC_SESSIONS = 1000;
+/** Live events about something `authorId` shared, for that person's circle only. */
+const AUTHOR_EVENTS = new Set(['feed.new_post', 'post.updated', 'post.deleted', 'post.comments', 'prompt.updated']);
 
 function extractMentions(text?: string | null): string[] {
   if (!text) return [];
@@ -325,6 +335,19 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   const isSecureReq = (req: Request) =>
     req.secure ||
     (Boolean(trustProxyEnv) && String(req.headers['x-forwarded-proto'] ?? '').split(',')[0].trim() === 'https');
+
+  /** Where links for friends point. Fixes H7 & C-P2-1: BITS_PUBLIC_ORIGIN, then a trusted x-forwarded-host, then Host. */
+  const publicOrigin = (req: Request): string => {
+    const configured = process.env.BITS_PUBLIC_ORIGIN?.replace(/\/+$/, '');
+    if (configured) return configured;
+    const fwdHost =
+      trustProxyEnv && typeof req.headers['x-forwarded-host'] === 'string'
+        ? req.headers['x-forwarded-host'].split(',')[0].trim()
+        : '';
+    const rawHost = fwdHost || String(req.headers.host ?? 'localhost:5173');
+    const safeHost = /^[A-Za-z0-9.\-:[\]]+$/.test(rawHost) ? rawHost : 'localhost:5173';
+    return `${isSecureReq(req) ? 'https' : 'http'}://${safeHost}`;
+  };
 
   // Fixes H5: CSRF protection on cookie-authenticated /api/* mutations!
   const allowedOriginHost = (req: Request): Set<string> => {
@@ -594,7 +617,9 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     joiningDisplayName: string
   ): { handle: string; displayName: string; id: string } | null {
     const inv = db
-      .prepare('SELECT code, creator_user_id, label, uses, max_uses, expires_at FROM nfc_invites WHERE code = ?')
+      .prepare(
+        'SELECT code, creator_user_id, label, uses, max_uses, expires_at, created_at FROM nfc_invites WHERE code = ?'
+      )
       .get(inviteCode.trim()) as
       | {
           code: string;
@@ -603,11 +628,13 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
           uses: number;
           max_uses: number;
           expires_at: number;
+          created_at: number;
         }
       | undefined;
 
     if (!inv || inv.expires_at < Date.now() || inv.uses >= inv.max_uses) return null;
     if (inv.creator_user_id === joiningUserId) return null;
+    if (inviteIsFromBeforeRemoval(db, inv.creator_user_id, joiningUserId, inv.created_at)) return null;
 
     const [a, b] = orderedPair(inv.creator_user_id, joiningUserId);
     const info = db
@@ -723,7 +750,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     }
 
     const handle = normalizeHandle(String(req.body?.handle ?? ''));
-    const displayName = String(req.body?.displayName ?? '').trim().slice(0, 40);
+    const displayName = cleanDisplayName(String(req.body?.displayName ?? ''));
     const password = String(req.body?.password ?? '');
     const inviteCode = typeof req.body?.inviteCode === 'string' ? req.body.inviteCode.trim() : '';
     const waitlistClaimToken =
@@ -747,7 +774,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     }
 
     const exists = db.prepare('SELECT 1 FROM users WHERE handle = ?').get(handle);
-    if (exists) {
+    if (exists || handle === 'someone') { // "@someone" stands for people you do not know
       res.status(409).json({ error: 'That handle is already taken' });
       return;
     }
@@ -776,7 +803,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     const directConnected = inviteCode ? connectViaInviteCode(inviteCode, id, displayName) : null;
     const retroactiveConnections = claimWaitlistReferrals(id, displayName, waitlistClaimToken);
     const connectedWith = directConnected ?? retroactiveConnections[0] ?? null;
-    const session = createSession(db, id, String(req.headers['user-agent'] ?? 'Mobile').slice(0, 64));
+    const session = createSession(db, id, describeDevice(String(req.headers['user-agent'] ?? '')));
     setSessionCookie(res, session.token, isSecureReq(req));
 
     const userRow = db
@@ -818,7 +845,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     }
 
     const connectedWith = inviteCode ? connectViaInviteCode(inviteCode, row.id, row.display_name) : null;
-    const session = createSession(db, row.id, String(req.headers['user-agent'] ?? 'Mobile').slice(0, 64));
+    const session = createSession(db, row.id, describeDevice(String(req.headers['user-agent'] ?? '')));
     setSessionCookie(res, session.token, isSecureReq(req));
 
     res.json({
@@ -866,9 +893,9 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       nextRecHash,
       row.id
     );
-    revokeAllUserSessions(db, row.id);
+    endOtherSessions(db, row.id, null);
 
-    const session = createSession(db, row.id, 'Recovered Device');
+    const session = createSession(db, row.id, describeDevice(String(req.headers['user-agent'] ?? '')));
     setSessionCookie(res, session.token, isSecureReq(req));
 
     res.json({
@@ -880,7 +907,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   app.post('/api/auth/logout', (req, res) => {
     const token = extractSessionToken(req);
     if (token) {
-      db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashSessionToken(token));
+      endSession(db, hashSessionToken(token));
     }
     clearSessionCookie(res, isSecureReq(req));
     res.json({ ok: true });
@@ -888,6 +915,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
 
   app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res) => {
     res.setHeader('Cache-Control', 'no-store');
+    renewSession(db, req, res, req.user!.session_expires_at!, isSecureReq(req));
     res.json({ user: formatUserPublic(req.user!) });
   });
 
@@ -897,11 +925,19 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       typeof req.body?.currentVibe === 'string'
         ? req.body.currentVibe.trim().slice(0, 40)
         : req.user!.current_vibe;
-    db.prepare('UPDATE users SET bio = ?, current_vibe = ? WHERE id = ?').run(
+    const displayName =
+      typeof req.body?.displayName === 'string' ? cleanDisplayName(req.body.displayName) : req.user!.display_name;
+    if (!displayName) {
+      res.status(400).json({ error: 'Your name cannot be empty' });
+      return;
+    }
+    db.prepare('UPDATE users SET bio = ?, current_vibe = ?, display_name = ? WHERE id = ?').run(
       bio,
       currentVibe,
+      displayName,
       req.user!.id
     );
+    bus.publish('profile.updated', { userId: req.user!.id });
     const updated = db
       .prepare(
         'SELECT id, handle, display_name, bio, current_vibe, avatar_gradient, role, notif_prefs_json, created_at FROM users WHERE id = ?'
@@ -960,24 +996,11 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
        VALUES (?, ?, ?, 0, 25, ?, ?)`
     ).run(code, req.user!.id, label, expiresAt, now);
 
-    // Fixes H7 & C-P2-1: prefer BITS_PUBLIC_ORIGIN, then trusted x-forwarded-host, then req.headers.host
-    let origin = process.env.BITS_PUBLIC_ORIGIN?.replace(/\/+$/, '');
-    if (!origin) {
-      const proto = isSecureReq(req) ? 'https' : 'http';
-      const fwdHost =
-        trustProxyEnv && typeof req.headers['x-forwarded-host'] === 'string'
-          ? req.headers['x-forwarded-host'].split(',')[0].trim()
-          : '';
-      const rawHost = fwdHost || String(req.headers.host ?? 'localhost:5173');
-      const safeHost = /^[A-Za-z0-9.\-:[\]]+$/.test(rawHost) ? rawHost : 'localhost:5173';
-      origin = `${proto}://${safeHost}`;
-    }
-
     res.status(201).json({
       invite: {
         code,
         label,
-        url: `${origin}/connect/${code}`,
+        url: `${publicOrigin(req)}/connect/${code}`,
         path: `/connect/${code}`,
         expiresAt,
       },
@@ -1305,13 +1328,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     circleSet: Set<string>
   ) {
     // Fixes H-P2-4: count ONLY comments from people in viewer's mutual circle (plus viewer)
-    const visibleCommenters = [viewerId, ...circleSet];
-    const cPh = visibleCommenters.map(() => '?').join(',');
-    const commentCount = (
-      db
-        .prepare(`SELECT COUNT(*) AS c FROM comments WHERE post_id = ? AND author_id IN (${cPh})`)
-        .get(row.id as string, ...visibleCommenters) as { c: number }
-    ).c;
+    const commentCount = countVisibleComments(db, row.id as string, new Set([viewerId, ...circleSet]));
 
     let replyingTo = undefined;
     if (row.replying_to_post_id) {
@@ -1330,13 +1347,16 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
           postId: row.replying_to_post_id as string,
           authorId: origAuthorId,
           authorName: origAuthorId === viewerId ? 'Your' : origAuthor?.display_name.split(' ')[0] ?? 'Friend',
-          snippet: (origPost?.text ?? origPost?.caption ?? 'Bit').slice(0, 62),
+          snippet: origPost ? (origPost.text ?? origPost.caption ?? 'Bit').slice(0, 62) : undefined,
           originalInCircle: true,
+          originalDeleted: origPost ? undefined : true,
         };
       } else {
         replyingTo = {
           postId: row.replying_to_post_id as string,
           originalInCircle: false,
+          // No author is left only when that person deleted their account
+          originalDeleted: origAuthorId ? undefined : true,
         };
       }
     }
@@ -1350,6 +1370,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       type: row.type as string,
       timestamp: relativeTimeLabel(createdAt),
       createdAt,
+      editedAt: (row.edited_at as number | null) ?? undefined,
       isOlder,
       text: (row.text as string | null) ?? undefined,
       caption: (row.caption as string | null) ?? undefined,
@@ -1369,6 +1390,24 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   function readVoiceMemo(json: string) {
     const { autoCaption: _invented, ...memo } = JSON.parse(json);
     return memo;
+  }
+
+  /** The id a phone made up for this send. It repeats the id when it got no answer and sends again. */
+  function clientIdOf(req: Request): string | null {
+    const id = req.body?.clientId;
+    return typeof id === 'string' && /^[\w-]{8,64}$/.test(id) ? id : null;
+  }
+
+  /** What this same send already created, so that sending again never posts twice. */
+  function findSentBefore(
+    table: 'posts' | 'comments' | 'prompt_visual_replies',
+    req: AuthedRequest
+  ): Record<string, unknown> | undefined {
+    const clientId = clientIdOf(req);
+    if (!clientId) return undefined;
+    return db
+      .prepare(`SELECT * FROM ${table} WHERE author_id = ? AND client_id = ?`)
+      .get(req.user!.id, clientId) as Record<string, unknown> | undefined;
   }
 
   app.get('/api/feed', requireAuth, (req: AuthedRequest, res) => {
@@ -1423,6 +1462,12 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     const type = req.body?.type;
     if (type !== 'photo' && type !== 'video' && type !== 'discussion' && type !== 'video-reply') {
       res.status(400).json({ error: 'Invalid post type' });
+      return;
+    }
+
+    const sentBefore = findSentBefore('posts', req);
+    if (sentBefore) {
+      res.json({ post: serializePostForViewer(sentBefore, req.user!.id, new Set(getCircleIds(db, req.user!.id))) });
       return;
     }
 
@@ -1509,8 +1554,8 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     const now = Date.now();
     db.prepare(
       `INSERT INTO posts
-       (id, author_id, type, text, caption, media_key, media_url, proxy_data_url, video_key, video_url, duration_sec, voice_memo_json, video_edit_json, replying_to_post_id, replying_to_author_id, auth_source, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       (id, author_id, type, text, caption, media_key, media_url, proxy_data_url, video_key, video_url, duration_sec, voice_memo_json, video_edit_json, replying_to_post_id, replying_to_author_id, auth_source, created_at, client_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       id,
       req.user!.id,
@@ -1528,7 +1573,8 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       replyingToPostId,
       replyingToAuthorId,
       derivedAuthSource,
-      now
+      now,
+      clientIdOf(req)
     );
 
     // NEVER notify friends for plain post shares — ONLY notify if direct Video Reply to someone else!
@@ -1540,7 +1586,6 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
         targetPostId: id,
         title: 'bits',
         body: `${req.user!.display_name} sent a video reply to your bit`,
-        url: '/',
       });
     }
 
@@ -1567,35 +1612,16 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       return;
     }
 
-    // Fixes H-P2-4: filter comments strictly to viewer + viewer's mutual circle (no third-party stranger leaks!)
-    const visibleCommenters = [req.user!.id, ...getCircleIds(db, req.user!.id)];
-    const cPh = visibleCommenters.map(() => '?').join(',');
-    const rows = db
-      .prepare(`SELECT * FROM comments WHERE post_id = ? AND author_id IN (${cPh}) ORDER BY created_at ASC`)
-      .all(post.id, ...visibleCommenters) as Record<string, unknown>[];
-
-    const comments = rows.map((r) => {
-      const audio = r.audio_json ? JSON.parse(r.audio_json as string) : undefined;
-      const gif = r.gif_json ? JSON.parse(r.gif_json as string) : undefined;
-      return {
-        id: r.id as string,
-        authorId: r.author_id as string,
-        type: r.type as 'text' | 'audio' | 'gif',
-        text: (r.text as string | null) ?? undefined,
-        mentions: r.mentions_json ? (JSON.parse(r.mentions_json as string) as string[]) : [],
-        replyToCommentId: (r.reply_to_comment_id as string | null) ?? undefined,
-        replyToName: (r.reply_to_name as string | null) ?? undefined,
-        audioUrl: audio?.audioUrl,
-        audioDurationSec: audio?.durationSec,
-        audioBars: audio?.bars,
-        gif,
-        timestamp: relativeTimeLabel(Number(r.created_at)),
-        createdAt: Number(r.created_at),
-      };
-    });
-
-    res.json({ comments });
+    // Fixes H-P2-4: only comments from the viewer's own circle, and nothing about anybody else in them
+    res.json({ comments: commentsForViewer(post.id, req.user!.id) });
   });
+
+  function commentsForViewer(postId: string, viewerId: string, onlyId?: string) {
+    return listComments(db, postId, viewerId, onlyId).map((c) => ({
+      ...c,
+      timestamp: relativeTimeLabel(c.createdAt),
+    }));
+  }
 
   app.post('/api/posts/:id/comments', requireAuth, async (req: AuthedRequest, res) => {
     const rl = limiter.check(`comment:${req.user!.id}`, 40, 60_000);
@@ -1622,11 +1648,16 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       return;
     }
 
+    const sentBefore = findSentBefore('comments', req);
+    if (sentBefore && sentBefore.post_id === post.id) {
+      res.json({ comment: commentsForViewer(post.id, req.user!.id, sentBefore.id as string)[0] });
+      return;
+    }
+
     let text: string | null = null;
     let mentions: string[] = [];
     let audioJson: string | null = null;
     let gifJson: string | null = null;
-    let validatedGif = undefined;
 
     if (type === 'text') {
       text = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 600) : '';
@@ -1659,35 +1690,17 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
         res.status(400).json({ error: check.error });
         return;
       }
-      validatedGif = check.gif;
       gifJson = JSON.stringify(check.gif);
     }
 
-    const replyToName =
-      typeof req.body?.replyToName === 'string' ? req.body.replyToName.trim().slice(0, 40) : null;
-
-    // Instagram-style 1-level nested comment replies: resolve replyToCommentId to root parent comment
-    let resolvedParentCommentId: string | null = null;
-    if (typeof req.body?.replyToCommentId === 'string' && req.body.replyToCommentId.trim()) {
-      const targetCmt = db
-        .prepare('SELECT id, post_id, author_id, reply_to_comment_id FROM comments WHERE id = ?')
-        .get(req.body.replyToCommentId.trim()) as
-        | { id: string; post_id: string; author_id: string; reply_to_comment_id: string | null }
-        | undefined;
-      if (
-        targetCmt &&
-        targetCmt.post_id === post.id &&
-        areConnected(db, req.user!.id, targetCmt.author_id)
-      ) {
-        resolvedParentCommentId = targetCmt.reply_to_comment_id || targetCmt.id;
-      }
-    }
+    // Who is being answered comes from the comment itself, never from a name the phone sends along
+    const target = findReplyTarget(db, post.id, req.user!.id, req.body?.replyToCommentId);
 
     const id = `cmt_${crypto.randomBytes(8).toString('hex')}`;
     const now = Date.now();
 
     db.prepare(
-      `INSERT INTO comments (id, post_id, author_id, type, text, mentions_json, reply_to_comment_id, reply_to_name, audio_json, gif_json, created_at)
+      `INSERT INTO comments (id, post_id, author_id, type, text, reply_to_comment_id, reply_to_target_id, audio_json, gif_json, created_at, client_id)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       id,
@@ -1695,13 +1708,14 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       req.user!.id,
       type,
       text,
-      mentions.length > 0 ? JSON.stringify(mentions) : null,
-      resolvedParentCommentId,
-      replyToName,
+      target?.topId ?? null,
+      target?.id ?? null,
       audioJson,
       gifJson,
-      now
+      now,
+      clientIdOf(req)
     );
+    bus.publish('post.comments', { postId: post.id, authorId: post.author_id }, [req.user!.id]);
 
     const notifiedUserIds = new Set<string>();
 
@@ -1722,11 +1736,35 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
           kind: 'mention',
           actorId: req.user!.id,
           targetPostId: post.id,
+          targetCommentId: id,
           title: 'bits',
           body: `${req.user!.display_name} mentioned you in a comment`,
-          url: '/',
         });
       }
+    }
+
+    /** What was said, as this person may read it. */
+    const quoteFor = (userId: string) =>
+      `: "${wordsFor(db, circleWithSelf(db, userId), text ?? '').text.slice(0, 60)}"`;
+
+    if (
+      target &&
+      target.authorId !== req.user!.id &&
+      !notifiedUserIds.has(target.authorId) &&
+      areConnected(db, post.author_id, target.authorId)
+    ) {
+      notifiedUserIds.add(target.authorId);
+      await push.notifyUser({
+        userId: target.authorId,
+        kind: 'comment_reply',
+        actorId: req.user!.id,
+        targetPostId: post.id,
+        targetCommentId: id,
+        title: 'bits',
+        body: `${req.user!.display_name} replied to your comment${
+          type === 'gif' ? ' with a GIF' : type === 'audio' ? ' with a voice comment' : quoteFor(target.authorId)
+        }`,
+      });
     }
 
     if (post.author_id !== req.user!.id && !notifiedUserIds.has(post.author_id)) {
@@ -1735,36 +1773,19 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
           ? 'replied with a GIF'
           : type === 'audio'
             ? 'left a voice comment'
-            : `commented: "${(text ?? '').slice(0, 60)}"`;
+            : `commented${quoteFor(post.author_id)}`;
       await push.notifyUser({
         userId: post.author_id,
         kind: 'comment_reply',
         actorId: req.user!.id,
         targetPostId: post.id,
+        targetCommentId: id,
         title: 'bits',
         body: `${req.user!.display_name} ${summary}`,
-        url: '/',
       });
     }
 
-    const audio = audioJson ? JSON.parse(audioJson) : undefined;
-    res.status(201).json({
-      comment: {
-        id,
-        authorId: req.user!.id,
-        type,
-        text: text ?? undefined,
-        mentions,
-        replyToCommentId: resolvedParentCommentId ?? undefined,
-        replyToName: replyToName ?? undefined,
-        audioUrl: audio?.audioUrl,
-        audioDurationSec: audio?.durationSec,
-        audioBars: audio?.bars,
-        gif: validatedGif,
-        timestamp: 'Just now',
-        createdAt: now,
-      },
-    });
+    res.status(201).json({ comment: commentsForViewer(post.id, req.user!.id, id)[0] });
   });
 
   // =========================================================================
@@ -1894,6 +1915,8 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       `INSERT INTO prompt_responses (id, prompt_id, author_id, media_type, media_url, video_url, duration_sec, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(id, prompt.id, req.user!.id, mediaType, resolvedMediaUrl, videoRef.url, durationSec, now);
+    markPromptSeen(db, req.user!.id);
+    bus.publish('prompt.updated', { promptId: prompt.id, authorId: req.user!.id });
 
     res.status(201).json({
       response: {
@@ -1936,6 +1959,20 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       return;
     }
 
+    const toReply = (r: Record<string, unknown>) => ({
+      id: r.id as string,
+      authorId: r.author_id as string,
+      mediaType: r.media_type as 'photo' | 'video',
+      mediaUrl: r.media_url as string,
+      videoUrl: (r.video_url as string | null) ?? undefined,
+      timestamp: relativeTimeLabel(Number(r.created_at)),
+    });
+    const sentBefore = findSentBefore('prompt_visual_replies', req);
+    if (sentBefore) {
+      res.json({ reply: toReply(sentBefore) });
+      return;
+    }
+
     const photoRef = resolveVerifiedMediaRef(req.user!.id, {
       mediaKey: req.body?.mediaKey,
       mediaUrl: req.body?.mediaUrl,
@@ -1963,31 +2000,25 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     const id = `pvr_${crypto.randomBytes(8).toString('hex')}`;
     const now = Date.now();
     db.prepare(
-      `INSERT INTO prompt_visual_replies (id, response_id, author_id, media_type, media_url, video_url, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    ).run(id, parent.id, req.user!.id, mediaType, resolvedMediaUrl, videoRef.url, now);
+      `INSERT INTO prompt_visual_replies (id, response_id, author_id, media_type, media_url, video_url, created_at, client_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(id, parent.id, req.user!.id, mediaType, resolvedMediaUrl, videoRef.url, now, clientIdOf(req));
+    bus.publish('prompt.updated', { promptId: parent.prompt_id, authorId: parent.author_id }, [req.user!.id]);
 
     if (parent.author_id !== req.user!.id) {
       await push.notifyUser({
         userId: parent.author_id,
         kind: 'comment_reply',
         actorId: req.user!.id,
+        targetResponseId: parent.id,
+        targetReplyId: id,
         title: 'bits',
         body: `${req.user!.display_name} sent a ${mediaType} reply to your Daily Prompt`,
-        url: '/',
       });
     }
 
-    res.status(201).json({
-      reply: {
-        id,
-        authorId: req.user!.id,
-        mediaType,
-        mediaUrl: resolvedMediaUrl,
-        videoUrl: videoRef.url ?? undefined,
-        timestamp: 'Just now',
-      },
-    });
+    const created = db.prepare('SELECT * FROM prompt_visual_replies WHERE id = ?').get(id);
+    res.status(201).json({ reply: toReply(created as Record<string, unknown>) });
   });
 
   // Fixes H2 & H3: Admin-only + cooldown + delegates to DailyPromptScheduler.triggerNow()!
@@ -2025,6 +2056,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       label: req.body?.label,
       userAgent: String(req.headers['user-agent'] ?? ''),
       takeOver: Boolean(req.body?.takeOver),
+      sessionHash: hashSessionToken(extractSessionToken(req)!),
     });
     if (!result.ok) {
       res.status(result.status).json({ error: result.error, reason: result.reason });
@@ -2074,25 +2106,6 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     res.json({ ...out, device: push.getDeviceViewById(id, req.user!.id) });
   });
 
-  app.get('/api/notifications', requireAuth, (req: AuthedRequest, res) => {
-    const rows = db
-      .prepare('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 40')
-      .all(req.user!.id) as Record<string, unknown>[];
-    res.json({
-      notifications: rows.map((r) => ({
-        id: r.id,
-        kind: r.kind,
-        actorId: r.actor_id,
-        targetPostId: r.target_post_id,
-        title: r.title,
-        body: r.body,
-        url: r.url,
-        readAt: r.read_at,
-        createdAt: r.created_at,
-      })),
-    });
-  });
-
   app.get('/api/notifications/prefs', requireAuth, (req: AuthedRequest, res) => {
     res.json({ prefs: parseNotifPrefs(req.user!.notif_prefs_json) });
   });
@@ -2101,6 +2114,29 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     const prefs = push.updatePrefs(req.user!.id, req.body ?? {});
     res.json({ prefs });
   });
+
+  // =========================================================================
+  // 9b. EVERYDAY THINGS: deleting and editing, friends and invites, account, activity list
+  // =========================================================================
+  const limitChanges = (req: AuthedRequest, res: Response, next: NextFunction) => {
+    const rl = limiter.check(`change:${req.user!.id}`, 60, 60_000);
+    if (!rl.allowed) {
+      res.status(429).setHeader('Retry-After', String(rl.retryAfterSec)).json({ error: 'Slow down a little' });
+      return;
+    }
+    next();
+  };
+  mountDeletionRoutes(app, {
+    db,
+    storage,
+    bus,
+    requireAuth,
+    limitChanges,
+    serializePost: (row, viewerId) => serializePostForViewer(row, viewerId, new Set(getCircleIds(db, viewerId))),
+  });
+  mountFriendRoutes(app, { db, bus, requireAuth, publicOrigin });
+  mountAccountRoutes(app, { db, storage, bus, limiter, requireAuth, isSecureReq });
+  mountActivityRoutes(app, { db, requireAuth });
 
   // =========================================================================
   // 10. LIVE EVENT BUS (Circle-Filtered H4) & ADMIN-ONLY GRACEFUL GIT UPDATES (C4)
@@ -2112,20 +2148,23 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     const isAdmin = req.user!.role === 'admin';
     const circleSet = new Set([myId, ...getCircleIds(db, myId)]);
 
-    res.json(
-      bus.since(since, (ev) => {
+    res.json({
+      unread: countUnread(db, myId),
+      ...bus.since(since, (ev) => {
+        if (ev.involves?.some((id) => !circleSet.has(id))) return false;
         if (ev.type === 'prompt.triggered' || ev.type === 'hub.update_ready') return true;
         if (ev.type.startsWith('hub.')) return isAdmin;
-        if (ev.type === 'feed.new_post') {
+        if (AUTHOR_EVENTS.has(ev.type)) {
           const authorId = typeof ev.payload?.authorId === 'string' ? ev.payload.authorId : '';
           return circleSet.has(authorId);
         }
-        if (ev.type === 'circle.connected') {
+        if (ev.type === 'profile.updated') return circleSet.has(String(ev.payload?.userId));
+        if (ev.type === 'circle.connected' || ev.type === 'circle.disconnected') {
           return ev.payload?.userA === myId || ev.payload?.userB === myId;
         }
         return false;
-      })
-    );
+      }),
+    });
   });
 
   app.get('/api/updates/status', requireAuth, requireAdmin, async (_req, res) => {

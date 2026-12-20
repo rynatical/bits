@@ -133,6 +133,8 @@ export interface SessionUserRow {
   role: string;
   notif_prefs_json: string;
   created_at: number;
+  /** When this sign-in ends, unless the app is opened before that. */
+  session_expires_at?: number;
 }
 
 export function getAuthenticatedUser(db: DatabaseSync, req: Request): SessionUserRow | null {
@@ -144,15 +146,15 @@ export function getAuthenticatedUser(db: DatabaseSync, req: Request): SessionUse
   const row = db
     .prepare(
       `SELECT u.id, u.handle, u.display_name, u.bio, u.current_vibe, u.avatar_gradient,
-              u.role, u.notif_prefs_json, u.created_at, s.expires_at
+              u.role, u.notif_prefs_json, u.created_at, s.expires_at AS session_expires_at
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token_hash = ?`
     )
-    .get(tokenHash) as unknown as (SessionUserRow & { expires_at: number }) | undefined;
+    .get(tokenHash) as unknown as (SessionUserRow & { session_expires_at: number }) | undefined;
 
   if (!row) return null;
-  if (row.expires_at < now) {
+  if (row.session_expires_at < now) {
     db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
     return null;
   }
@@ -163,8 +165,55 @@ export function getAuthenticatedUser(db: DatabaseSync, req: Request): SessionUse
   return row;
 }
 
-export function revokeAllUserSessions(db: DatabaseSync, userId: string) {
-  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+/** Opening the app starts the 30 days again, so only a device nobody uses gets signed out. At most once a day. */
+export function renewSession(db: DatabaseSync, req: Request, res: Response, expiresAt: number, secure: boolean) {
+  const until = Date.now() + SESSION_TTL_MS;
+  const token = extractSessionToken(req);
+  if (!token || until - expiresAt < 24 * 60 * 60 * 1000) return;
+  db.prepare('UPDATE sessions SET expires_at = ? WHERE token_hash = ?').run(until, hashSessionToken(token));
+  if (parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME] === token) setSessionCookie(res, token, secure);
+}
+
+/** Signs one device out. Its notifications stop too: they would show names and words to whoever holds it. */
+export function endSession(db: DatabaseSync, tokenHash: string) {
+  db.prepare('DELETE FROM push_subscriptions WHERE session_hash = ?').run(tokenHash);
+  db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+}
+
+/** Signs out every device but `keepHash`, or all of them when it is null. Returns how many. */
+export function endOtherSessions(db: DatabaseSync, userId: string, keepHash: string | null): number {
+  // Without a session_hash, notifications were turned on before bits kept track of the device
+  db.prepare(
+    'DELETE FROM push_subscriptions WHERE user_id = ? AND (session_hash IS NULL OR session_hash IS NOT ?)'
+  ).run(userId, keepHash);
+  const info = db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash IS NOT ?').run(userId, keepHash);
+  return Number(info.changes);
+}
+
+/** A name people recognise their device by, from what its browser says about itself. */
+export function describeDevice(userAgent: string): string {
+  if (!userAgent.includes('/')) return userAgent || 'Browser'; // already a name
+  const has = (word: string) => userAgent.includes(word);
+  const browser = has('Edg')
+    ? 'Edge'
+    : has('SamsungBrowser')
+      ? 'Samsung Internet'
+      : has('Firefox') || has('FxiOS')
+        ? 'Firefox'
+        : has('Chrome') || has('CriOS')
+          ? 'Chrome'
+          : has('Safari')
+            ? 'Safari'
+            : '';
+  if (has('iPhone')) return 'iPhone';
+  if (has('iPad')) return 'iPad';
+  const on = (system: string) => (browser ? `${browser} on ${system}` : system);
+  if (has('Android')) return on('Android');
+  if (has('Windows')) return on('Windows');
+  if (has('Macintosh')) return on('Mac');
+  if (has('Darwin') || has('CFNetwork')) return 'iPhone app';
+  if (has('Linux')) return on('Linux');
+  return browser || 'Browser';
 }
 
 interface LimiterBucket {

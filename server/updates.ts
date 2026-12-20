@@ -12,6 +12,8 @@ export interface LiveEvent {
   type: string;
   at: number;
   payload?: Record<string, unknown>;
+  /** People whose doing this is, for the filter only: whoever cannot see them must not hear of it. Never sent. */
+  involves?: string[];
 }
 
 /**
@@ -31,9 +33,9 @@ export class LiveEventBus {
     this.startedAt = Date.now();
   }
 
-  publish(type: string, payload?: Record<string, unknown>): LiveEvent {
+  publish(type: string, payload?: Record<string, unknown>, involves?: string[]): LiveEvent {
     this.seq += 1;
-    const ev: LiveEvent = { seq: this.seq, type, at: Date.now(), payload };
+    const ev: LiveEvent = { seq: this.seq, type, at: Date.now(), payload, involves };
     this.ring.push(ev);
     if (this.ring.length > this.maxRing) {
       this.ring.shift();
@@ -90,7 +92,7 @@ export class LiveEventBus {
       version: this.version,
       seq: this.seq,
       reset: false,
-      events: filter ? rawEvents.filter(filter) : rawEvents,
+      events: (filter ? rawEvents.filter(filter) : rawEvents).map(({ involves: _internal, ...ev }) => ev),
     };
   }
 }

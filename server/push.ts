@@ -4,6 +4,7 @@ import https from 'node:https';
 import net from 'node:net';
 import { createRequire } from 'node:module';
 import type { DatabaseSync } from 'node:sqlite';
+import { notificationPath } from './activity.ts';
 import { DEFAULT_NOTIF_PREFS, NotificationPrefs, parseNotifPrefs } from './db.ts';
 
 const require = createRequire(import.meta.url);
@@ -317,6 +318,7 @@ export class WebPushManager {
     label?: string;
     userAgent?: string;
     takeOver?: boolean;
+    sessionHash?: string;
   }): { ok: true; device: PushDeviceView } | { ok: false; status: number; error: string; reason?: string } {
     const epCheck = validatePushEndpoint(params.endpoint);
     if (!epCheck.ok) return { ok: false, status: 400, error: epCheck.error };
@@ -368,7 +370,7 @@ export class WebPushManager {
       this.db
         .prepare(
           `UPDATE push_subscriptions
-           SET user_id = ?, p256dh = ?, auth = ?, label = ?, user_agent = ?, updated_at = ?, fails = 0,
+           SET user_id = ?, p256dh = ?, auth = ?, label = ?, user_agent = ?, updated_at = ?, session_hash = ?, fails = 0,
                last_ok_at = CASE WHEN ? THEN NULL ELSE last_ok_at END,
                last_error = CASE WHEN ? THEN NULL ELSE last_error END,
                last_error_at = CASE WHEN ? THEN NULL ELSE last_error_at END,
@@ -382,6 +384,7 @@ export class WebPushManager {
           cleanLabel,
           (params.userAgent ?? '').slice(0, 240),
           now,
+          params.sessionHash ?? null,
           isTakeOver ? 1 : 0,
           isTakeOver ? 1 : 0,
           isTakeOver ? 1 : 0,
@@ -407,8 +410,8 @@ export class WebPushManager {
     this.db
       .prepare(
         `INSERT INTO push_subscriptions
-         (id, endpoint, endpoint_key, p256dh, auth, user_id, label, user_agent, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         (id, endpoint, endpoint_key, p256dh, auth, user_id, label, user_agent, created_at, updated_at, session_hash)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         id,
@@ -420,7 +423,8 @@ export class WebPushManager {
         cleanLabel,
         (params.userAgent ?? '').slice(0, 240),
         now,
-        now
+        now,
+        params.sessionHash ?? null
       );
 
     return { ok: true, device: this.getDeviceViewById(id, params.userId)! };
@@ -667,8 +671,12 @@ export class WebPushManager {
     kind: NotificationKind;
     actorId?: string | null;
     targetPostId?: string | null;
+    targetCommentId?: string | null;
+    targetResponseId?: string | null;
+    targetReplyId?: string | null;
     title: string;
     body: string;
+    /** Where a tap leads, if not to what the notification is about. */
     url?: string;
     urgent?: boolean;
   }): Promise<boolean> {
@@ -684,12 +692,15 @@ export class WebPushManager {
 
     const notifId = `ntf_${crypto.randomBytes(8).toString('hex')}`;
     const now = Date.now();
-    const safeUrl = sanitizePushRelativeUrl(params.url);
+    const safeUrl = sanitizePushRelativeUrl(
+      params.url && params.url !== '/' ? params.url : notificationPath(params)
+    );
 
     this.db
       .prepare(
-        `INSERT INTO notifications (id, user_id, kind, actor_id, target_post_id, title, body, url, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO notifications
+         (id, user_id, kind, actor_id, target_post_id, target_comment_id, target_response_id, target_reply_id, title, body, url, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         notifId,
@@ -697,6 +708,9 @@ export class WebPushManager {
         params.kind,
         params.actorId ?? null,
         params.targetPostId ?? null,
+        params.targetCommentId ?? null,
+        params.targetResponseId ?? null,
+        params.targetReplyId ?? null,
         params.title,
         params.body,
         safeUrl,
