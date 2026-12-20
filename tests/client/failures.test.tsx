@@ -108,6 +108,26 @@ describe('trouble while the app is open', () => {
     expect(screen.getByPlaceholderText(/password/i)).toBeInTheDocument();
   });
 
+  it('stops the notifications of the account that signs out on this phone', async () => {
+    const pushManager = { getSubscription: async () => ({ endpoint: 'https://push.example/this-phone' }) };
+    const registration = { pushManager };
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: { register: async () => registration, getRegistration: async () => registration },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Profile' }));
+    await wait(500);
+    fireEvent.click(screen.getByRole('button', { name: 'Preferences' }));
+    await wait(500);
+    fireEvent.click(screen.getByRole('button', { name: 'Sign Out' }));
+    await wait(100);
+    Reflect.deleteProperty(navigator, 'serviceWorker');
+
+    const order = server.calls.filter((c) => /unsubscribe|logout/.test(c));
+    expect(order).toEqual(['POST /api/push/unsubscribe', 'POST /api/auth/logout']);
+    expect(server.sent['/api/push/unsubscribe']).toEqual({ endpoint: 'https://push.example/this-phone' });
+  });
+
   it('goes to the sign-in screen when the account was signed out elsewhere', async () => {
     server.signedIn = false;
     await wait(6000);
