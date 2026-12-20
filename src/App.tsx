@@ -1275,7 +1275,7 @@ export function App() {
         cursor = page.nextCursor;
       } while (cursor);
     } catch {
-      showToast('Could not export your data. Try again.');
+      showToast('Could not download your data. Try again.');
       return;
     }
     const bundle = {
@@ -1292,7 +1292,9 @@ export function App() {
     a.download = `bits-data-export-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    showToast(`Exported your account and ${yourPosts.length} ${yourPosts.length === 1 ? 'post' : 'posts'}`);
+    showToast(
+      `Downloaded your account and ${yourPosts.length} ${yourPosts.length === 1 ? 'post' : 'posts'}. Photos and videos aren't in the file.`
+    );
   };
 
   const handleLogout = async () => {
