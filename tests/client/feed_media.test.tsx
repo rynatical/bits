@@ -121,7 +121,9 @@ describe('FeedCard picture', () => {
 
     arrive(screen.getByAltText('A photo') as HTMLImageElement, 1280, 960);
     expect(fitOf(container)).toBe('full-width');
-    expect(screen.getByAltText('A photo')).toHaveClass('opacity-100', 'object-contain');
+    expect(screen.getByAltText('A photo')).toHaveClass('opacity-100');
+    // The box is exactly the picture's shape: nothing cut off, no gap at the edge
+    expect(screen.getByAltText('A photo').parentElement!.style.aspectRatio).toBe('1280 / 960');
     expect(imgs(container, PROXY).length).toBeGreaterThan(0);
   });
 

@@ -86,13 +86,15 @@ export const FullScreenMedia: React.FC<FullScreenMediaProps> = ({
 
       {/* As wide as the card and exactly as tall as the picture */}
       <div
-        className="relative w-full shrink-0"
+        className="relative w-full shrink-0 flex justify-center"
         style={fullWidth ? { aspectRatio, maxHeight: '100%' } : { height: '100%' }}
       >
         <div
           onClick={onPictureClick}
-          className="absolute inset-y-0 left-1/2 -translate-x-1/2 overflow-hidden"
-          style={{ ...(fullWidth || !size ? { width: '100%' } : { aspectRatio }), filter }}
+          // The box has the picture's own shape, so nothing inside it is cut or leaves a gap.
+          // Centred by the flex parent: a 50% shift lands on half a pixel and shows a line at the edge.
+          className="absolute top-0 h-full overflow-hidden"
+          style={{ ...(size ? { aspectRatio } : { width: '100%' }), filter }}
         >
           {proxyUrl && proxySize && (
             <img
@@ -112,18 +114,16 @@ export const FullScreenMedia: React.FC<FullScreenMediaProps> = ({
               draggable={false}
               onLoad={(e) => setPhotoSize(sizeOf(e.currentTarget))}
               onError={() => setPhotoFailed(true)}
-              className={`absolute inset-0 w-full h-full ${
-                fullWidth ? 'object-contain' : 'object-cover'
-              } transition-opacity duration-200 ${photoSize ? 'opacity-100' : 'opacity-0'}`}
+              className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-200 ${
+                photoSize ? 'opacity-100' : 'opacity-0'
+              }`}
             />
           )}
           {hasVideo && (
             <div
               ref={video!.hostRef}
               // Out of sight until the shape is known, or its poster would flash in the wrong one
-              className={`absolute inset-0 ${size ? '' : 'opacity-0'} ${
-                fullWidth ? '[&>video]:object-contain' : '[&>video]:object-cover'
-              }`}
+              className={`absolute inset-0 [&>video]:object-cover ${size ? '' : 'opacity-0'}`}
             />
           )}
         </div>

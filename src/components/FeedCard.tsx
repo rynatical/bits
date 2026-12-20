@@ -300,7 +300,7 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
           )}
         </FullScreenMedia>
 
-        <div className="pointer-events-none absolute inset-x-0 top-0 h-36 bg-gradient-to-b from-black/68 via-black/26 to-transparent" />
+        <div className="pointer-events-none absolute inset-x-0 top-0 h-48 bg-gradient-to-b from-black/72 via-black/54 to-transparent" />
         <div className="pointer-events-none absolute inset-x-0 bottom-0 h-64 bg-gradient-to-t from-black/84 via-black/44 to-transparent" />
       </div>
 
@@ -308,15 +308,15 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
       <div className="relative z-10 px-4 pt-2 flex items-start justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
           <Avatar friend={author} size="md" ring onClick={() => onSelectFriend(author.id)} />
-          <div className="min-w-0">
+          <div className="min-w-0 [text-shadow:0_1px_4px_rgb(0_0_0/0.6)]">
             <button
               type="button"
               onClick={() => onSelectFriend(author.id)}
-              className="text-[15.5px] font-semibold text-white truncate block drop-shadow-xs cursor-pointer"
+              className="text-[15.5px] font-semibold text-white truncate block cursor-pointer"
             >
               {author.isYou ? 'You' : author.name}
             </button>
-            <div className="flex items-center gap-1.5 text-[11.5px] text-white/80 flex-wrap">
+            <div className="flex items-center gap-1.5 text-[11.5px] text-white/90 flex-wrap">
               <span>{post.timestamp}</span>
               <span>·</span>
               <span>{badgeLabel}</span>
@@ -397,7 +397,7 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
         })()}
 
         {post.caption && (
-          <p className="text-[15.5px] leading-[1.38] text-white drop-shadow-xs">{post.caption}</p>
+          <p className="text-[15.5px] leading-[1.38] text-white [text-shadow:0_1px_4px_rgb(0_0_0/0.6)]">{post.caption}</p>
         )}
 
         {isVideo && <VideoControls video={video} />}
