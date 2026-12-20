@@ -6,6 +6,7 @@ import { ComposeSheet } from '../../src/components/ComposeSheet.tsx';
 import { MakeError } from '../../src/studio/engine.ts';
 import { makeSmaller } from '../../src/studio/makeSmaller.ts';
 import * as mediaAuth from '../../src/utils/mediaAuth.ts';
+import type { SendState } from '../../src/utils/useSend.ts';
 
 // Choosing a video from the library in a new bit and in a video reply. Making it smaller is stood in for.
 vi.mock('../../src/studio/makeSmaller.ts', () => ({ makeSmaller: vi.fn() }));
@@ -23,9 +24,13 @@ const modes = [
 const button = (name: string | RegExp) => screen.queryByRole('button', { name });
 const tap = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }));
 
-function compose(context: React.ComponentProps<typeof ComposeSheet>['context'] = { mode: 'video' }) {
+function compose(
+  context: React.ComponentProps<typeof ComposeSheet>['context'] = { mode: 'video' },
+  sendStatus?: SendState
+) {
   const props = {
     context,
+    sendStatus,
     onClose: vi.fn(),
     onPublishDiscussion: vi.fn(),
     onPublishPhoto: vi.fn(),
@@ -73,6 +78,16 @@ describe.each(modes)('a long video in %s', (_where, context, replyingTo) => {
     tap('Choose up to 30 seconds');
     expect(onOpenVideoStudio.mock.calls[1][0]).toMatchObject({ file, caption: 'Waves' });
     expect(onPublishVideoQuick).not.toHaveBeenCalled();
+  });
+
+  it('is not offered to "Try again" because something before it could not be sent', async () => {
+    const { upload } = compose(context, { kind: 'failed', message: 'No connection.' });
+    choose(upload, video(5, 12));
+    await waitFor(() => expect(button('Try again')).toBeInTheDocument());
+    tap('Retake');
+    choose(upload, video(200, 64));
+    await waitFor(() => expect(button('Choose up to 30 seconds')).toBeInTheDocument());
+    expect(button('Try again')).toBeNull();
   });
 });
 

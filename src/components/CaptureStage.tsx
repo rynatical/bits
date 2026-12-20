@@ -155,7 +155,7 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
           durationSec={kind === 'video' ? video?.durationSec : undefined}
           covered={posting || covered}
         >
-          <SendCard status={sendStatus} onRetry={onPost} />
+          <SendCard status={tooLong ? undefined : sendStatus} onRetry={onPost} />
           <input
             type="text"
             value={caption}
