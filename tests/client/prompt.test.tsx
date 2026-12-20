@@ -41,9 +41,10 @@ const ANSWER: PromptResponse = {
   visualReplies: [],
 };
 
-function renderViewer(opts: { minutesLeft: number; answered?: boolean; responses?: PromptResponse[] }) {
+function renderViewer(opts: { minutesLeft: number; answered?: boolean; responses?: PromptResponse[]; replyId?: string }) {
   const onOpenVisualReply = vi.fn();
   const onOpenPromptAnswer = vi.fn();
+  const onShowToast = vi.fn();
   render(
     <DailyPromptViewer
       prompt={{
@@ -54,6 +55,7 @@ function renderViewer(opts: { minutesLeft: number; answered?: boolean; responses
         responses: opts.minutesLeft > 0 && !opts.answered ? [] : opts.responses ?? [ANSWER],
       }}
       initialIndex={0}
+      initialReplyId={opts.replyId}
       friendsMap={FRIENDS}
       hasUserAnswered={opts.answered ?? false}
       expiresAt={Date.now() + opts.minutesLeft * 60_000}
@@ -61,10 +63,10 @@ function renderViewer(opts: { minutesLeft: number; answered?: boolean; responses
       onSelectFriend={vi.fn()}
       onOpenPromptAnswer={onOpenPromptAnswer}
       onOpenVisualReply={onOpenVisualReply}
-      onShowToast={vi.fn()}
+      onShowToast={onShowToast}
     />
   );
-  return { onOpenVisualReply, onOpenPromptAnswer };
+  return { onOpenVisualReply, onOpenPromptAnswer, onShowToast };
 }
 const answerButton = () => screen.queryByRole('button', { name: /capture now/i });
 const replyButton = () => screen.queryByRole('button', { name: /reply with photo \/ video/i });
@@ -175,6 +177,44 @@ describe('Daily Prompt: ten minutes to answer, no late answers', () => {
       />
     );
     expect(screen.queryByText(/simulate|demo/i)).toBeNull();
+  });
+});
+
+describe('your own reply to an answer', () => {
+  const reply = { authorId: 'me', timestamp: 'now' };
+  const responses: PromptResponse[] = [{
+    ...ANSWER,
+    visualReplies: [
+      { ...reply, id: 'photo', mediaType: 'photo', mediaUrl: '/media/v1.jpg' },
+      { ...reply, id: 'video', mediaType: 'video', mediaUrl: '/media/v2.jpg', videoUrl: '/media/v2.mp4' },
+      { ...reply, id: 'theirs', authorId: 'ana', mediaType: 'photo', mediaUrl: '/media/v3.jpg' },
+    ],
+  }];
+  const saveButton = () => screen.queryByRole('button', { name: 'Save a copy of your reply' });
+
+  beforeEach(() => {
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    vi.spyOn(phone, 'fetchForSaving').mockResolvedValue(new File(['x'], 'bits.jpg', { type: 'image/jpeg' }));
+    vi.spyOn(phone, 'saveToPhone').mockResolvedValue('saved');
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    ['photo', '/media/v1.jpg', 'Photo saved'],
+    ['video', '/media/v2.mp4', 'Video saved'],
+  ])('can be saved to the phone: a %s', async (replyId, url, said) => {
+    const { onShowToast } = renderViewer({ minutesLeft: 0, responses, replyId });
+    await act(async () => void fireEvent.click(saveButton()!));
+    expect(phone.fetchForSaving).toHaveBeenCalledWith(url, undefined);
+    expect(onShowToast).toHaveBeenCalledWith(said);
+  });
+
+  it('is the only one that can: not the reply of a friend', () => {
+    renderViewer({ minutesLeft: 0, responses, replyId: 'theirs' });
+    expect(screen.getByRole('button', { name: 'Close reply' })).toBeInTheDocument();
+    expect(saveButton()).toBeNull();
   });
 });
 

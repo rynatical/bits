@@ -2,6 +2,7 @@ import React from 'react';
 import { motion, useIsPresent, useReducedMotion } from 'framer-motion';
 import { MoreHorizontal } from 'lucide-react';
 import { Friend, Reply } from '../types';
+import { splitAtHandles } from '../utils/mentions';
 import { AudioBubble } from './AudioBubble';
 import { Avatar } from './Avatar';
 import { AutoplayGif } from './GifKeyboardDrawer';
@@ -56,7 +57,7 @@ export const CommentRow: React.FC<CommentRowProps> = ({
     >
       <div className={nested ? 'ml-9 pl-3 border-l border-[var(--separator)]' : ''}>
         <div
-          className={`relative flex items-start gap-2.5 pb-3.5 before:absolute before:-inset-x-2 before:-top-1.5 before:bottom-1.5 before:rounded-[14px] before:transition-colors before:duration-500 ${
+          className={`relative isolate flex items-start gap-2.5 pb-3.5 before:pointer-events-none before:absolute before:-inset-x-2 before:-top-1.5 before:bottom-1.5 before:rounded-[14px] before:transition-colors before:duration-500 ${
             lit ? 'before:bg-[var(--warm-tint)]' : 'before:bg-transparent'
           }`}
         >
@@ -96,11 +97,12 @@ export const CommentRow: React.FC<CommentRowProps> = ({
               <Content comment={comment} friendsMap={friendsMap} onSelectFriend={onSelectFriend} />
             </div>
 
+            {/* Reply can be touched over the end of the words, but not over a recording or a mention */}
             <div className="mt-1 flex">
               <button
                 type="button"
                 onClick={onReply}
-                className="relative after:absolute after:-inset-x-2 after:-top-1.5 after:-bottom-3 text-[12px] leading-4 font-semibold text-[var(--label-secondary)] hover:text-[var(--label-primary)] cursor-pointer"
+                className="relative after:absolute after:-inset-x-2 after:-top-5 after:-bottom-3.5 text-[12px] leading-4 font-semibold text-[var(--label-secondary)] hover:text-[var(--label-primary)] cursor-pointer"
               >
                 Reply
               </button>
@@ -126,19 +128,21 @@ const Content: React.FC<Pick<CommentRowProps, 'comment' | 'friendsMap' | 'onSele
   }
   if (comment.type === 'audio' && comment.audioUrl) {
     return (
-      <AudioBubble
-        audioUrl={comment.audioUrl}
-        durationSec={comment.audioDurationSec ?? 1}
-        bars={comment.audioBars}
-        compact
-      />
+      <div className="relative z-[1]">
+        <AudioBubble
+          audioUrl={comment.audioUrl}
+          durationSec={comment.audioDurationSec ?? 1}
+          bars={comment.audioBars}
+          compact
+        />
+      </div>
     );
   }
   if (comment.type === 'audio') {
     return <p className="text-[14.5px] leading-5 text-[var(--label-secondary)]">This recording is not available.</p>;
   }
   return (
-    <p className="min-w-0 text-[14.5px] leading-5 text-[var(--label-primary)] break-words">
+    <p className="min-w-0 text-[14.5px] leading-5 text-[var(--label-primary)] whitespace-pre-line break-words">
       {withMentions(comment.text ?? '', friendsMap, onSelectFriend)}
     </p>
   );
@@ -146,19 +150,17 @@ const Content: React.FC<Pick<CommentRowProps, 'comment' | 'friendsMap' | 'onSele
 
 /** Turns "@handle" of somebody you know into a way to their profile. */
 function withMentions(text: string, friendsMap: Record<string, Friend>, onSelectFriend: (id: string) => void) {
-  return text.split(/(@[a-z0-9_]{2,24})/gi).map((part, i) => {
-    const friend = part.startsWith('@')
-      ? Object.values(friendsMap).find((f) => f.handle.toLowerCase() === part.slice(1).toLowerCase())
-      : undefined;
-    if (!friend) return <React.Fragment key={i}>{part}</React.Fragment>;
+  return splitAtHandles(text).map((part, i) => {
+    const friend = part.handle && Object.values(friendsMap).find((f) => f.handle.toLowerCase() === part.handle);
+    if (!friend) return <React.Fragment key={i}>{part.text}</React.Fragment>;
     return (
       <button
         key={i}
         type="button"
         onClick={() => onSelectFriend(friend.id)}
-        className="font-semibold text-[var(--warm-accent)] cursor-pointer"
+        className="relative z-[1] font-semibold text-[var(--warm-accent)] cursor-pointer"
       >
-        {part}
+        {part.text}
       </button>
     );
   });

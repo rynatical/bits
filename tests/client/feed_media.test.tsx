@@ -242,6 +242,14 @@ describe('FeedCard picture', () => {
     expect(render(card(photoPost({ type: 'discussion', mediaUrl: undefined, text: 'Hi' }))).container.querySelector('.foot-fade')).toBeNull();
   });
 
+  it('darkens the picture behind the name and the time, also where a notch pushes them down', () => {
+    const { container } = render(card(photoPost()));
+    // The header ends 72 + 40 px below the notch; the fade goes 6rem further
+    expect(container.querySelector('.head-fade')).toHaveClass('top-0', 'h-[calc(env(safe-area-inset-top,0px)+112px+6rem)]');
+    expect(container.querySelector('article')).toHaveClass('pt-[calc(env(safe-area-inset-top,0px)+72px)]');
+    expect(screen.getByTestId('card-header')).toHaveClass('h-10');
+  });
+
   it('places the text layer by percentage of the picture, not of the card', () => {
     const post = photoPost({ videoEdit: { brightness: 0, contrast: 0, overlayText: 'Hello', overlayTextY: 70 } });
     render(card(post));

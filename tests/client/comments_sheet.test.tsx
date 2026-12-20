@@ -99,6 +99,33 @@ describe('one comment', () => {
     expect(within(row('c2')).getByRole('button', { name: 'View Maya' }).className).toContain('w-6');
   });
 
+  /** The parts of a comment that lead to a profile */
+  const mentions = () =>
+    [...screen.getByTestId('comment-content').querySelectorAll('button')].map((el) => el.textContent);
+
+  it.each([
+    ['@ben', ['@ben']],
+    ['Ask @ben, @maya and (@Ben)!', ['@ben', '@maya', '@Ben']],
+    ["It was @ben. And @maya's idea", ['@ben', '@maya']],
+    ['first line\n@ben', ['@ben']],
+    ['@benjamin and @ben_ are others', []],
+    ['@bené is another word, and so is é@ben', []],
+    ['Write to jane@ben.example or jane.doe@ben', []],
+    ['https://video.example/@ben and http://x.example/?by=@ben', []],
+    ['www.video.example/@ben or video.example/@ben', []],
+    ['@nobody', []],
+  ])('"%s" leads to the people it names, and only to them', (text, named) => {
+    open([comment('c1', { text })]);
+    expect(mentions()).toEqual(named);
+    expect(screen.getByTestId('comment-content').textContent).toBe(text);
+  });
+
+  it('opens the profile of a person it names', () => {
+    const { props } = open([comment('c1', { text: 'Hi @Ben' })]);
+    tap('@Ben');
+    expect(props.onSelectFriend).toHaveBeenCalledWith('ben');
+  });
+
   it('keeps room for a GIF before it has loaded', () => {
     open([comment('c1', { type: 'gif', gif: GIF })]);
     expect(screen.getByLabelText('A wave').closest<HTMLElement>('[style*="aspect-ratio"]')?.style.aspectRatio).toBe('200 / 120');
@@ -209,19 +236,51 @@ describe('the place in the list', () => {
 describe('writing a comment', () => {
   /** What is in the row at the bottom, from left to right. */
   const composer = () =>
-    [...screen.getByTestId('composer-row').querySelectorAll('button, input')].map(
+    [...screen.getByTestId('composer-row').querySelectorAll('button, textarea')].map(
       (el) => el.getAttribute('aria-label') ?? el.tagName.toLowerCase()
     );
 
   it('keeps the same three places while typing and answering', () => {
     vi.stubEnv('VITE_GIPHY_API_KEY', 'test-key');
     open([comment('c1')]);
-    expect(composer()).toEqual(['Open GIF keyboard', 'input', 'Record voice comment']);
+    expect(composer()).toEqual(['Open GIF keyboard', 'textarea', 'Record voice comment']);
     fireEvent.click(within(row('c1')).getByRole('button', { name: 'Reply' }));
-    expect(composer()).toEqual(['Open GIF keyboard', 'input', 'Record voice comment']);
+    expect(composer()).toEqual(['Open GIF keyboard', 'textarea', 'Record voice comment']);
     expect(screen.getByTestId('composer-row')).not.toHaveTextContent('Replying');
     fireEvent.change(box(), { target: { value: 'Hi' } });
-    expect(composer()).toEqual(['Open GIF keyboard', 'input', 'Post comment']);
+    expect(composer()).toEqual(['Open GIF keyboard', 'textarea', 'Post comment']);
+  });
+
+  it('sends with Enter, and starts a new line with Shift and Enter', async () => {
+    const { props } = open([]);
+    fireEvent.change(box(), { target: { value: 'Two\nlines' } });
+    expect(box()).toHaveValue('Two\nlines');
+    expect(fireEvent.keyDown(box(), { key: 'Enter', shiftKey: true })).toBe(true); // the field does it itself
+    expect(props.onAddReply).not.toHaveBeenCalled();
+    expect(fireEvent.keyDown(box(), { key: 'Enter' })).toBe(false); // sent, so no new line as well
+    await waitFor(() => expect(props.onAddReply).toHaveBeenCalledWith(expect.objectContaining({ text: 'Two\nlines' })));
+    expect(props.onAddReply).toHaveBeenCalledTimes(1);
+    expect(box()).toHaveAttribute('enterkeyhint', 'send');
+  });
+
+  it('does not send while a word is still being put together on the keyboard', () => {
+    const { props } = open([]);
+    fireEvent.change(box(), { target: { value: 'にほん' } });
+    fireEvent.keyDown(box(), { key: 'Enter', isComposing: true });
+    fireEvent.keyDown(box(), { key: 'Enter', keyCode: 229 }); // how Safari says the same
+    expect(props.onAddReply).not.toHaveBeenCalled();
+  });
+
+  it('names somebody at the start of a new line without losing that line', () => {
+    open([]);
+    fireEvent.change(box(), { target: { value: 'Hello\n@be' } });
+    tap(/@ben/);
+    expect(box()).toHaveValue('Hello\n@ben ');
+  });
+
+  it('shows the lines of a comment as they were written', () => {
+    open([comment('c1', { text: 'One\nTwo' })]);
+    expect(screen.getByText(/One/)).toHaveClass('whitespace-pre-line');
   });
 
   it('keeps them while recording and with a recording that could not be sent', async () => {
@@ -232,13 +291,13 @@ describe('writing a comment', () => {
     tap('Record voice comment');
     const stop = await screen.findByRole('button', { name: 'Stop voice comment' });
     await act(async () => mic.advance(4000));
-    expect(composer()).toEqual(['input', 'Stop voice comment']);
+    expect(composer()).toEqual(['textarea', 'Stop voice comment']);
     expect(stop.textContent).toBe(''); // the time is above the row
     await waitFor(() => expect(screen.getByText(/Recording/)).toHaveTextContent('Recording 0:04'));
 
     fireEvent.click(stop);
     expect(await screen.findByText(/^No connection/)).toBeInTheDocument();
-    expect(composer()).toEqual(['input', 'Record voice comment']);
+    expect(composer()).toEqual(['textarea', 'Record voice comment']);
     expect(within(screen.getByTestId('composer-row')).queryByRole('button', { name: 'Play voice recording' })).toBeNull();
     tap('Try again');
     await waitFor(() => expect(screen.queryByText(/^No connection/)).toBeNull());

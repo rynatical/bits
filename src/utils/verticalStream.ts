@@ -36,9 +36,10 @@ export function openVerticalStream(preview: HTMLVideoElement, camera: MediaStrea
     ctx?.drawImage(preview, crop.x, crop.y, crop.width, crop.height, 0, 0, width, height);
   };
 
-  // Once per camera picture where the browser can tell, so no picture is drawn twice or skipped
-  const [picture] = canvas.captureStream(30).getVideoTracks();
+  // Once per camera picture where the browser can tell, so no picture is drawn twice or skipped. Every drawing is
+  // recorded then: a limit of 30 keeps its own time and lost up to one picture in seven of a 30 fps camera.
   const perPicture = typeof preview.requestVideoFrameCallback === 'function';
+  const [picture] = (perPicture ? canvas.captureStream() : canvas.captureStream(30)).getVideoTracks();
   let handle = 0;
   const loop = () => {
     draw();

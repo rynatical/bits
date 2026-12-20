@@ -275,8 +275,19 @@ body,
   scrollbar-width: none;
 }
 
-/* Behind the words at the foot of a picture. White has to stay readable on a white picture, so it is dark all the
-   way up to the block it belongs to, and fades out in the 6rem above that. */
+/* Behind the words at the foot and the head of a picture. White has to stay readable on a white picture, so it is
+   dark all the way along the block it belongs to, and fades out in the 6rem beyond that. */
+.head-fade {
+  background: linear-gradient(
+    to bottom,
+    rgb(0 0 0 / 0.72),
+    rgb(0 0 0 / 0.62) calc(100% - 6rem),
+    rgb(0 0 0 / 0.36) calc(100% - 3.5rem),
+    rgb(0 0 0 / 0.12) calc(100% - 1.5rem),
+    transparent
+  );
+}
+
 .foot-fade {
   background: linear-gradient(
     to top,

@@ -31,6 +31,20 @@ describe('signing up needs an invite', () => {
     expect(container.textContent).not.toMatch(FAKE);
   });
 
+  it('names every field, for a screen reader and for a tap on the words', () => {
+    auth();
+    const fields = () => screen.getAllByText(/^(Handle|Password|New Password|Saved Recovery Code.*)$/).map((words) => {
+      const field = words.closest('label')?.control;
+      return [words.textContent, field?.getAttribute('autocomplete')];
+    });
+    expect(fields()).toEqual([['Handle', 'username'], ['Password', 'current-password']]);
+    expect(screen.getByLabelText('Handle')).toHaveAttribute('autocomplete', 'username');
+    expect(screen.getByLabelText('Password')).toHaveAttribute('type', 'password');
+    fireEvent.click(screen.getByRole('button', { name: 'Forgot password' }));
+    expect(screen.getByLabelText('New Password')).toHaveAttribute('type', 'password');
+    expect(screen.getByLabelText(/Saved Recovery Code/)).toHaveAttribute('type', 'text');
+  });
+
   it('offers an account to an invited person, without asking for an email', () => {
     const { container } = auth({
       initialMode: 'register',

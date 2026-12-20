@@ -169,7 +169,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             </p>
             <div
               data-testid="recovery-code-display"
-              className="font-mono text-[17px] font-bold tracking-[0.06em] py-3 px-2 rounded-[14px] bg-[var(--bg-secondary)] text-[var(--warm-accent)] select-all break-all"
+              className="font-mono text-[17px] font-bold tracking-[0.06em] py-3 px-2 rounded-[14px] bg-[var(--bg-secondary)] text-[var(--warm-accent)] select-all [overflow-wrap:anywhere]"
             >
               {pendingRecovery.code}
             </div>
@@ -350,8 +350,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
           {mode === 'recover' && (
             <>
               <p className="text-[13px] leading-relaxed text-[var(--label-secondary)]">
-                Your other devices are signed out, and invite links you have shared stop working. You get a new
-                recovery code.
+                Your other devices are signed out, and invite links you have shared stop working, also for people
+                who are waiting to join with one. You get a new recovery code.
               </p>
               <label className="block">
                 <span className="text-[11.5px] font-semibold text-[var(--label-secondary)] block mb-1">Saved Recovery Code (from Notes)</span>

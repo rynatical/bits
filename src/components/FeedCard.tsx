@@ -190,7 +190,7 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
               )}
             </FullScreenMedia>
 
-            <div className="pointer-events-none absolute inset-x-0 top-0 h-48 bg-gradient-to-b from-black/72 via-black/60 to-transparent" />
+            <div className="pointer-events-none absolute inset-x-0 top-0 h-[calc(env(safe-area-inset-top,0px)+112px+6rem)] head-fade" />
           </div>
         </>
       )}

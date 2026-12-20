@@ -264,11 +264,13 @@ describe('your account', () => {
     expect(screen.getByRole('heading', { name: 'Samantha Lee, refresh' })).toBeInTheDocument();
   });
 
-  it('says before a new password that open invites stop working', async () => {
+  it('says before a new password which invites stop working, and who waits with them', async () => {
+    const invite = { label: 'Invite link', createdAt: Date.now(), expiresAt: Date.now() + 86_400_000 };
+    server.invites = [{ ...invite, code: 'c1', waiting: 1 }, { ...invite, code: 'c2' }];
     await start();
     await openAccount();
     await tap('Password');
-    expect(screen.getByText(/invite links you have shared stop working/i)).toBeInTheDocument();
+    expect(screen.getByText(/your 2 open invites stop working\. 1 person is waiting to join with them/)).toBeInTheDocument();
   });
 
   it('ends on the sign-in screen once it is deleted', async () => {

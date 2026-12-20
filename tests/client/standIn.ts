@@ -308,7 +308,15 @@ export const routes: Record<string, (asked: Asked) => Answer> = {
     return ok({ ok: true });
   },
   'GET /api/nfc/invites': () =>
-    ok({ invites: server.invites.map((i) => ({ ...inviteAnswer(i), uses: 0, maxUses: 25, createdAt: i.createdAt })) }),
+    ok({
+      invites: server.invites.map((i) => ({
+        ...inviteAnswer(i),
+        uses: 0,
+        maxUses: 25,
+        waiting: i.waiting ?? 0,
+        createdAt: i.createdAt,
+      })),
+    }),
   'POST /api/nfc/invites': ({ body }) => {
     if (body.reuse === true && server.invites.length > 0) return ok({ invite: inviteAnswer(server.invites[0]) });
     const invite = {

@@ -31,10 +31,10 @@ it('examples in empty fields have a colour that is checked below, not the browse
   expect(rule).toContain('opacity: 1;'); // Firefox fades them otherwise
 });
 
-it('white words at the foot of a picture can be read even when the picture is white', () => {
-  const [, fade] = css.match(/\.foot-fade\s*\{([^}]*)\}/) ?? [];
+it.each(['foot', 'head'])('white words at the %s of a picture can be read even when the picture is white', (where) => {
+  const [, fade] = css.match(new RegExp(`\\.${where}-fade\\s*\\{([^}]*)\\}`)) ?? [];
   const stops = [...(fade ?? '').matchAll(/rgb\(0 0 0 \/ ([\d.]+)\)(?: calc\(100% - ([\d.]+)rem\))?/g)];
-  const behindWords = stops.slice(0, stops.findIndex(([, , above]) => above === '6') + 1); // it reaches 6rem above the words
+  const behindWords = stops.slice(0, stops.findIndex(([, , beyond]) => beyond === '6') + 1); // it reaches 6rem further
   expect(behindWords.length).toBeGreaterThanOrEqual(2);
   for (const [, dark] of behindWords) {
     const level = Math.round(255 * (1 - Number(dark))).toString(16).padStart(2, '0');

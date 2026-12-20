@@ -9,6 +9,8 @@ import { CommentRow } from './CommentRow';
 import { useAskBeforeLeaving } from './DiscardDialog';
 import { CharactersLeft, LoadFailed } from './FormParts';
 import { GifKeyboardDrawer } from './GifKeyboardDrawer';
+import { GrowingField } from './GrowingField';
+import { SheetGuard } from './Guard';
 import { PullToRefresh, RefreshTitle } from './PullToRefresh';
 import { SendStatus } from './SendStatus';
 import { useBackLayer } from '../utils/backStack';
@@ -102,7 +104,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
   const voice = useSend();
   const submitting = words.status.kind === 'sending' || voice.status.kind === 'sending';
   const [menuFor, setMenuFor] = useState<Reply | null>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const gifsAvailable = gifProvider() !== null;
 
   const resolvedAuthorId = useMemo(
@@ -262,7 +264,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
   const insertMention = (friend: Friend) => {
     playSoftTap();
     setDraftText((prev) =>
-      prev.replace(/(?:^|\s)@[a-z0-9_]*$/i, (m) => `${m.startsWith(' ') ? ' ' : ''}@${friend.handle} `)
+      prev.replace(/(^|\s)@[a-z0-9_]*$/i, (_, before) => `${before}@${friend.handle} `)
     );
     inputRef.current?.focus();
   };
@@ -486,10 +488,12 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
         {/* In-App Official GIPHY/KLIPY GIF Keyboard Drawer */}
         <AnimatePresence>
           {showGifDrawer && (
-            <GifKeyboardDrawer
-              onSelectGif={(gif) => void sendGif(gif)}
-              onClose={() => setShowGifDrawer(false)}
-            />
+            <SheetGuard onClose={() => setShowGifDrawer(false)}>
+              <GifKeyboardDrawer
+                onSelectGif={(gif) => void sendGif(gif)}
+                onClose={() => setShowGifDrawer(false)}
+              />
+            </SheetGuard>
           )}
         </AnimatePresence>
 
@@ -555,7 +559,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
               e.preventDefault();
               void sendWords();
             }}
-            className="flex items-center gap-1.5"
+            className="flex items-end gap-1.5"
           >
             {gifsAvailable && (
               <button
@@ -576,17 +580,12 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
               </button>
             )}
 
-            <input
-              ref={inputRef}
-              type="text"
+            <GrowingField
+              fieldRef={inputRef}
               value={draftText}
-              onChange={(e) => setDraftText(e.target.value)}
-              placeholder={
-                replyTarget
-                  ? `Reply to ${replyTarget.displayName}…`
-                  : 'Add a comment or @mention…'
-              }
-              className="flex-1 min-w-0 h-9 rounded-full bg-[var(--bg-secondary)] px-3.5 text-[16px] leading-none text-[var(--label-primary)] placeholder:text-[var(--label-tertiary)] outline-none"
+              onChange={setDraftText}
+              onEnter={() => void sendWords()}
+              placeholder={replyTarget ? `Reply to ${replyTarget.displayName}…` : 'Add a comment or @mention…'}
             />
 
             {hasWords && !recorder.recording ? (
@@ -627,13 +626,15 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
       {question}
       <AnimatePresence>
         {menuFor && postId && (
-          <CommentMenu
-            postId={postId}
-            comment={menuFor}
-            myId={resolvedAuthorId}
-            onClose={() => setMenuFor(null)}
-            onDeleted={(id, count) => onDeleted?.(id, count)}
-          />
+          <SheetGuard onClose={() => setMenuFor(null)}>
+            <CommentMenu
+              postId={postId}
+              comment={menuFor}
+              myId={resolvedAuthorId}
+              onClose={() => setMenuFor(null)}
+              onDeleted={(id, count) => onDeleted?.(id, count)}
+            />
+          </SheetGuard>
         )}
       </AnimatePresence>
     </motion.div>
