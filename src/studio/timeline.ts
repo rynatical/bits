@@ -8,6 +8,8 @@ export const MAX_FINISHED_SEC = 30;
 export const MIN_TRACK_SEC = 0.5;
 export const PHOTO_SEC = 5;
 export const MAX_OVERLAYS = 3;
+/** Characters in one text over the video. */
+export const MAX_TEXT = 60;
 /** New text begins in the middle of the screen, below a layer that begins at the top. */
 export const TEXT_STARTS_AT = 70;
 /** The lanes never show more than this: beyond it, dragging gets too coarse for a finger. */
@@ -111,12 +113,17 @@ export function finishedSec(project: StudioProject): number {
   return main.end - main.start;
 }
 
-/** V1 is the clip itself, V2.. the layers on top, T1.. texts, A1.. sounds. */
-export function trackCode(project: StudioProject, track: StudioTrack): string {
-  if (track.kind === 'main') return 'V1';
-  const index = project.tracks.filter((t) => t.kind === track.kind).findIndex((t) => t.id === track.id);
-  if (track.kind === 'overlay') return `V${index + 2}`;
-  return `${track.kind === 'text' ? 'T' : 'A'}${index + 1}`;
+/** What a track is called on its button, with a number when there are several like it. */
+export function trackName(project: StudioProject, track: StudioTrack): string {
+  const clip = mainTrack(project);
+  const nameOf = (t: StudioTrack) => {
+    if (t.kind === 'main') return Number.isFinite(t.sourceSec) ? 'Clip' : 'Photo';
+    if (t.kind === 'sound') return t.sourceId === clip.sourceId ? 'Sound' : 'Voice';
+    return t.kind === 'overlay' ? 'On top' : 'Text';
+  };
+  const name = nameOf(track);
+  const alike = project.tracks.filter((t) => nameOf(t) === name);
+  return alike.length > 1 ? `${name} ${alike.findIndex((t) => t.id === track.id) + 1}` : name;
 }
 
 const isOn = (track: StudioTrack, t: number) => !track.hidden && t >= track.start && t < track.end;
@@ -134,6 +141,42 @@ export function clampToFinished(project: StudioProject, t: number): number {
 export function overlayAt(project: StudioProject, t: number): StudioTrack | undefined {
   const on = project.tracks.filter((track) => track.kind === 'overlay' && isOn(track, t));
   return on[on.length - 1];
+}
+
+/** The layers that can be seen, in the order in which they come. */
+const seenLayers = (project: StudioProject): StudioTrack[] =>
+  project.tracks.filter((t) => t.kind === 'overlay' && !t.hidden).sort((a, b) => a.start - b.start);
+
+/** Whether one layer hides another for a while. */
+export function layersOverlap(project: StudioProject): boolean {
+  let takenTo = 0;
+  return seenLayers(project).some((layer) => {
+    const hides = layer.start < takenTo - 0.001;
+    takenTo = Math.max(takenTo, layer.end);
+    return hides;
+  });
+}
+
+const LEAST_ROOM_SEC = 1;
+
+/**
+ * Where a new photo or clip of this length goes: from `at` on, or else the next place where no other layer
+ * is. Only when there is no such place does it lie over the others.
+ */
+export function roomOnTop(project: StudioProject, at: number, lengthSec: number): { start: number; end: number } {
+  const main = mainTrack(project);
+  const least = Math.min(LEAST_ROOM_SEC, lengthSec, main.end - main.start);
+  const rooms: { start: number; end: number }[] = [];
+  let free = main.start;
+  for (const layer of [...seenLayers(project), { start: main.end, end: main.end }]) {
+    rooms.push({ start: free, end: Math.min(layer.start, main.end) });
+    free = Math.max(free, layer.end);
+  }
+  const isRoom = (room: { start: number; end: number }) => room.end - room.start >= least;
+  const room =
+    rooms.map(({ start, end }) => ({ start: Math.max(start, at), end })).find(isRoom) ??
+    rooms.find(isRoom) ?? { start: main.end - at < least ? main.start : at, end: main.end };
+  return { start: room.start, end: Math.min(room.end, room.start + lengthSec) };
 }
 
 export function textsAt(project: StudioProject, t: number): StudioTrack[] {

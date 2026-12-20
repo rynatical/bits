@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VideoStudioPage } from '../../src/components/VideoStudioPage.tsx';
 import { MakeError, RefusedFile } from '../../src/studio/engine.ts';
-import { createProject, StudioProject } from '../../src/studio/timeline.ts';
+import { addTrack, createProject, StudioProject } from '../../src/studio/timeline.ts';
 import { startVoiceover, VoiceError } from '../../src/studio/voiceover.ts';
 import type { SendState } from '../../src/utils/useSend.ts';
 import { saveVideo } from '../../src/studio/saveVideo.ts';
@@ -81,6 +81,7 @@ const current = () => engine.project as StudioProject;
 async function openStudio(onPublish = vi.fn().mockResolvedValue(true), file?: Blob) {
   const onShowToast = vi.fn();
   const onBack = vi.fn();
+  const onStopSending = vi.fn();
   const page = (sendStatus?: SendState) => (
     <VideoStudioPage
       videoUrl={CLIP}
@@ -90,13 +91,14 @@ async function openStudio(onPublish = vi.fn().mockResolvedValue(true), file?: Bl
       sendStatus={sendStatus}
       onBack={onBack}
       onPublish={onPublish}
+      onStopSending={onStopSending}
       onShowToast={onShowToast}
     />
   );
   const view = render(page());
   await screen.findByRole('button', { name: 'Record Voiceover' });
   const sending = (status: SendState) => view.rerender(page(status));
-  return { ...view, onPublish, onShowToast, onBack, sending };
+  return { ...view, onPublish, onStopSending, onShowToast, onBack, sending };
 }
 /** What Android's back button and the back swipe do. */
 const pressBack = async () => {
@@ -110,6 +112,19 @@ const slide = (label: string, value: number) =>
   fireEvent.change(screen.getByLabelText(label), { target: { value: String(value) } });
 const pickLayer = (file: File) =>
   fireEvent.change(screen.getByLabelText('Photo or clip to put on top'), { target: { files: [file] } });
+
+/** What the browser makes of a length such as "calc(max(44px, 10%) + 40px)" in a lane this wide. */
+const inPx = (css: string, lane: number): number =>
+  new Function(
+    'min',
+    'max',
+    `return ${css
+      .replace(/calc/g, '')
+      .replace(/([\d.]+)%/g, (_, n) => String((Number(n) / 100) * lane))
+      .replace(/px/g, '')}`
+  )(Math.min, Math.max);
+/** The grips at both ends of a bar, which lie outside the stretch of time it stands for. */
+const GRIPS = 40;
 
 beforeEach(() => {
   URL.createObjectURL = vi.fn(() => 'blob:http://localhost/finished');
@@ -233,9 +248,9 @@ describe('VideoStudioPage', () => {
       fireEvent.pointerMove(grip, { clientX: 100, pointerId: 1 });
       fireEvent.pointerMove(grip, { clientX: 130, pointerId: 1 });
       expect(main()).toMatchObject({ start: 71, end: 91 });
-      expect(parseFloat(/[\d.]+/.exec(bar.style.left)![0])).toBeCloseTo((13 / 36) * 100, 0);
+      expect(inPx(bar.style.left, 360) + GRIPS / 2).toBeCloseTo(130, 0);
       fireEvent.pointerUp(grip, { clientX: 130, pointerId: 1 });
-      expect(parseFloat(/[\d.]+/.exec(bar.style.left)![0])).toBeCloseTo((8 / 36) * 100, 0);
+      expect(inPx(bar.style.left, 360) + GRIPS / 2).toBeCloseTo(80, 0);
     });
 
     it("cuts the clip's sound where the lane shows it, though the sound runs on beyond", async () => {
@@ -459,6 +474,46 @@ describe('VideoStudioPage', () => {
     expect(engine.make).toHaveBeenCalledTimes(1);
   });
 
+  describe('when sending hangs', () => {
+    beforeEach(() => void vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true }));
+    afterEach(async () => {
+      cleanup();
+      await vi.advanceTimersByTimeAsync(100); // leaving takes its step out of the phone's history
+      vi.useRealTimers();
+    });
+    const openAndSend = async () => {
+      let answer!: (posted: boolean) => void;
+      const onPublish = vi.fn(() => new Promise<boolean>((done) => (answer = done)));
+      const opened = await openStudio(onPublish);
+      click('Publish');
+      await screen.findByRole('dialog', { name: 'Posting your video' });
+      return { ...opened, answer: (posted: boolean) => act(async () => answer(posted)) };
+    };
+    const wait = (sec: number) => act(async () => void (await vi.advanceTimersByTimeAsync(sec * 1000)));
+
+    it('offers a way out after a while, not as long as it moves on', async () => {
+      const { sending: show, onStopSending, answer } = await openAndSend();
+      for (const done of [0.1, 0.2, 0.3]) {
+        show({ kind: 'sending', progress: done });
+        await wait(12);
+        expect(screen.queryByRole('button', { name: 'Stop sending' })).toBeNull();
+      }
+      show({ kind: 'sending', progress: 1 });
+      await wait(16);
+      expect(screen.getByRole('dialog')).toHaveTextContent(/taking long/);
+      click('Keep waiting');
+      expect(screen.queryByRole('button', { name: 'Stop sending' })).toBeNull();
+      await wait(16);
+      click('Stop sending');
+      expect(onStopSending).toHaveBeenCalledTimes(1);
+      await answer(false);
+      // Nobody knows whether the last bit of it arrived.
+      expect(screen.getByRole('dialog', { name: 'Sending was stopped' })).toHaveTextContent(/may have gone out.*never posts it twice/);
+      expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+      expect(screen.queryByText(/not posted/)).toBeNull();
+    });
+  });
+
   it('sends the very same file again when posting failed, so it is never posted twice', async () => {
     let n = 0;
     URL.createObjectURL = vi.fn(() => `blob:http://localhost/finished-${++n}`);
@@ -499,10 +554,10 @@ describe('VideoStudioPage', () => {
     const { sending } = await openStudio(vi.fn().mockResolvedValue(false));
     click('Publish');
     await screen.findByText('Your video was not posted');
-    sending({ kind: 'failed', message: 'That post was deleted.', final: true });
-    expect(screen.getByRole('alert')).toHaveTextContent('That post was deleted.');
+    sending({ kind: 'failed', message: 'This post is gone.', final: true });
+    expect(screen.getByRole('alert')).toHaveTextContent('This post is gone.');
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
-    click('Save it');
+    click('Save your video');
     expect(await screen.findByText('Your video is ready')).toBeInTheDocument();
     expect(engine.make).toHaveBeenCalledTimes(1);
   });
@@ -641,13 +696,26 @@ describe('VideoStudioPage', () => {
     expect(current().tracks[1]).toMatchObject({ kind: 'overlay', label: 'Photo', start: 4, end: 9 });
   });
 
+  it('puts the next one where the first one ends, and says why one is not seen when they overlap', async () => {
+    await openStudio();
+    for (const count of [3, 4]) {
+      pickLayer(new File(['x'], 'p.jpg', { type: 'image/jpeg' }));
+      await waitFor(() => expect(current()?.tracks).toHaveLength(count));
+    }
+    expect(current().tracks.slice(1, 3)).toMatchObject([{ start: 0, end: 5 }, { start: 5, end: 10 }]);
+    expect(screen.queryByText(/one at a time/)).toBeNull();
+    click('On top 2 options');
+    click('Copy'); // only 2 seconds are left for it
+    expect(screen.getByText(/one at a time/)).toBeInTheDocument();
+  });
+
   it('can play any part of a long clip that was put on top', async () => {
     const { container } = await openStudio();
     engine.addPicture.mockResolvedValueOnce({ sourceId: 'long', sourceSec: 120 });
     pickLayer(new File(['x'], 'long.mov', { type: 'video/quicktime' }));
     await waitFor(() => expect(container.querySelectorAll('[data-track]')).toHaveLength(3));
     expect(screen.queryByRole('slider', { name: 'Which part of this clip' })).toBeNull();
-    click('V2 options');
+    click('On top options');
     const strip = screen.getByRole('slider', { name: 'Which part of this clip' });
     fireEvent.keyDown(strip, { key: 'PageUp' });
     expect(current().tracks[1]).toMatchObject({ start: 0, end: 5, offset: 10 });
@@ -670,12 +738,38 @@ describe('VideoStudioPage', () => {
     expect(current().tracks.some((t) => t.kind === 'text')).toBe(false);
   });
 
+  it('shows how long a text may be instead of cutting it, and posts none that is too long', async () => {
+    const { onPublish, onShowToast } = await openStudio();
+    click('Text');
+    click('Add text');
+    const write = (text: string) => fireEvent.change(screen.getByLabelText('Text over your video'), { target: { value: text } });
+    write('a'.repeat(49));
+    expect(screen.queryByText(/left|too many/)).toBeNull();
+    write('a'.repeat(50));
+    expect(screen.getByText('10 characters left')).toBeInTheDocument();
+    write('a'.repeat(63));
+    expect(screen.getByText('3 characters too many')).toBeInTheDocument();
+    expect(screen.getByLabelText('Text over your video')).toHaveValue('a'.repeat(63));
+    click('Add more text');
+    write('Short');
+    for (const button of ['Publish', 'Export']) {
+      click('Tracks');
+      await act(async () => click(button));
+      expect(onShowToast).toHaveBeenLastCalledWith(expect.stringMatching(/too long/));
+      expect(screen.getByLabelText('Text over your video')).toHaveValue('a'.repeat(63));
+    }
+    expect(engine.make).not.toHaveBeenCalled();
+    write('a'.repeat(60));
+    click('Publish');
+    await waitFor(() => expect(onPublish).toHaveBeenCalledTimes(1));
+  });
+
   it('mutes, copies, turns down and removes a sound', async () => {
     const scrolled = vi.fn();
     Element.prototype.scrollIntoView = scrolled;
     await openStudio();
     expect(scrolled).not.toHaveBeenCalled();
-    click('A1 options');
+    click('Sound options');
     // On a small phone the volume would open below the visible rows.
     expect(scrolled.mock.contexts[0]).toContainElement(screen.getByLabelText('Volume'));
     click('Mute');
@@ -686,7 +780,7 @@ describe('VideoStudioPage', () => {
     expect(current().tracks[1].volume).toBe(0.4);
     click('Copy');
     expect(current().tracks).toHaveLength(3);
-    click('A2 options');
+    click('Sound 2 options');
     // The first row's actions may still be sliding shut, so take the last one.
     fireEvent.click(screen.getAllByRole('button', { name: 'Remove' }).slice(-1)[0]);
     expect(current().tracks).toHaveLength(2);
@@ -704,7 +798,37 @@ describe('VideoStudioPage', () => {
     fireEvent.pointerMove(grip, { clientX: 100, pointerId: 1 });
 
     expect(current().tracks[0]).toMatchObject({ start: 0, end: 9 });
-    expect(within(bar).getByText('Your clip · 9.0s')).toBeInTheDocument();
+    expect(bar).toHaveTextContent('Your clip · 9.0s');
+  });
+
+  describe('a bar in its lane', () => {
+    it.each([
+      [0, 0.5],
+      [3, 1],
+      [11.5, 0.5],
+      [0, 3],
+      [2, 6],
+      [0, 12],
+    ])('from second %s, %s long, has a middle for a finger between its grips, on every phone', async (start, length) => {
+      engine.open.mockImplementation(async () =>
+        addTrack(createProject({ sourceId: 'a', durationSec: 12, soundSec: 0 }), {
+          id: 'text', kind: 'text', label: 'Text', text: 'Hi', start, end: start + length, offset: 0, sourceSec: Infinity, hidden: false,
+        })
+      );
+      const { container } = await openStudio();
+      const bar = container.querySelector('[data-track="text"]') as HTMLElement;
+      for (const lane of [190, 265, 310]) {
+        const from = inPx(bar.style.left, lane) + GRIPS / 2;
+        const middle = inPx(bar.style.width, lane) - GRIPS;
+        const sec = lane / 12;
+        expect(middle).toBeCloseTo(Math.max(44, length * sec));
+        expect(from).toBeGreaterThanOrEqual(0);
+        expect(from + middle).toBeLessThanOrEqual(lane + 0.01);
+        // Wide enough, it begins and ends exactly where the text does
+        if (length * sec > 44) expect(from).toBeCloseTo(start * sec);
+        else expect(Math.abs(from + 22 - (start + length / 2) * sec)).toBeLessThanOrEqual(22);
+      }
+    });
   });
 
   it('records a voiceover as its own sound, aligned with the picture', async () => {

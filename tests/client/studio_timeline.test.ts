@@ -18,11 +18,19 @@ import {
   StudioProject,
   StudioTrack,
   textsAt,
-  trackCode,
+  layersOverlap,
+  roomOnTop,
+  trackName,
   trimTrack,
   updateTrack,
 } from '../../src/studio/timeline.ts';
 
+/** V1 is the clip itself, V2.. the layers on top, T1.. texts, A1.. sounds. */
+const trackCode = (p: StudioProject, t: StudioProject['tracks'][number]) => {
+  if (t.kind === 'main') return 'V1';
+  const index = p.tracks.filter((other) => other.kind === t.kind).indexOf(t);
+  return { overlay: `V${index + 2}`, text: `T${index + 1}`, sound: `A${index + 1}` }[t.kind];
+};
 const track = (p: StudioProject, code: string) => p.tracks.find((t) => trackCode(p, t) === code)!;
 
 const overlay = (over: Partial<StudioTrack> = {}): StudioTrack => ({
@@ -333,5 +341,58 @@ describe('cutting a damaged clip at its last good moment', () => {
   it('cuts nothing down to less than half a second', () => {
     const p = clip();
     expect(cut(p, 'V1', 0.4)).toBe(p);
+  });
+});
+
+describe('what tracks are called', () => {
+  const names = (p: StudioProject) => p.tracks.map((t) => trackName(p, t));
+
+  it('is a plain word, with a number only where there are several', () => {
+    let p = createProject({ sourceId: 'a', durationSec: 12, soundSec: 12 });
+    p = addTrack(addTrack(p, overlay({ id: 'l1' })), voice({ id: 'v1' }));
+    expect(names(p)).toEqual(['Clip', 'On top', 'Sound', 'Voice']);
+    p = addTrack(addTrack(p, overlay({ id: 'l2' })), voice({ id: 'v2' }));
+    p = addTrack(p, text());
+    expect(names(p)).toEqual(['Clip', 'On top 1', 'On top 2', 'Text', 'Sound', 'Voice 1', 'Voice 2']);
+  });
+
+  it('tells a photo from a clip', () => {
+    expect(names(createProject({ sourceId: 'a', durationSec: Infinity, soundSec: 0 }))).toEqual(['Photo']);
+  });
+});
+
+describe('room for one more photo or clip on top', () => {
+  const clip = (...layers: [start: number, end: number, hidden?: boolean][]) =>
+    layers.reduce(
+      (p, [start, end, hidden = false], i) =>
+        addTrack(p, overlay({ id: `l${i}`, sourceSec: Infinity, start, end, hidden })),
+      createProject({ sourceId: 'a', durationSec: 20, soundSec: 0 })
+    );
+
+  it.each([
+    ['at the playhead', clip(), 4, { start: 4, end: 9 }],
+    ['at the beginning when the playhead is almost at the end', clip(), 19.5, { start: 0, end: 5 }],
+    ['after the one that is there', clip([0, 5]), 0, { start: 5, end: 10 }],
+    ['after the one at the playhead', clip([3, 8]), 4, { start: 8, end: 13 }],
+    ['up to the next one', clip([7, 12]), 4, { start: 4, end: 7 }],
+    ['past a gap that is too small', clip([0, 5], [5.4, 10]), 0, { start: 10, end: 15 }],
+    ['before it when nothing is left after it', clip([6, 20]), 7, { start: 0, end: 5 }],
+    ['over one that is hidden', clip([0, 20, true]), 2, { start: 2, end: 7 }],
+    ['over the others when there is no room at all', clip([0, 20]), 2, { start: 2, end: 7 }],
+  ])('is %s', (_where, p, at, place) => {
+    expect(roomOnTop(p, at, 5)).toEqual(place);
+  });
+
+  it('is looked for in the part that is kept', () => {
+    const p = clip([4, 8]);
+    const kept = { ...p, tracks: p.tracks.map((t) => (t.kind === 'main' ? { ...t, start: 4, end: 10, offset: 4 } : t)) };
+    expect(roomOnTop(kept, 4, 5)).toEqual({ start: 8, end: 10 });
+  });
+
+  it('tells when two would hide each other', () => {
+    expect(layersOverlap(clip([0, 5], [5, 10]))).toBe(false);
+    expect(layersOverlap(clip([0, 5], [4, 10]))).toBe(true);
+    expect(layersOverlap(clip([4, 10], [0, 5]))).toBe(true);
+    expect(layersOverlap(clip([0, 5], [4, 10, true]))).toBe(false);
   });
 });

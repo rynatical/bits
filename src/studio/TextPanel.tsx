@@ -1,11 +1,12 @@
 import React from 'react';
 import { Plus, Trash2 } from 'lucide-react';
+import { CharactersLeft } from '../components/FormParts';
 import { playSoftTap } from '../utils/sound';
-import { StudioTrack, TEXT_STARTS_AT } from './timeline';
+import { MAX_TEXT, StudioTrack, TEXT_STARTS_AT } from './timeline';
 
 /** Writes, places and times the texts of the video. `timing` is the bar of the text being changed. */
 export const TextPanel: React.FC<{
-  texts: { track: StudioTrack; code: string }[];
+  texts: { track: StudioTrack; name: string }[];
   active?: StudioTrack;
   timing: React.ReactNode;
   onSelect: (track: StudioTrack) => void;
@@ -18,7 +19,7 @@ export const TextPanel: React.FC<{
     <div className="rounded-[20px] bg-white/[0.07] border border-white/10 p-4 space-y-3 overflow-y-auto no-scrollbar">
       {texts.length > 1 && (
         <div className="flex flex-wrap gap-1.5">
-          {texts.map(({ track, code }) => (
+          {texts.map(({ track, name }) => (
             <button
               key={track.id}
               type="button"
@@ -30,7 +31,7 @@ export const TextPanel: React.FC<{
                 track.id === active?.id ? 'bg-white text-[#141413]' : 'bg-white/12 text-white/80'
               }`}
             >
-              {code}
+              {name}
             </button>
           ))}
         </div>
@@ -44,7 +45,6 @@ export const TextPanel: React.FC<{
               aria-label="Text over your video"
               onChange={(e) => onChange(active, { text: e.target.value })}
               placeholder="Write something..."
-              maxLength={60}
               className="flex-1 min-w-0 h-11 rounded-[14px] bg-white/10 px-3.5 text-[16px] text-white placeholder:text-white/65 outline-none"
             />
             <button
@@ -59,6 +59,7 @@ export const TextPanel: React.FC<{
               <Trash2 className="w-4 h-4" />
             </button>
           </div>
+          <CharactersLeft text={active.text ?? ''} max={MAX_TEXT} overPicture />
           <div className="space-y-1.5">
             <div className="flex justify-between text-[12.5px]">
               <span>Vertical position</span>

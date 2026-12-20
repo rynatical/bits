@@ -16,17 +16,20 @@ import {
   finishedSec,
   formatClock,
   laneView,
+  layersOverlap,
   mainTrack,
   MAX_FINISHED_SEC,
   MAX_OVERLAYS,
+  MAX_TEXT,
   moveTrack,
   newId,
   removeTrack,
+  roomOnTop,
   slipTrack,
   StudioProject,
   StudioTrack,
   TEXT_STARTS_AT,
-  trackCode,
+  trackName,
   trimTrack,
   updateTrack,
 } from '../studio/timeline';
@@ -38,6 +41,7 @@ import { pictureFit } from '../utils/pictureShape';
 import { playSoftTap } from '../utils/sound';
 import { isTooLong, TEXT_LIMITS } from '../utils/textLimits';
 import { SendState } from '../utils/useSend';
+import { useHangs } from '../studio/useHangs';
 import { useScreenSize } from '../studio/useScreenSize';
 import { useAskBeforeLeaving } from './DiscardDialog';
 import { CharactersLeft } from './FormParts';
@@ -66,6 +70,8 @@ export interface VideoStudioPageProps {
   onBack: () => void;
   /** Resolves to whether the post went out; the studio stays open if it did not. */
   onPublish: (payload: StudioPublishPayload) => Promise<boolean>;
+  /** Gives up sending; onPublish then resolves to false. */
+  onStopSending?: () => void;
   onShowToast: (msg: string) => void;
 }
 
@@ -77,7 +83,7 @@ type Panel =
   | { kind: 'silent' }
   | { kind: 'broken'; broken: BrokenPart }
   | { kind: 'ready'; video: FinishedVideo }
-  | { kind: 'not-posted' }
+  | { kind: 'not-posted'; stopped: boolean }
   | { kind: 'problem'; title: string; detail: string; action: string; next: Purpose };
 
 interface VoiceState {
@@ -123,6 +129,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
   sendStatus,
   onBack,
   onPublish,
+  onStopSending,
   onShowToast,
 }) => {
   const [project, setProject] = useState<StudioProject | null>(null);
@@ -152,6 +159,8 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
   const finishTakeRef = useRef<() => void>(() => {});
   const makingRef = useRef<AbortController | null>(null);
   const handingOverRef = useRef(false);
+  /** The person did not want to wait for sending any longer. */
+  const stoppedRef = useRef(false);
   /** Kept with its address until it is posted or the edit changes, so sending again never posts twice. */
   const finishedRef = useRef<{ project: StudioProject; video: FinishedVideo; url: string } | null>(null);
 
@@ -282,9 +291,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
       const { sourceId, sourceSec } = await engine.addPicture(file);
       const isPhoto = !Number.isFinite(sourceSec);
       edit((p) => {
-        const main = mainTrack(p);
-        // At the playhead, unless that leaves hardly any room before the end.
-        const start = main.end - playhead < 1 ? main.start : playhead;
+        const place = roomOnTop(p, playhead, Math.min(sourceSec, NEW_LAYER_SEC));
         return addTrack(p, {
           id: newId('overlay'),
           kind: 'overlay',
@@ -292,8 +299,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
           sourceId,
           sourceSec,
           offset: 0,
-          start,
-          end: Math.min(main.end, start + Math.min(sourceSec, NEW_LAYER_SEC)),
+          ...place,
           hidden: false,
         });
       });
@@ -415,8 +421,19 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
     }
   };
 
+  /** Opens the text that has to be shortened, if there is one. */
+  const hasTextTooLong = () => {
+    const text = projectRef.current?.tracks.find((t) => t.kind === 'text' && !t.hidden && isTooLong(t.text ?? '', MAX_TEXT));
+    if (!text) return false;
+    setToolTab('text');
+    setTextId(text.id);
+    onShowToast(`This text is too long. Keep it to ${MAX_TEXT} characters.`);
+    return true;
+  };
+
   const publish = once(async () => {
     playSoftTap();
+    if (hasTextTooLong()) return;
     const finished = await makeVideo('publish');
     if (!finished) return;
     const { video, url } = finished;
@@ -431,17 +448,19 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
       return;
     }
     setPanel({ kind: 'posting' });
+    stoppedRef.current = false;
     const posted = await onPublish({
       videoUrl: url,
       posterUrl: video.posterUrl,
       durationSec: video.durationSec,
       caption: caption.trim(),
     }).catch(() => false);
-    if (!posted) setPanel({ kind: 'not-posted' });
+    if (!posted) setPanel({ kind: 'not-posted', stopped: stoppedRef.current });
   });
 
   const exportVideo = once(async () => {
     playSoftTap();
+    if (hasTextTooLong()) return;
     const finished = await makeVideo('save');
     if (finished) setPanel({ kind: 'ready', video: finished.video });
   });
@@ -507,6 +526,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
 
   const main = project && mainTrack(project);
   const isLong = main !== null && Number.isFinite(main.sourceSec) && main.sourceSec > MAX_FINISHED_SEC + 0.1;
+  const sendingHangs = useHangs(panel?.kind === 'posting', sendStatus?.kind === 'sending' ? sendStatus.progress : null);
   const recording = voice?.phase === 'recording';
   const failure = sendStatus?.kind === 'failed' ? sendStatus : null;
   const busy = voice !== null || adding;
@@ -570,7 +590,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
       </header>
 
       {/* Preview: the finished video, live */}
-      <div className="relative flex-1 min-h-[210px] mx-3 mt-2.5 rounded-[22px] overflow-hidden bg-black border border-white/10">
+      <div className="relative flex-1 min-h-[196px] mx-3 mt-2.5 rounded-[22px] overflow-hidden bg-black border border-white/10">
         {/* The videos the picture is drawn from; they have to be on the page to keep running. */}
         <div
           ref={stageRef}
@@ -719,19 +739,20 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
               <span className="text-[10.5px] font-mono text-white/60 tabular-nums">{finishedSec(project).toFixed(1)}s</span>
             </div>
 
-            <p className="text-[11px] text-white/60 px-1 shrink-0">
-              {voice
-                ? 'The sound is off while you speak, so only your voice is recorded.'
-                : 'Drag the ends to trim, the middle to move. Tap a label for more.'}
-            </p>
-
             <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar space-y-2 pr-0.5 pb-1">
+              <p className="text-[11px] text-white/60 px-1">
+                {voice
+                  ? 'The sound is off while you speak, so only your voice is recorded.'
+                  : layersOverlap(project)
+                    ? 'Photos and clips on top show one at a time. Where two overlap, you see the lower one in this list.'
+                    : 'Drag the ends to trim, the middle to move. Tap a name for more.'}
+              </p>
               {project.tracks.map((track) => (
                 <TrackRow
                   key={track.id}
                   {...barFor(project, track)}
                   locked={busy}
-                  code={trackCode(project, track)}
+                  name={trackName(project, track)}
                   expanded={expandedId === track.id}
                   onToggleExpanded={() => {
                     playSoftTap();
@@ -825,7 +846,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
 
         {toolTab === 'text' && project && (
           <TextPanel
-            texts={texts.map((track) => ({ track, code: trackCode(project, track) }))}
+            texts={texts.map((track) => ({ track, name: trackName(project, track) }))}
             active={activeText}
             timing={activeText && <TrimBar {...barFor(project, activeText)} />}
             onSelect={(track) => {
@@ -872,26 +893,44 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
             title="Posting your video"
             progress={sendStatus?.kind === 'sending' ? (sendStatus.progress ?? 0) : 0}
             progressName="Sending"
-            buttons={[]}
+            detail={sendingHangs.hangs ? 'This is taking long. Your video is finished and stays here, whatever you choose.' : undefined}
+            buttons={
+              sendingHangs.hangs
+                ? [
+                    { label: 'Keep waiting', onClick: sendingHangs.wait },
+                    {
+                      label: 'Stop sending',
+                      onClick: () => {
+                        stoppedRef.current = true;
+                        onStopSending?.();
+                      },
+                    },
+                  ]
+                : []
+            }
           />
         )}
         {panel?.kind === 'not-posted' && (
           <StudioPanel
             key="not-posted"
-            title="Your video was not posted"
+            title={panel.stopped ? 'Sending was stopped' : 'Your video was not posted'}
             isProblem
-            detail={[
-              failure?.message,
-              failure?.final
-                ? 'It is finished, so you can save it to your phone.'
-                : 'It is finished and still here, so trying again is quick.',
-            ]
-              .filter(Boolean)
-              .join(' ')}
+            detail={
+              panel.stopped
+                ? 'Your video is still here. It may have gone out all the same; trying again never posts it twice.'
+                : [
+                    failure?.message,
+                    failure?.final
+                      ? 'It is finished, so you can save it to your phone.'
+                      : 'It is finished and still here, so trying again is quick.',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')
+            }
             buttons={[
               { label: 'Keep editing', onClick: () => setPanel(null) },
-              failure?.final
-                ? { label: 'Save it', onClick: () => void exportVideo(), primary: true }
+              failure?.final && !panel.stopped
+                ? { label: 'Save your video', onClick: () => void exportVideo(), primary: true }
                 : { label: 'Try again', onClick: () => void publish(), primary: true },
             ]}
           />

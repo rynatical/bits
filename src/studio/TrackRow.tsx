@@ -7,7 +7,10 @@ import { StudioTrack } from './timeline';
 
 export type DragMode = 'start' | 'end' | 'move';
 
-const SMALLEST_BAR = '46px';
+/** The room for a grip and its edge, on either side of the stretch of time a bar stands for. */
+const GRIP_PX = 20;
+/** Between its grips, even the shortest bar is wide enough for a finger to move it by. */
+const SMALLEST_PX = 44;
 
 const BAR_COLORS = {
   main: 'linear-gradient(90deg, #27272c 0%, #3d3d45 100%)',
@@ -65,6 +68,13 @@ export const TrimBar: React.FC<TrimBarProps> = ({
     end: Math.max(view.start, Math.min(view.end, track.end)),
   };
   const heard = Math.max(0, Math.min(track.end, kept.end) - Math.max(track.start, kept.start));
+  const [from, to] = [pct(shown.start), pct(shown.end)];
+  // What lies outside the finished video is dimmed, in the bar and in the empty lane behind it.
+  const cutOff = {
+    before: ((kept.start - shown.start) / (shown.end - shown.start)) * 100,
+    after: ((shown.end - kept.end) / (shown.end - shown.start)) * 100,
+  };
+  const isCut = { start: track.start < kept.start - 0.001, end: track.end > kept.end + 0.001 };
 
   const startDrag = (e: React.PointerEvent, mode: DragMode) => {
     if (locked || !laneRef.current) return;
@@ -108,8 +118,12 @@ export const TrimBar: React.FC<TrimBarProps> = ({
     <div
       {...handlers(mode)}
       data-grip={mode}
-      className={`relative h-full w-[19px] bg-black/32 flex items-center justify-center shrink-0 cursor-ew-resize touch-pan-y after:absolute after:-inset-y-1.5 after:w-[34px] ${
-        mode === 'start' ? 'rounded-l-[8px] after:right-0' : 'rounded-r-[8px] after:left-0'
+      className={`relative h-full w-[19px] flex items-center justify-center shrink-0 cursor-ew-resize touch-pan-y after:absolute after:-inset-y-[5px] ${
+        isCut[mode] ? 'bg-black/65' : 'bg-black/32'
+      } ${
+        mode === 'start'
+          ? 'rounded-l-[8px] after:-left-[15px] after:right-0 @min-[128px]:after:-right-2.5'
+          : 'rounded-r-[8px] after:-right-[15px] after:left-0 @min-[128px]:after:-left-2.5'
       }`}
     >
       <span className="w-[2.5px] h-4 rounded-full bg-white/85" />
@@ -117,47 +131,61 @@ export const TrimBar: React.FC<TrimBarProps> = ({
   );
 
   return (
-    <div
-      ref={laneRef}
-      className="relative flex-1 h-10 rounded-[11px] bg-white/[0.06] overflow-hidden select-none touch-pan-y"
-    >
-      <div
-        {...handlers('move')}
-        data-track={track.id}
-        style={{
-          left: `min(${pct(shown.start)}%, calc(100% - ${SMALLEST_BAR}))`,
-          width: `max(${SMALLEST_BAR}, ${((shown.end - shown.start) / viewSec) * 100}%)`,
-          background: track.hidden ? 'rgba(255,255,255,0.12)' : BAR_COLORS[track.kind],
-          borderColor: live ? '#ff5733' : 'rgba(255,255,255,0.22)',
-          opacity: track.hidden ? 0.6 : 1,
-        }}
-        className={`absolute top-0.5 bottom-0.5 rounded-[9px] border flex items-center justify-between cursor-grab active:cursor-grabbing touch-pan-y ${
-          held || live ? '' : 'transition-[left,width] duration-150'
-        }`}
-      >
-        {grip('start')}
-        <span className="px-1 text-[10.5px] font-semibold text-white truncate pointer-events-none">
-          {live ? `● ${label}` : `${label} · ${heard.toFixed(1)}s`}
-        </span>
-        {grip('end')}
+    <div className="flex-1 min-w-0 h-10 px-5 rounded-[11px] bg-white/[0.06] select-none touch-pan-y">
+      {/* From its left to its right edge this is the stretch of time in view; the grips reach out of it. */}
+      <div ref={laneRef} className="relative h-full">
+        {track.kind !== 'main' && from < to && (
+          <>
+            {pct(kept.start) > 0 && (
+              <div
+                className="pointer-events-none absolute inset-y-0 -left-5 rounded-l-[11px] bg-black/55"
+                style={{ width: `calc(${pct(kept.start)}% + ${GRIP_PX}px)` }}
+              />
+            )}
+            {pct(kept.end) < 100 && (
+              <div
+                className="pointer-events-none absolute inset-y-0 -right-5 rounded-r-[11px] bg-black/55"
+                style={{ left: `${pct(kept.end)}%` }}
+              />
+            )}
+          </>
+        )}
+        <div
+          {...handlers('move')}
+          data-track={track.id}
+          style={{
+            left: `calc(min(max(0%, min(${from}%, ${(from + to) / 2}% - ${SMALLEST_PX / 2}px)), 100% - ${SMALLEST_PX}px) - ${GRIP_PX}px)`,
+            width: `calc(max(${SMALLEST_PX}px, ${to - from}%) + ${2 * GRIP_PX}px)`,
+            background: track.hidden ? 'rgba(255,255,255,0.12)' : BAR_COLORS[track.kind],
+            borderColor: live ? '#ff5733' : 'rgba(255,255,255,0.22)',
+            opacity: track.hidden ? 0.6 : 1,
+          }}
+          className={`@container isolate absolute top-0.5 bottom-0.5 rounded-[9px] border flex items-center cursor-grab active:cursor-grabbing touch-pan-y after:absolute after:inset-x-0 after:-inset-y-[5px] after:-z-10 ${
+            held || live ? '' : 'transition-[left,width] duration-150'
+          }`}
+        >
+          {grip('start')}
+          <div className="relative flex-1 min-w-0 h-full px-1 flex items-center justify-center overflow-hidden whitespace-pre text-[10.5px] font-semibold text-white tabular-nums pointer-events-none">
+            {cutOff.before > 0 && <span className="absolute inset-y-0 left-0 bg-black/55" style={{ width: `${cutOff.before}%` }} />}
+            {cutOff.after > 0 && <span className="absolute inset-y-0 right-0 bg-black/55" style={{ width: `${cutOff.after}%` }} />}
+            {live && <span className="relative">● </span>}
+            <span className="relative truncate hidden @min-[128px]:block">{label}</span>
+            {!live && <span className="relative hidden @min-[128px]:block"> · </span>}
+            {!live && <span className="relative">{heard.toFixed(1)}s</span>}
+          </div>
+          {grip('end')}
+        </div>
+        <div
+          className="pointer-events-none absolute top-0 bottom-0 w-[1.5px] bg-[var(--warm-accent-dark)] z-20"
+          style={{ left: `${Math.min(100, Math.max(0, pct(playhead)))}%` }}
+        />
       </div>
-
-      {track.kind !== 'main' && (
-        <>
-          <div className="pointer-events-none absolute inset-y-0 left-0 bg-black/55" style={{ width: `${pct(kept.start)}%` }} />
-          <div className="pointer-events-none absolute inset-y-0 right-0 bg-black/55" style={{ left: `${pct(kept.end)}%` }} />
-        </>
-      )}
-      <div
-        className="pointer-events-none absolute top-0 bottom-0 w-[1.5px] bg-[var(--warm-accent-dark)] z-20"
-        style={{ left: `${pct(playhead)}%` }}
-      />
     </div>
   );
 };
 
 interface TrackRowProps extends TrimBarProps {
-  code: string;
+  name: string;
   expanded: boolean;
   onToggleExpanded: () => void;
   onToggleHidden: () => void;
@@ -170,7 +198,7 @@ interface TrackRowProps extends TrimBarProps {
 
 /** One track: its label, which opens into small actions, and its bar. */
 export const TrackRow: React.FC<TrackRowProps> = ({
-  code,
+  name,
   expanded,
   onToggleExpanded,
   onToggleHidden,
@@ -188,7 +216,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   }, [expanded]);
   const isSound = track.kind === 'sound';
   // The touch area is measured from inside the border, so it reaches out 3 px for 44 in all.
-  const badge = `relative after:absolute after:-inset-y-[3px] after:-left-px after:-right-[5px] h-10 min-w-[40px] px-2 rounded-[10px] text-[11px] font-bold flex items-center justify-center border ${
+  const badge = `relative after:absolute after:-inset-y-[3px] after:-left-px after:-right-[5px] h-10 w-[54px] rounded-[10px] text-[11px] font-bold flex items-center justify-center border ${
     expanded ? 'border-white/45' : 'border-transparent'
   } ${BADGE_COLORS[track.kind]}`;
   const action =
@@ -199,20 +227,20 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   return (
     <div ref={rowRef} className="space-y-1.5">
       <div className="flex items-center gap-1.5">
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="relative z-10 flex items-center gap-1 shrink-0">
           {track.kind === 'main' ? (
-            <span className={badge}>{code}</span>
+            <span className={badge}>{name}</span>
           ) : (
             <motion.button
               type="button"
               layout
               whileTap={{ scale: 0.92 }}
               onClick={onToggleExpanded}
-              aria-label={`${code} options`}
+              aria-label={`${name} options`}
               aria-expanded={expanded}
               className={`${badge} cursor-pointer`}
             >
-              {code}
+              {name}
             </motion.button>
           )}
           <AnimatePresence>
