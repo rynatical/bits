@@ -5,6 +5,7 @@ import path from 'node:path';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createBitsServer, BitsServerInstance } from '../../server/app.ts';
+import { registerUnconnected } from './helpers.ts';
 
 function generateValidPushKeys() {
   const ecdh = crypto.createECDH('prime256v1');
@@ -147,6 +148,38 @@ describe('GC Hub-Style Web Push, Notification Preferences & Graceful Updates', (
     expect(upd.body.currentVersion).toBeTruthy();
     expect(Array.isArray(upd.body.busy)).toBe(true);
     expect(Array.isArray(upd.body.blocking)).toBe(true);
+  });
+
+  it('keeps every testing and technical tool for the admin account', async () => {
+    const member = (
+      await registerUnconnected(srv, { handle: 'member', displayName: 'Member', password: 'Password123!' })
+    ).headers['set-cookie'] as unknown as string[];
+    const tools = [
+      ['get', '/api/admin/status'],
+      ['get', '/api/admin/waitlist'],
+      ['post', '/api/prompt/trigger'],
+      ['post', '/api/push/test'],
+      ['get', '/api/updates/status'],
+      ['post', '/api/updates/check'],
+      ['post', '/api/updates/apply'],
+      ['get', '/api/pqc/public-key'],
+      ['post', '/api/pqc/handshake'],
+      ['post', '/api/pqc/echo'],
+    ] as const;
+
+    for (const [method, url] of tools) {
+      const asMember = await request(srv.app)[method](url).set('Cookie', member).set('X-Bits-Client', '1');
+      expect([url, asMember.status]).toEqual([url, 403]);
+      const asNobody = await request(srv.app)[method](url).set('X-Bits-Client', '1');
+      expect([url, asNobody.status]).toEqual([url, 401]);
+    }
+
+    const status = await request(srv.app).get('/api/admin/status').set('Cookie', cookies).expect(200);
+    expect(status.body.cache.cachedItems).toBeTypeOf('number');
+    expect(status.body.prompt.todayState).toBeTruthy();
+    const publicHealth = await request(srv.app).get('/healthz').expect(200);
+    expect(publicHealth.body).not.toHaveProperty('cacheStats');
+    expect(publicHealth.body).not.toHaveProperty('pid');
   });
 
   it('schedules and automatically fires the random awake-hours Daily Prompt once per day without leaking time or question', async () => {

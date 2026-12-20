@@ -5,7 +5,7 @@ import { CommentGif, Friend, Reply } from '../types';
 import { AudioBubble, formatAudioTime } from './AudioBubble';
 import { Avatar } from './Avatar';
 import { AutoplayGif, GifKeyboardDrawer } from './GifKeyboardDrawer';
-import { isGifSearchConfigured } from '../utils/gifClient';
+import { gifProvider } from '../utils/gifClient';
 import { playSoftTap } from '../utils/sound';
 import { useVoiceRecorder, VoiceRecording } from '../utils/useVoiceRecorder';
 
@@ -88,7 +88,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
   const [unsentVoice, setUnsentVoice] = useState<VoiceRecording | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
-  const gifsAvailable = isGifSearchConfigured();
+  const gifsAvailable = gifProvider() !== null;
 
   const resolvedAuthorId = useMemo(
     () => currentUserId ?? Object.values(friendsMap).find((f) => f.isYou)?.id ?? 'you',

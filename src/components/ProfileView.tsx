@@ -1,11 +1,11 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Check,
   ChevronLeft,
   Download,
   EyeOff,
-  KeyRound,
+  Loader2,
   MessageSquareText,
   Nfc,
   Pencil,
@@ -15,21 +15,22 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { FeedPost, Friend } from '../types';
-import { AudioBubble } from './AudioBubble';
+import { Friend } from '../types';
+import { AudioBubble, formatAudioTime } from './AudioBubble';
 import { Avatar, EditableAvatar } from './Avatar';
 import { playSoftTap } from '../utils/sound';
+import { useAuthorPosts } from '../utils/useAuthorPosts';
 
 interface ProfileViewProps {
   profile: Friend;
   friendsMap: Record<string, Friend>;
-  posts: FeedPost[];
   isOwnProfile: boolean;
   onBack?: () => void;
   onSelectFriend: (friendId: string) => void;
   onOpenSettings?: () => void;
   onEditAvatar?: () => void;
-  onUpdateBio?: (bio: string) => void;
+  /** Resolves to whether it was saved; the editor stays open if not. */
+  onUpdateProfile?: (changes: { bio: string; currentVibe: string }) => Promise<boolean>;
   onExportAllData?: () => void;
   onShowToast: (msg: string) => void;
   onScrollDirection?: (dir: 'up' | 'down', atTop: boolean) => void;
@@ -40,20 +41,21 @@ type ProfileSection = 'bits' | 'discussions';
 export const ProfileView: React.FC<ProfileViewProps> = ({
   profile,
   friendsMap,
-  posts,
   isOwnProfile,
   onBack,
   onSelectFriend,
   onOpenSettings,
   onEditAvatar,
-  onUpdateBio,
+  onUpdateProfile,
   onExportAllData,
   onShowToast,
   onScrollDirection,
 }) => {
   const [section, setSection] = useState<ProfileSection>('bits');
-  const [editingBio, setEditingBio] = useState(false);
-  const [bioDraft, setBioDraft] = useState(profile.bio);
+  const [editing, setEditing] = useState(false);
+  const [bioDraft, setBioDraft] = useState('');
+  const [vibeDraft, setVibeDraft] = useState('');
+  const [saving, setSaving] = useState(false);
   const [lightboxMedia, setLightboxMedia] = useState<{
     url?: string;
     videoUrl?: string;
@@ -64,20 +66,36 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   // Ref instead of state to avoid 120Hz scroll re-renders (Fixes M-P2-2!)
   const lastScrollTopRef = useRef(0);
 
-  const userPosts = posts.filter((p) => p.authorId === profile.id);
-  const mediaPosts = userPosts.filter((p) => p.type !== 'discussion' && (p.mediaUrl || p.videoUrl));
-  const discussionPosts = userPosts.filter((p) => p.type === 'discussion');
+  const { posts, counts, status, hasMore, loadMore } = useAuthorPosts(profile.id);
+  const mediaPosts = posts.filter((p) => p.type !== 'discussion' && (p.mediaUrl || p.videoUrl));
+  const discussionPosts = posts.filter((p) => p.type === 'discussion');
+
+  // Both tabs share one list, so a tab can be empty while its posts are further down: fetch on
+  const shownPosts = section === 'bits' ? mediaPosts : discussionPosts;
+  const expected = counts ? (section === 'bits' ? counts.bits : counts.talk) : 0;
+  const keepLooking = status === 'ready' && hasMore && shownPosts.length < Math.min(expected, 6);
+  useEffect(() => {
+    if (keepLooking) void loadMore();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [keepLooking, posts.length]);
 
   const mutuals = profile.mutualFriendIds
     .map((id) => friendsMap[id])
     .filter((f): f is Friend => Boolean(f) && !f.isYou);
 
-  const handleSaveBio = () => {
-    if (onUpdateBio && bioDraft.trim()) {
-      onUpdateBio(bioDraft.trim());
-    }
-    setEditingBio(false);
+  const startEditing = () => {
+    setBioDraft(profile.bio);
+    setVibeDraft(profile.currentVibe ?? '');
+    setEditing(true);
+  };
+
+  const handleSaveProfile = async () => {
+    if (!onUpdateProfile) return;
     playSoftTap();
+    setSaving(true);
+    const saved = await onUpdateProfile({ bio: bioDraft.trim(), currentVibe: vibeDraft.trim() });
+    setSaving(false);
+    if (saved) setEditing(false);
   };
 
   const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
@@ -120,7 +138,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           {!isOwnProfile && (
             <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-1 rounded-full bg-[var(--bg-card)] border border-[var(--separator)] text-[var(--label-secondary)]">
               <EyeOff className="w-3 h-3" />
-              Followers hidden
+              Only shared friends shown
             </span>
           )}
 
@@ -159,15 +177,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 <h2 className="font-display text-[22px] font-bold tracking-[-0.03em] text-[var(--label-primary)] truncate">
                   {profile.name}
                 </h2>
-                {isOwnProfile && !editingBio && (
+                {isOwnProfile && !editing && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setBioDraft(profile.bio);
-                      setEditingBio(true);
-                    }}
+                    onClick={startEditing}
                     className="w-7 h-7 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer shrink-0"
-                    title="Edit bio"
+                    aria-label="Edit profile"
                   >
                     <Pencil className="w-3.5 h-3.5" />
                   </button>
@@ -184,49 +199,65 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </div>
 
           {/* Bio (editable on own profile) */}
-          {editingBio ? (
+          {editing ? (
             <div className="space-y-2">
+              <input
+                type="text"
+                maxLength={40}
+                value={vibeDraft}
+                onChange={(e) => setVibeDraft(e.target.value)}
+                aria-label="Right now"
+                placeholder="Right now… (optional)"
+                className="w-full h-10 rounded-[14px] bg-[var(--bg-secondary)] px-2.5 text-[16px] text-[var(--label-primary)] placeholder:text-[var(--label-tertiary)] outline-none"
+              />
               <textarea
                 rows={2}
+                maxLength={220}
                 value={bioDraft}
                 onChange={(e) => setBioDraft(e.target.value)}
+                aria-label="About you"
+                placeholder="A few words about you"
                 className="w-full rounded-[14px] bg-[var(--bg-secondary)] p-2.5 text-[16px] text-[var(--label-primary)] outline-none resize-none"
                 autoFocus
               />
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setEditingBio(false)}
+                  onClick={() => setEditing(false)}
                   className="px-3 py-1 rounded-full text-[12px] font-semibold text-[var(--label-secondary)] cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="button"
-                  onClick={handleSaveBio}
+                  disabled={saving}
+                  onClick={() => void handleSaveProfile()}
                   className="px-3 py-1 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] text-[12px] font-semibold flex items-center gap-1 cursor-pointer"
                 >
                   <Check className="w-3 h-3" />
-                  Save
+                  {saving ? 'Saving…' : 'Save'}
                 </button>
               </div>
             </div>
           ) : (
-            <p className="text-[14.5px] leading-[1.45] text-[var(--label-secondary)]">
-              {profile.bio}
-            </p>
+            (profile.bio || isOwnProfile) && (
+              <p
+                className={`text-[14.5px] leading-[1.45] ${
+                  profile.bio ? 'text-[var(--label-secondary)]' : 'text-[var(--label-tertiary)]'
+                }`}
+              >
+                {profile.bio || 'Tap the pencil to say something about yourself.'}
+              </p>
+            )
           )}
 
           {/* Connection context pill */}
           <div className="pt-2.5 border-t border-[var(--separator)] flex items-center justify-between gap-2 text-[12px] text-[var(--label-secondary)]">
             <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
-              {isOwnProfile ? (
-                <KeyRound className="w-3.5 h-3.5 text-[var(--warm-accent)] shrink-0" />
-              ) : (
-                <Nfc className="w-3.5 h-3.5 text-[var(--warm-accent)] shrink-0" />
-              )}
+              {!isOwnProfile && <Nfc className="w-3.5 h-3.5 text-[var(--warm-accent)] shrink-0" />}
               <span className="truncate">
-                {profile.metContext} · {profile.metViaNfcDate}
+                @{profile.handle}
+                {!isOwnProfile && ` · Connected ${profile.metViaNfcDate}`}
               </span>
             </span>
 
@@ -290,8 +321,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         <div className="relative grid grid-cols-2 p-1 rounded-[16px] bg-[var(--bg-secondary)]">
           {(
             [
-              { id: 'bits', label: `Bits (${mediaPosts.length})` },
-              { id: 'discussions', label: `Talk (${discussionPosts.length})` },
+              { id: 'bits', label: counts ? `Bits (${counts.bits})` : 'Bits' },
+              { id: 'discussions', label: counts ? `Talk (${counts.talk})` : 'Talk' },
             ] as const
           ).map((seg) => {
             const active = section === seg.id;
@@ -322,7 +353,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
         {/* Section Content */}
         {section === 'bits' && (
-          mediaPosts.length === 0 ? (
+          mediaPosts.length === 0 ? status !== 'ready' || keepLooking ? null : (
             <div className="ios-card rounded-[22px] p-6 text-center text-[13.5px] text-[var(--label-secondary)]">
               No photo or video bits shared yet.
             </div>
@@ -371,7 +402,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     {isVid && (
                       <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-black/55 backdrop-blur-md text-white text-[10px] font-semibold inline-flex items-center gap-0.5">
                         <Play className="w-2.5 h-2.5 fill-current" />
-                        0:{String(p.durationSec ?? 20).padStart(2, '0')}
+                        {p.durationSec !== undefined && formatAudioTime(p.durationSec)}
                       </span>
                     )}
                     <div className="absolute bottom-2 left-2.5 right-2.5">
@@ -390,7 +421,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         )}
 
         {section === 'discussions' && (
-          discussionPosts.length === 0 ? (
+          discussionPosts.length === 0 ? status !== 'ready' || keepLooking ? null : (
             <div className="ios-card rounded-[22px] p-6 text-center text-[13.5px] text-[var(--label-secondary)]">
               No discussions started yet.
             </div>
@@ -440,6 +471,28 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </div>
           )
         )}
+
+        {status === 'loading' || keepLooking ? (
+          <div className="py-4 flex justify-center text-[var(--label-tertiary)]">
+            <Loader2 className="w-5 h-5 animate-spin" aria-label="Loading posts" />
+          </div>
+        ) : status === 'failed' || hasMore ? (
+          <div className="text-center space-y-2">
+            {status === 'failed' && (
+              <p className="text-[13px] text-[var(--label-secondary)]">Could not load these posts.</p>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                playSoftTap();
+                void loadMore();
+              }}
+              className="px-4 h-9 rounded-full bg-[var(--bg-secondary)] text-[var(--label-primary)] text-[12.5px] font-semibold cursor-pointer"
+            >
+              {status === 'failed' ? 'Try again' : 'Show older'}
+            </button>
+          </div>
+        ) : null}
       </div>
 
       {/* Crisp Lightbox Modal when inspecting a photo/video from a profile grid */}

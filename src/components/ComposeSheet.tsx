@@ -8,6 +8,7 @@ import {
   Loader2,
   MessageSquareText,
   Mic,
+  RotateCcw,
   ShieldCheck,
   Square,
   Trash2,
@@ -54,17 +55,76 @@ interface ComposeSheetProps {
   ) => void;
 }
 
-/** What the preview box shows before there is a capture. */
-const NothingCaptured: React.FC<{ icon: React.ReactNode; label: string; busy: boolean }> = ({
-  icon,
-  label,
-  busy,
-}) => (
-  <div className="rounded-[22px] aspect-[4/3] bg-[var(--bg-secondary)] border border-[var(--separator)] flex flex-col items-center justify-center gap-2.5">
-    <div className="w-12 h-12 rounded-full bg-[var(--bg-card)] text-[var(--label-tertiary)] flex items-center justify-center">
-      {busy ? <Loader2 className="w-5 h-5 animate-spin text-[var(--warm-accent)]" /> : icon}
+/** The open camera, or one plain sentence where a page cannot use it. */
+const LiveCamera: React.FC<{
+  mode: 'photo' | 'video';
+  busy: boolean;
+  onCapture: (result: InlineCameraCaptureResult) => void;
+  onOpenPhoneCamera: () => void;
+}> = ({ mode, busy, onCapture, onOpenPhoneCamera }) => {
+  if (!busy && canUseInlineCamera()) {
+    return (
+      <InlineCameraViewfinder
+        mode={mode}
+        maxVideoSec={MAX_VIDEO_SEC}
+        onCapture={onCapture}
+        onFallbackNativeCamera={onOpenPhoneCamera}
+      />
+    );
+  }
+  return (
+    <div className="rounded-[22px] aspect-[4/3] bg-[var(--bg-secondary)] border border-[var(--separator)] flex flex-col items-center justify-center gap-3 px-6 text-center">
+      {busy ? (
+        <>
+          <Loader2 className="w-5 h-5 animate-spin text-[var(--warm-accent)]" />
+          <p className="text-[13px] font-medium text-[var(--label-secondary)]">One moment…</p>
+        </>
+      ) : (
+        <>
+          <p className="text-[13px] font-medium text-[var(--label-secondary)]">
+            The camera can&apos;t open inside bits here.
+          </p>
+          <button
+            type="button"
+            onClick={onOpenPhoneCamera}
+            className="h-10 px-4 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] text-[13px] font-semibold flex items-center gap-1.5 cursor-pointer"
+          >
+            {mode === 'video' ? <Video className="w-4 h-4" /> : <Camera className="w-4 h-4" />}
+            Open phone camera
+          </button>
+        </>
+      )}
     </div>
-    <p className="text-[13px] font-medium text-[var(--label-secondary)]">{busy ? 'One moment…' : label}</p>
+  );
+};
+
+const CaptureButtons: React.FC<{
+  label: 'Photo' | 'Video';
+  captured: boolean;
+  onRetake: () => void;
+  onUpload: () => void;
+}> = ({ label, captured, onRetake, onUpload }) => (
+  <div className="flex gap-2">
+    {captured && (
+      <motion.button
+        type="button"
+        whileTap={{ scale: 0.96 }}
+        onClick={onRetake}
+        className="flex-1 h-11 rounded-[16px] bg-[var(--accent)] text-[var(--accent-fg)] text-[13px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+      >
+        <RotateCcw className="w-4 h-4" />
+        Retake {label}
+      </motion.button>
+    )}
+    <motion.button
+      type="button"
+      whileTap={{ scale: 0.96 }}
+      onClick={onUpload}
+      className="flex-1 h-11 rounded-[16px] bg-[var(--bg-card)] border border-[var(--separator)] text-[var(--label-primary)] text-[13px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer px-2"
+    >
+      <ImageIcon className="w-4 h-4 text-[var(--sage-accent)] shrink-0" />
+      Upload {label}
+    </motion.button>
   </div>
 );
 
@@ -96,7 +156,6 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
   const [preparing, setPreparing] = useState(false);
   const [posting, setPosting] = useState(false);
   const [authModal, setAuthModal] = useState<AuthenticityModalState | null>(null);
-  const [inlineCamOpen, setInlineCamOpen] = useState<boolean>(false);
 
   // Live camera inputs (capture="environment" opens the phone's own camera directly)
   const photoCameraRef = useRef<HTMLInputElement>(null);
@@ -168,7 +227,6 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
   };
 
   const handleInlineCapture = (res: InlineCameraCaptureResult) => {
-    setInlineCamOpen(false);
     if (res.kind === 'photo') {
       setPhoto({ url: res.mediaUrl, proxyUrl: res.proxyDataUrl });
     } else {
@@ -268,7 +326,6 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
                     type="button"
                     onClick={() => {
                       playSoftTap();
-                      setInlineCamOpen(false);
                       recorder.stop();
                       setMode(seg.id);
                     }}
@@ -404,7 +461,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
             </div>
           )}
 
-          {/* TAB 2: PHOTO — camera only, no open photo library */}
+          {/* TAB 2: PHOTO — the camera is open at once; a file can be uploaded instead */}
           {mode === 'photo' && (
             <>
               <input
@@ -423,49 +480,26 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
                 className="hidden"
               />
 
-              {inlineCamOpen ? (
-                <InlineCameraViewfinder
-                  mode="photo"
-                  onCapture={handleInlineCapture}
-                  onFallbackNativeCamera={() => {
-                    setInlineCamOpen(false);
-                    photoCameraRef.current?.click();
-                  }}
-                  onCancel={() => setInlineCamOpen(false)}
-                />
-              ) : photo ? (
+              {photo ? (
                 <div className="relative rounded-[22px] overflow-hidden aspect-[4/3] bg-[#141413] border border-[var(--separator)]">
                   <img src={photo.url} alt="Your photo" className="w-full h-full object-cover" />
                 </div>
               ) : (
-                <NothingCaptured icon={<Camera className="w-5 h-5" />} label="No photo yet" busy={preparing} />
+                <LiveCamera
+                  key="photo"
+                  mode="photo"
+                  busy={preparing}
+                  onCapture={handleInlineCapture}
+                  onOpenPhoneCamera={() => photoCameraRef.current?.click()}
+                />
               )}
 
-              {/* Live camera inside the app, or the phone's own camera where that is unavailable */}
-              <div className="grid grid-cols-2 gap-2">
-                <motion.button
-                  type="button"
-                  whileTap={{ scale: 0.96 }}
-                  onClick={() => {
-                    if (canUseInlineCamera()) setInlineCamOpen(true);
-                    else photoCameraRef.current?.click();
-                  }}
-                  className="h-11 rounded-[16px] bg-[var(--accent)] text-[var(--accent-fg)] text-[13px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <Camera className="w-4 h-4" />
-                  {photo ? 'Retake Photo' : 'Take Photo'}
-                </motion.button>
-
-                <motion.button
-                  type="button"
-                  whileTap={{ scale: 0.96 }}
-                  onClick={() => photoImportRef.current?.click()}
-                  className="h-11 rounded-[16px] bg-[var(--bg-card)] border border-[var(--separator)] text-[var(--label-primary)] text-[12.5px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer px-2"
-                >
-                  <ImageIcon className="w-4 h-4 text-[var(--sage-accent)] shrink-0" />
-                  <span className="truncate">Choose Photo</span>
-                </motion.button>
-              </div>
+              <CaptureButtons
+                label="Photo"
+                captured={photo !== null}
+                onRetake={() => setPhoto(null)}
+                onUpload={() => photoImportRef.current?.click()}
+              />
 
               <div className="ios-card rounded-[18px] px-3.5 py-2.5 flex items-center gap-2">
                 <Camera className="w-4 h-4 text-[var(--label-tertiary)] shrink-0" />
@@ -480,7 +514,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
             </>
           )}
 
-          {/* TAB 3: VIDEO — camera or Bits export, then optionally the Video Studio */}
+          {/* TAB 3: VIDEO — the camera is open at once, then optionally the Video Studio */}
           {isVideoMode && (
             <>
               <input
@@ -499,18 +533,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
                 className="hidden"
               />
 
-              {inlineCamOpen ? (
-                <InlineCameraViewfinder
-                  mode="video"
-                  maxVideoSec={MAX_VIDEO_SEC}
-                  onCapture={handleInlineCapture}
-                  onFallbackNativeCamera={() => {
-                    setInlineCamOpen(false);
-                    videoCameraRef.current?.click();
-                  }}
-                  onCancel={() => setInlineCamOpen(false)}
-                />
-              ) : video ? (
+              {video ? (
                 <div className="relative rounded-[22px] overflow-hidden aspect-[4/3] bg-[#141413] border border-[var(--separator)]">
                   <video
                     key={video.videoUrl}
@@ -529,34 +552,21 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
                   )}
                 </div>
               ) : (
-                <NothingCaptured icon={<Video className="w-5 h-5" />} label="No video yet" busy={preparing} />
+                <LiveCamera
+                  key="video"
+                  mode="video"
+                  busy={preparing}
+                  onCapture={handleInlineCapture}
+                  onOpenPhoneCamera={() => videoCameraRef.current?.click()}
+                />
               )}
 
-              {/* Live camera inside the app, or the phone's own camera where that is unavailable */}
-              <div className="grid grid-cols-2 gap-2">
-                <motion.button
-                  type="button"
-                  whileTap={{ scale: 0.96 }}
-                  onClick={() => {
-                    if (canUseInlineCamera()) setInlineCamOpen(true);
-                    else videoCameraRef.current?.click();
-                  }}
-                  className="h-11 rounded-[16px] bg-[var(--accent)] text-[var(--accent-fg)] text-[13px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <Video className="w-4 h-4" />
-                  {video ? 'Retake Video' : 'Take Video'}
-                </motion.button>
-
-                <motion.button
-                  type="button"
-                  whileTap={{ scale: 0.96 }}
-                  onClick={() => videoImportRef.current?.click()}
-                  className="h-11 rounded-[16px] bg-[var(--bg-card)] border border-[var(--separator)] text-[var(--label-primary)] text-[12.5px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer px-2"
-                >
-                  <ImageIcon className="w-4 h-4 text-[var(--sage-accent)] shrink-0" />
-                  <span className="truncate">Choose Video</span>
-                </motion.button>
-              </div>
+              <CaptureButtons
+                label="Video"
+                captured={video !== null}
+                onRetake={() => setVideo(null)}
+                onUpload={() => videoImportRef.current?.click()}
+              />
 
               <div className="ios-card rounded-[18px] px-3.5 py-2.5">
                 <input

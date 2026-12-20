@@ -1,0 +1,42 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { bitsApi } from '../api/client';
+import { FeedPost } from '../types';
+
+/** One person's posts for their profile, newest first, with the real totals. */
+export function useAuthorPosts(authorId: string) {
+  const [posts, setPosts] = useState<FeedPost[]>([]);
+  const [counts, setCounts] = useState<{ bits: number; talk: number } | null>(null);
+  const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const [cursor, setCursor] = useState<number | null>(null);
+  const latest = useRef('');
+
+  const load = useCallback(
+    async (from: number | null) => {
+      latest.current = authorId;
+      setStatus('loading');
+      try {
+        const page = await bitsApi.getPostsBy(authorId, from);
+        if (latest.current !== authorId) return;
+        setPosts((prev) => (from === null ? page.posts : [...prev, ...page.posts]));
+        setCounts(page.counts);
+        setCursor(page.hasMore ? page.nextCursor : null);
+        setStatus('ready');
+      } catch {
+        if (latest.current === authorId) setStatus('failed');
+      }
+    },
+    [authorId]
+  );
+
+  useEffect(() => {
+    setPosts([]);
+    setCounts(null);
+    setCursor(null);
+    void load(null);
+    return () => {
+      latest.current = '';
+    };
+  }, [load]);
+
+  return { posts, counts, status, hasMore: cursor !== null, loadMore: () => load(cursor) };
+}

@@ -254,24 +254,23 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     onGracefulRestart: options.onGracefulRestart,
   });
 
+  // A new server has no accounts yet; its first one needs no invite, and the sign-in screen must offer it.
+  let hasAccounts = Boolean(db.prepare('SELECT 1 FROM users LIMIT 1').get());
+
   // Cached non-blocking health snapshot (GC Hub pattern: /healthz never queries SQLite!)
   let healthSnapshot = {
     status: 'ok',
     version,
-    pid: process.pid,
     bootId: bus.bootId,
     startedAt: bus.startedAt,
-    cacheStats: storage.getCacheStats(),
     refreshedAt: Date.now(),
   };
   const healthTimer = setInterval(() => {
     healthSnapshot = {
       status: 'ok',
       version,
-      pid: process.pid,
       bootId: bus.bootId,
       startedAt: bus.startedAt,
-      cacheStats: storage.getCacheStats(),
       refreshedAt: Date.now(),
     };
   }, 5000);
@@ -491,19 +490,21 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       ...healthSnapshot,
+      firstAccount: !hasAccounts,
       uptimeSec: Math.floor((Date.now() - bus.startedAt) / 1000),
     });
   });
 
   // =========================================================================
   // 2. POST-QUANTUM HYBRID HANDSHAKE (ML-KEM-768 + X25519 + AES-256-GCM)
+  // Nothing the app sends is sealed with this key yet, so it is a test tool for the admin account.
   // =========================================================================
-  app.get('/api/pqc/public-key', (_req, res) => {
+  app.get('/api/pqc/public-key', requireAuth, requireAdmin, (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json(serializeHybridPublicKey(pqcIdentity));
   });
 
-  app.post('/api/pqc/handshake', (req, res) => {
+  app.post('/api/pqc/handshake', requireAuth, requireAdmin, (req, res) => {
     const rl = limiter.check(`pqc:hs:${req.ip}`, 30, 60_000);
     if (!rl.allowed) {
       res.status(429).setHeader('Retry-After', String(rl.retryAfterSec)).json({ error: 'Too many PQ handshakes' });
@@ -567,7 +568,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     }
   });
 
-  app.post('/api/pqc/echo', (req, res) => {
+  app.post('/api/pqc/echo', requireAuth, requireAdmin, (req, res) => {
     const rl = limiter.check(`pqc:echo:${req.ip}`, 60, 60_000);
     if (!rl.allowed) {
       res.status(429).setHeader('Retry-After', String(rl.retryAfterSec)).json({ error: 'Rate limit reached' });
@@ -776,6 +777,8 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       res.status(409).json({ error: 'That handle is already taken' });
       return;
     }
+
+    hasAccounts = true;
 
     const directConnected = inviteCode ? connectViaInviteCode(inviteCode, id, displayName) : null;
     const retroactiveConnections = claimWaitlistReferrals(id, displayName, waitlistClaimToken);
@@ -1395,8 +1398,15 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   app.get('/api/feed', requireAuth, (req: AuthedRequest, res) => {
     const myId = req.user!.id;
     const friendIds = getCircleIds(db, myId);
-    const visibleAuthors = [myId, ...friendIds];
     const circleSet = new Set(friendIds);
+
+    // A profile page asks for one person's posts.
+    const author = typeof req.query.author === 'string' ? req.query.author : null;
+    if (author && author !== myId && !circleSet.has(author)) {
+      res.status(403).json({ error: 'You are not connected with this person' });
+      return;
+    }
+    const visibleAuthors = author ? [author] : [myId, ...friendIds];
 
     const limit = Math.max(1, Math.min(30, Number.parseInt(String(req.query.limit ?? '12'), 10) || 12));
     const cursor = req.query.cursor ? Number.parseInt(String(req.query.cursor), 10) : null;
@@ -1414,7 +1424,16 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     const posts = slice.map((r) => serializePostForViewer(r, myId, circleSet));
     const nextCursor = hasMore ? Number(slice[slice.length - 1].created_at) : null;
 
-    res.json({ posts, nextCursor, hasMore });
+    if (!author) {
+      res.json({ posts, nextCursor, hasMore });
+      return;
+    }
+    const { total, talk } = db
+      .prepare(
+        `SELECT COUNT(*) AS total, COALESCE(SUM(type = 'discussion'), 0) AS talk FROM posts WHERE author_id = ?`
+      )
+      .get(author) as { total: number; talk: number };
+    res.json({ posts, nextCursor, hasMore, counts: { bits: total - talk, talk } });
   });
 
   app.get('/api/posts/:id', requireAuth, (req: AuthedRequest, res) => {
@@ -2062,7 +2081,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     res.json({ removed });
   });
 
-  app.post('/api/push/test', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/push/test', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     const id = typeof req.body?.id === 'string' ? req.body.id : '';
     // Fixes C3: enforce strict user_id ownership on test push!
     const dev = push.getDeviceViewById(id, req.user!.id);
@@ -2148,6 +2167,16 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
         return false;
       })
     );
+  });
+
+  app.get('/api/admin/status', requireAuth, requireAdmin, (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      version,
+      uptimeSec: Math.floor((Date.now() - bus.startedAt) / 1000),
+      cache: storage.getCacheStats(),
+      prompt: promptScheduler.getPublicStatus(),
+    });
   });
 
   app.get('/api/updates/status', requireAuth, requireAdmin, async (_req, res) => {

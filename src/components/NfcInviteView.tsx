@@ -5,8 +5,7 @@ import { bitsApi } from '../api/client';
 import { AvatarPicture } from './Avatar';
 import { BitsWordmark } from './BitsLogos';
 import { playNfcSuccessChime, playSoftTap } from '../utils/sound';
-
-export const WAITLIST_CLAIM_STORAGE_KEY = 'bits_waitlist_claim_v1';
+import { readWaitlistClaim, saveWaitlistClaim } from '../utils/waitlistClaim';
 
 interface NfcInviteViewProps {
   code: string;
@@ -110,22 +109,16 @@ export const NfcInviteView: React.FC<NfcInviteViewProps> = ({
         displayName: displayName.trim() || undefined,
         deviceType,
         inviteCode: code,
+        waitlistClaimToken: readWaitlistClaim()?.claimToken,
       });
 
-      // Persist claim token + email locally so creating an account later on this phone auto-connects!
-      try {
-        window.localStorage.setItem(
-          WAITLIST_CLAIM_STORAGE_KEY,
-          JSON.stringify({
-            claimToken: res.claimToken,
-            appleIdEmail: res.appleIdEmail,
-            inviterName: res.tappedInBy?.displayName ?? inviter.displayName,
-            inviterHandle: res.tappedInBy?.handle ?? inviter.handle,
-          })
-        );
-      } catch {
-        // ignore storage quota / private mode
-      }
+      // Creating an account later on this phone connects them with whoever invited them
+      saveWaitlistClaim({
+        claimToken: res.claimToken,
+        appleIdEmail: res.appleIdEmail,
+        inviterName: res.tappedInBy?.displayName ?? inviter.displayName,
+        inviterHandle: res.tappedInBy?.handle ?? inviter.handle,
+      });
 
       playNfcSuccessChime();
       setWaitlistConfirmed({
@@ -147,7 +140,7 @@ export const NfcInviteView: React.FC<NfcInviteViewProps> = ({
         {loading ? (
           <div className="py-8 flex flex-col items-center gap-3 text-[var(--label-secondary)]">
             <Loader2 className="w-6 h-6 animate-spin text-[var(--warm-accent)]" />
-            <span className="text-[13.5px]">Reading NFC circle invite…</span>
+            <span className="text-[13.5px]">Opening the invite…</span>
           </div>
         ) : error || !inviter ? (
           <div className="py-4 space-y-3">
@@ -192,8 +185,7 @@ export const NfcInviteView: React.FC<NfcInviteViewProps> = ({
               <Nfc className="w-4 h-4 text-[var(--warm-accent)] shrink-0 mt-0.5" />
               <p className="text-[12.5px] leading-snug text-[var(--label-primary)]">
                 We remembered that <strong>{waitlistConfirmed.inviterName}</strong> tapped you in.
-                As soon as you create your bits account with this Apple ID email, you&apos;ll
-                automatically connect mutually!
+                When you create your bits account on this phone, you&apos;ll connect automatically.
               </p>
             </div>
 
