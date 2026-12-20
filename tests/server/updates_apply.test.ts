@@ -180,4 +180,11 @@ describe('GitUpdateManager.applyUpdate against a real git remote', () => {
 
     expect(updateMarker()).toBeNull();
   }, 60_000);
+
+  it('starts from a git worktree, where .git is a file', () => {
+    fs.rmSync(path.join(host, '.git'), { recursive: true });
+    fs.writeFileSync(path.join(host, '.git'), 'gitdir: /somewhere/else\n');
+
+    expect(() => updates.confirmStarted()).not.toThrow();
+  }, 60_000);
 });

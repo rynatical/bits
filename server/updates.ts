@@ -277,7 +277,7 @@ export class GitUpdateManager {
 
   /** Call once the server is listening: the running version works, so stop offering to go back. */
   confirmStarted(): void {
-    fs.rmSync(this.updateMarkerPath, { force: true });
+    if (fs.existsSync(this.updateMarkerPath)) fs.rmSync(this.updateMarkerPath);
   }
 
   private hasGitRepo(): boolean {
