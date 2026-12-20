@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AnimatePresence, motion, useDragControls } from 'framer-motion';
+import { AnimatePresence, motion, MotionConfig, useDragControls, useIsPresent } from 'framer-motion';
 import { Camera, Image as ImageIcon, Loader2, Trash2, X } from 'lucide-react';
 import { ApiUser, AvatarAnswer, bitsApi, BitsApiError } from '../api/client';
 import { Friend } from '../types';
 import { CENTERED, coverSize, Crop, drawAvatar, MAX_ZOOM, moveCrop, PhotoSize, zoomCrop } from '../utils/avatarCrop';
 import { playSoftTap } from '../utils/sound';
+import { useTapOutside } from '../utils/useTapOutside';
 import { DiscardDialog, useAskBeforeLeaving } from './DiscardDialog';
 
 const SAVE_TIMEOUT_MS = 30_000;
@@ -98,7 +99,7 @@ export const EditAvatarSheet: React.FC<EditAvatarSheetProps> = ({ person, onClos
     setBusy(false);
   };
 
-  const { leave, question } = useAskBeforeLeaving(photoUrl !== null, "It isn't saved yet, and it won't be kept.");
+  const { leave, question, stay } = useAskBeforeLeaving(photoUrl !== null, "It isn't saved yet, and it won't be kept.");
   const stopAndLeave = (go: () => void) => {
     stop();
     leave(go);
@@ -107,6 +108,45 @@ export const EditAvatarSheet: React.FC<EditAvatarSheetProps> = ({ person, onClos
     setPhotoUrl(null);
     setError(null);
   };
+  const tapOutside = useTapOutside(() => {
+    // While a photo is being placed, a drag that ends out here must not throw it away.
+    if (!photoUrl) stopAndLeave(onClose);
+  });
+
+  const present = useIsPresent(); // false while it slides out
+  const layerRef = useRef<HTMLDivElement>(null);
+  const sheetRef = useRef<HTMLDivElement>(null);
+  const onEscape = useRef(() => {});
+  onEscape.current = () => {
+    if (askRemove) setAskRemove(false);
+    else if (stay) stay();
+    else stopAndLeave(onClose);
+  };
+  // Before the effect below, because focus goes back in this order
+  const asking = askRemove || stay !== null;
+  useEffect(() => {
+    if (!asking) return;
+    const askedFrom = document.activeElement as HTMLElement | null;
+    layerRef.current?.querySelector<HTMLElement>('[role="alertdialog"] button:last-child')?.focus(); // the "no"
+    return () => askedFrom?.focus({ preventScroll: true });
+  }, [asking]);
+  useEffect(() => {
+    if (!present) return;
+    const openedFrom = document.activeElement as HTMLElement | null;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onEscape.current();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      openedFrom?.focus({ preventScroll: true });
+    };
+  }, [present]);
+
+  const placing = photoUrl !== null; // then the photo takes the focus
+  useEffect(() => {
+    if (present && !placing) sheetRef.current?.focus({ preventScroll: true });
+  }, [present, placing]);
 
   const choices = [
     { label: 'Take a photo', icon: Camera, onClick: () => cameraRef.current?.click() },
@@ -114,134 +154,136 @@ export const EditAvatarSheet: React.FC<EditAvatarSheetProps> = ({ person, onClos
   ];
 
   return (
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      onClick={() => {
-        // While a photo is being placed, a drag that ends out here must not throw it away.
-        if (!photoUrl) stopAndLeave(onClose);
-      }}
-      className="absolute inset-0 z-[62] flex items-end justify-center bg-black/55 backdrop-blur-xs"
-    >
+    <MotionConfig reducedMotion="user">
       <motion.div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Profile picture"
-        initial={{ y: '100%' }}
-        animate={{ y: 0 }}
-        exit={{ y: '100%' }}
-        transition={{ type: 'spring', stiffness: 360, damping: 34 }}
-        drag="y"
-        dragControls={dragControls}
-        dragListener={false}
-        dragConstraints={{ top: 0, bottom: 0 }}
-        dragElastic={{ top: 0, bottom: 0.45 }}
-        onDragEnd={(_, info) => {
-          if (info.offset.y > 110 || info.velocity.y > 500) stopAndLeave(onClose);
-        }}
-        onClick={(e) => e.stopPropagation()}
-        className="w-full max-h-full overflow-y-auto no-scrollbar rounded-t-[32px] bg-[var(--bg-grouped)] border-t border-[var(--glass-border)] shadow-2xl px-4 safe-bottom"
+        ref={layerRef}
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        onClick={tapOutside}
+        className="absolute inset-0 z-[62] flex items-end justify-center bg-black/55 backdrop-blur-xs"
       >
-        {/* Only this part pulls the sheet down; below it a finger moves the photo */}
-        <div
-          onPointerDown={(e) => dragControls.start(e)}
-          className="-mx-4 px-4 pt-2.5 pb-3.5 touch-none select-none"
+        <motion.div
+          ref={sheetRef}
+          tabIndex={-1}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Profile picture"
+          initial={{ y: '100%' }}
+          animate={{ y: 0 }}
+          exit={{ y: '100%' }}
+          transition={{ type: 'spring', stiffness: 360, damping: 34 }}
+          drag="y"
+          dragControls={dragControls}
+          dragListener={false}
+          dragConstraints={{ top: 0, bottom: 0 }}
+          dragElastic={{ top: 0, bottom: 0.45 }}
+          onDragEnd={(_, info) => {
+            if (info.offset.y > 110 || info.velocity.y > 500) stopAndLeave(onClose);
+          }}
+          onClick={(e) => e.stopPropagation()}
+          className="w-full max-h-full overflow-y-auto no-scrollbar rounded-t-[32px] bg-[var(--bg-grouped)] border-t border-[var(--glass-border)] shadow-2xl px-4 safe-bottom outline-none"
         >
-          <div className="w-10 h-1 mx-auto rounded-full bg-[var(--label-tertiary)]/45" />
-          <div className="pt-3 min-h-11 flex items-center justify-between">
-            <h3 className={`font-display text-[17px] font-bold text-[var(--label-primary)] ${photoUrl ? 'mx-auto' : 'pl-1'}`}>
-              {photoUrl ? 'Move and zoom' : 'Profile picture'}
-            </h3>
-            {!photoUrl && (
-              <motion.button
-                type="button"
-                whileTap={{ scale: 0.9 }}
-                onClick={() => stopAndLeave(onClose)}
-                aria-label="Close"
-                className="tap-area w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </motion.button>
-            )}
-          </div>
-        </div>
-
-        {photoUrl ? (
-          <PlacePhoto
-            photoUrl={photoUrl}
-            saving={busy}
-            error={error}
-            onCancel={() => stopAndLeave(backToChoices)}
-            onUnreadable={() => {
-              setPhotoUrl(null);
-              setError("That photo couldn't be opened. Try another one.");
-            }}
-            onSave={(photo, crop) =>
-              void run('saved', async (saveId, signal) =>
-                bitsApi.setAvatar(await drawAvatar(photo, crop), saveId, signal)
-              )
-            }
-          />
-        ) : (
-          <div className="pb-3 space-y-3.5">
-            {error && <ErrorNote>{error}</ErrorNote>}
-
-            <div className="ios-card rounded-[22px] overflow-hidden divide-y divide-[var(--separator)]">
-              {choices.map(({ label, icon: Icon, onClick }) => (
-                <button
-                  key={label}
+          {/* Only this part pulls the sheet down; below it a finger moves the photo */}
+          <div
+            onPointerDown={(e) => dragControls.start(e)}
+            className="-mx-4 px-4 pt-2.5 pb-3.5 touch-none select-none"
+          >
+            <div className="w-10 h-1 mx-auto rounded-full bg-[var(--label-tertiary)]/45" />
+            <div className="pt-3 min-h-11 flex items-center justify-between">
+              <h3 className={`font-display text-[17px] font-bold text-[var(--label-primary)] ${photoUrl ? 'mx-auto' : 'pl-1'}`}>
+                {photoUrl ? 'Move and zoom' : 'Profile picture'}
+              </h3>
+              {!photoUrl && (
+                <motion.button
                   type="button"
-                  disabled={busy}
-                  onClick={() => {
-                    playSoftTap();
-                    onClick();
-                  }}
-                  className="w-full h-14 px-4 flex items-center gap-3 text-left text-[15px] font-semibold text-[var(--label-primary)] active:bg-[var(--bg-secondary)] cursor-pointer"
+                  whileTap={{ scale: 0.9 }}
+                  onClick={() => stopAndLeave(onClose)}
+                  aria-label="Close"
+                  className="tap-area w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer"
                 >
-                  <Icon className="w-5 h-5 text-[var(--warm-accent)]" />
-                  {label}
-                </button>
-              ))}
-              {person.avatarUrl && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => {
-                    playSoftTap();
-                    setAskRemove(true);
-                  }}
-                  className="w-full h-14 px-4 flex items-center gap-3 text-left text-[15px] font-semibold text-[var(--danger)] active:bg-[var(--bg-secondary)] cursor-pointer"
-                >
-                  {busy ? <Loader2 className="w-5 h-5 animate-spin" /> : <Trash2 className="w-5 h-5" />}
-                  {busy ? 'Removing…' : 'Remove picture'}
-                </button>
+                  <X className="w-4 h-4" />
+                </motion.button>
               )}
             </div>
           </div>
-        )}
 
-        <input ref={cameraRef} type="file" accept="image/*" capture="user" onChange={handleFile} className="hidden" />
-        <input ref={libraryRef} type="file" accept="image/*" onChange={handleFile} className="hidden" />
+          {photoUrl ? (
+            <PlacePhoto
+              photoUrl={photoUrl}
+              saving={busy}
+              error={error}
+              onCancel={() => stopAndLeave(backToChoices)}
+              onUnreadable={() => {
+                setPhotoUrl(null);
+                setError("That photo couldn't be opened. Try another one.");
+              }}
+              onSave={(photo, crop) =>
+                void run('saved', async (saveId, signal) =>
+                  bitsApi.setAvatar(await drawAvatar(photo, crop), saveId, signal)
+                )
+              }
+            />
+          ) : (
+            <div className="pb-3 space-y-3.5">
+              {error && <ErrorNote>{error}</ErrorNote>}
+
+              <div className="ios-card rounded-[22px] overflow-hidden divide-y divide-[var(--separator)]">
+                {choices.map(({ label, icon: Icon, onClick }) => (
+                  <button
+                    key={label}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      playSoftTap();
+                      onClick();
+                    }}
+                    className="w-full h-14 px-4 flex items-center gap-3 text-left text-[15px] font-semibold text-[var(--label-primary)] active:bg-[var(--bg-secondary)] cursor-pointer"
+                  >
+                    <Icon className="w-5 h-5 text-[var(--warm-accent)]" />
+                    {label}
+                  </button>
+                ))}
+                {person.avatarUrl && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      playSoftTap();
+                      setAskRemove(true);
+                    }}
+                    className="w-full h-14 px-4 flex items-center gap-3 text-left text-[15px] font-semibold text-[var(--danger)] active:bg-[var(--bg-secondary)] cursor-pointer"
+                  >
+                    {busy ? <Loader2 className="w-5 h-5 animate-spin" /> : <Trash2 className="w-5 h-5" />}
+                    {busy ? 'Removing…' : 'Remove picture'}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          <input ref={cameraRef} type="file" accept="image/*" capture="user" onChange={handleFile} className="hidden" />
+          <input ref={libraryRef} type="file" accept="image/*" onChange={handleFile} className="hidden" />
+        </motion.div>
+
+        {question}
+        <AnimatePresence>
+          {askRemove && (
+            <DiscardDialog
+              title="Remove your picture?"
+              text="Your friends will see your initials instead."
+              confirmLabel="Remove"
+              cancelLabel="Keep it"
+              onCancel={() => setAskRemove(false)}
+              onConfirm={() => {
+                setAskRemove(false);
+                void run('removed', (_saveId, signal) => bitsApi.removeAvatar(signal));
+              }}
+            />
+          )}
+        </AnimatePresence>
       </motion.div>
-
-      {question}
-      <AnimatePresence>
-        {askRemove && (
-          <DiscardDialog
-            title="Remove your picture?"
-            text="Your friends will see your initials instead."
-            confirmLabel="Remove"
-            cancelLabel="Keep it"
-            onCancel={() => setAskRemove(false)}
-            onConfirm={() => {
-              setAskRemove(false);
-              void run('removed', (_saveId, signal) => bitsApi.removeAvatar(signal));
-            }}
-          />
-        )}
-      </AnimatePresence>
-    </motion.div>
+    </MotionConfig>
   );
 };
 
@@ -254,6 +296,15 @@ const ErrorNote: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   </p>
 );
 
+/** One press moves the photo this far, in circle widths. */
+const ARROW_STEP = 0.05;
+const ARROWS: Record<string, [x: number, y: number] | undefined> = {
+  ArrowLeft: [-1, 0],
+  ArrowRight: [1, 0],
+  ArrowUp: [0, -1],
+  ArrowDown: [0, 1],
+};
+
 interface PlacePhotoProps {
   photoUrl: string;
   saving: boolean;
@@ -263,13 +314,22 @@ interface PlacePhotoProps {
   onSave: (photo: HTMLImageElement, crop: Crop) => void;
 }
 
-/** Drag to move, two fingers or the slider to zoom. What is inside the circle becomes the picture. */
+/** Drag or arrow keys to move, two fingers or the slider to zoom. What is inside the circle becomes the picture. */
 const PlacePhoto: React.FC<PlacePhotoProps> = ({ photoUrl, saving, error, onCancel, onUnreadable, onSave }) => {
   const [size, setSize] = useState<PhotoSize | null>(null); // known once the photo has loaded
   const [crop, setCrop] = useState<Crop>(CENTERED);
   const photoRef = useRef<HTMLImageElement>(null);
   const stageRef = useRef<HTMLDivElement>(null); // the circle touches its edges
   const fingers = useRef(new Map<number, { x: number; y: number }>());
+
+  useEffect(() => stageRef.current?.focus({ preventScroll: true }), []);
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    const arrow = ARROWS[e.key];
+    if (!arrow || !size || saving) return;
+    e.preventDefault(); // or the sheet scrolls
+    setCrop((c) => moveCrop(size, c, arrow[0] * ARROW_STEP, arrow[1] * ARROW_STEP));
+  };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (saving) return;
@@ -311,6 +371,10 @@ const PlacePhoto: React.FC<PlacePhotoProps> = ({ photoUrl, saving, error, onCanc
     <div className="pb-3 flex flex-col gap-4 [@media(max-height:500px)]:flex-row [@media(max-height:500px)]:items-center">
       <div
         ref={stageRef}
+        tabIndex={0}
+        role="group"
+        aria-label="Move the photo with a finger or the arrow keys"
+        onKeyDown={handleKeyDown}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerEnd}

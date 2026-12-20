@@ -123,6 +123,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+/** Runs the frame that animations still wait for first, or they would wait for it in every later test. */
+const backToRealTime = () => {
+  act(() => void vi.runOnlyPendingTimers());
+  vi.useRealTimers();
+};
+
 function open(person = MAYA) {
   now = async () => json({ user: { id: person.id, avatarUrl: person.avatarUrl } });
   const props = { person, onClose: vi.fn(), onSaved: vi.fn() };
@@ -398,17 +404,19 @@ describe('nothing is lost without asking', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
-  it('closes at once from the choices, where nothing can be lost', () => {
+  it('closes at once from the choices, where nothing can be lost', async () => {
     const { onClose } = open(WITH_PICTURE);
     tap('Close');
     expect(onClose).toHaveBeenCalledOnce();
+    await act(() => new Promise((done) => setTimeout(done, 550))); // sooner, it is the rest of a double tap
     fireEvent.click(screen.getByRole('dialog').parentElement!); // beside the sheet
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 
-  it('does not take a tap beside the sheet for an answer while a photo is being placed', () => {
+  it('does not take a tap beside the sheet for an answer while a photo is being placed', async () => {
     const { onClose } = open();
     choosePhoto();
+    await act(() => new Promise((done) => setTimeout(done, 550)));
     fireEvent.click(screen.getByRole('dialog').parentElement!);
     expect(onClose).not.toHaveBeenCalled();
     expect(thePhoto()).toBeInTheDocument();
@@ -554,7 +562,7 @@ describe('a request that hangs', () => {
       await act(async () => void (await vi.advanceTimersByTimeAsync(30_000)));
       expect(onSaved).toHaveBeenCalledWith(SAVED);
     } finally {
-      vi.useRealTimers();
+      backToRealTime();
     }
   });
 
@@ -608,7 +616,7 @@ describe('two phones with the same account', () => {
       expect(onSaved).not.toHaveBeenCalled();
       expect(thePhoto()).toBeInTheDocument();
     } finally {
-      vi.useRealTimers();
+      backToRealTime();
     }
   });
 
