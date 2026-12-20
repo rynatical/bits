@@ -13,6 +13,7 @@ import * as invites from './OpenInvitesSheet';
 import * as nfc from './NfcConnectSheet';
 import * as post from './PostMenu';
 import * as profile from './ProfileView';
+import * as profileFeed from './ProfileFeedView';
 import * as prompt from './DailyPromptViewer';
 import * as promptAnswer from './PromptAnswerSheet';
 import * as settings from './SettingsSheet';
@@ -38,6 +39,11 @@ export const FeedCard = guarded(feed.FeedCard, (props, card) => <PostGuard post=
 export const CircleTab = guarded(circle.CircleTab, (props, tab) => <PageGuard of={props.friends}>{tab}</PageGuard>);
 export const ProfileView = guarded(profile.ProfileView, (props, page) => (
   <PageGuard of={props.profile} onBack={props.onBack}>
+    {page}
+  </PageGuard>
+));
+export const ProfileFeedView = guarded(profileFeed.ProfileFeedView, (props, page) => (
+  <PageGuard of={props.context.posts} onBack={props.onBack}>
     {page}
   </PageGuard>
 ));

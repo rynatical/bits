@@ -3,12 +3,14 @@ import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MotionGlobalConfig } from 'framer-motion';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CommentsSheet } from '../../src/components/CommentsSheet.tsx';
 import { FeedCard } from '../../src/components/FeedCard.tsx';
 import { GifKeyboardDrawer } from '../../src/components/GifKeyboardDrawer.tsx';
 import { GifMakerSheet } from '../../src/components/GifMakerSheet.tsx';
-import { CommentGif, FeedPost, Friend } from '../../src/types.ts';
+import { CommentGif, FeedPost, Friend, Reply } from '../../src/types.ts';
 import * as gifMaker from '../../src/utils/gifMaker.ts';
 import { verifyMediaAuthenticity } from '../../src/utils/mediaAuth.ts';
+import { testOutbox } from './outbox.ts';
 
 beforeAll(() => void (MotionGlobalConfig.skipAnimations = true));
 afterAll(() => void (MotionGlobalConfig.skipAnimations = false));
@@ -303,5 +305,83 @@ describe('GifMakerSheet, GifKeyboardDrawer (My GIFs) & FeedCard GIF button', () 
       />
     );
     expect(screen.queryByRole('button', { name: 'Make a GIF from this video' })).toBeNull();
+  });
+
+  it('shows Save GIF only on Bits GIF comments in CommentsSheet and updates to Saved on click', async () => {
+    const friendsMap: Record<string, Friend> = {
+      me: {
+        id: 'me',
+        handle: 'ryan',
+        name: 'Ryan',
+        firstName: 'Ryan',
+        initials: 'RY',
+        bio: '',
+        avatarGradient: '#333',
+        metViaNfcDate: '',
+        mutualFriendIds: [],
+        isYou: true,
+      },
+      maya: {
+        id: 'maya',
+        handle: 'maya',
+        name: 'Maya Lin',
+        firstName: 'Maya',
+        initials: 'ML',
+        bio: '',
+        avatarGradient: '#333',
+        metViaNfcDate: '',
+        mutualFriendIds: [],
+      },
+    };
+    const replies: Reply[] = [
+      {
+        id: 'c_bits',
+        authorId: 'maya',
+        type: 'gif',
+        gif: savedGif,
+        timestamp: '2m ago',
+        threadId: 'c_bits',
+      },
+      {
+        id: 'c_giphy',
+        authorId: 'maya',
+        type: 'gif',
+        gif: {
+          provider: 'giphy',
+          id: 'g99',
+          mp4Url: 'https://media.giphy.com/media/g99/200w.mp4',
+          width: 200,
+          height: 150,
+          title: 'Wave',
+        },
+        timestamp: '1m ago',
+        threadId: 'c_giphy',
+      },
+    ];
+    const onSaveCommentGif = vi.fn().mockResolvedValue(true);
+
+    render(
+      <CommentsSheet
+        postId="p1"
+        outbox={testOutbox()}
+        authorFirstName="Maya"
+        replies={replies}
+        friendsMap={friendsMap}
+        currentUserId="me"
+        savedGifs={[]}
+        onSaveCommentGif={onSaveCommentGif}
+        onClose={vi.fn()}
+        onSelectFriend={vi.fn()}
+        onShowToast={vi.fn()}
+      />
+    );
+
+    // Exactly ONE Save GIF button (for the Bits GIF, NOT for the GIPHY GIF!)
+    const saveBtns = screen.getAllByRole('button', { name: 'Save GIF' });
+    expect(saveBtns).toHaveLength(1);
+    fireEvent.click(saveBtns[0]);
+
+    await waitFor(() => expect(onSaveCommentGif).toHaveBeenCalledWith('c_bits'));
+    expect(await screen.findByRole('button', { name: 'Saved' })).toBeDisabled();
   });
 });

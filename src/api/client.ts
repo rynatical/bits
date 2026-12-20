@@ -452,6 +452,11 @@ export const bitsApi = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  saveGifFromComment: (postId: string, commentId: string) =>
+    apiFetch<{ gif: CommentGif }>('/api/gifs/save', {
+      method: 'POST',
+      body: JSON.stringify({ postId, commentId }),
+    }),
   deleteSavedGif: (id: string) =>
     apiFetch<{ ok: true }>(`/api/gifs/${encodeURIComponent(id)}`, {
       method: 'DELETE',

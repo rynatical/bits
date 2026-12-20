@@ -4,13 +4,15 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { AuthedRequest } from './app.ts';
 import type { SlidingWindowLimiter } from './auth.ts';
 import { areConnected } from './db.ts';
-import { deleteWithMedia, mediaOf } from './deletion.ts';
+import { deleteWithMedia, discardMedia, mediaOf } from './deletion.ts';
+import { circleWithSelf, wordsReaderFor } from './handles.ts';
 import type { MediaStorageManager } from './storage.ts';
 import { startOf } from './textLimits.ts';
 
 const MAX_SAVED_GIFS = 60;
 const MAX_TITLE_LEN = 40;
 const SAFE_GIF_ID_RE = /^gif_[a-f0-9]{16}$/;
+const MEDIA_KEY_RE = /^[a-f0-9]{32}\.[a-z0-9]{2,5}$/;
 
 export interface SavedGifDto {
   provider: 'bits';
@@ -186,6 +188,157 @@ export function mountGifRoutes(
 
     const saved = db.prepare('SELECT * FROM saved_gifs WHERE id = ?').get(id) as unknown as SavedGifRow;
     res.status(201).json({ gif: toDto(saved) });
+  });
+
+  /**
+   * Saves a friend's (or your own) custom `provider: 'bits'` GIF from a comment into the caller's
+   * own My GIFs tray by copying the verified media into a fresh caller-owned media object.
+   * This keeps circle access controls, deletion reference counting, and handle redaction airtight.
+   */
+  app.post('/api/gifs/save', requireAuth, async (req: AuthedRequest, res) => {
+    const myId = req.user!.id;
+    const rl = limiter.check(`gif-save:${myId}`, 20, 60_000);
+    if (!rl.allowed) {
+      res.status(429).setHeader('Retry-After', String(rl.retryAfterSec)).json({ error: 'Slow down' });
+      return;
+    }
+
+    const postId = typeof req.body?.postId === 'string' ? req.body.postId.trim() : '';
+    const commentId = typeof req.body?.commentId === 'string' ? req.body.commentId.trim() : '';
+    if (!postId || !commentId) {
+      res.status(400).json({ error: 'Missing comment reference' });
+      return;
+    }
+
+    const post = db.prepare('SELECT id, author_id FROM posts WHERE id = ?').get(postId) as
+      | { id: string; author_id: string }
+      | undefined;
+    if (!post || !areConnected(db, myId, post.author_id)) {
+      res.status(404).json({ error: 'Comment not found' });
+      return;
+    }
+
+    const comment = db
+      .prepare('SELECT id, author_id, type, gif_json FROM comments WHERE id = ? AND post_id = ?')
+      .get(commentId, post.id) as
+      | { id: string; author_id: string; type: string; gif_json: string | null }
+      | undefined;
+    if (!comment || !areConnected(db, myId, comment.author_id)) {
+      res.status(404).json({ error: 'Comment not found' });
+      return;
+    }
+
+    if (comment.type !== 'gif' || !comment.gif_json) {
+      res.status(400).json({ error: 'Only bits GIFs can be saved.' });
+      return;
+    }
+
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(comment.gif_json) as Record<string, unknown>;
+    } catch {
+      res.status(400).json({ error: 'Only bits GIFs can be saved.' });
+      return;
+    }
+
+    if (parsed.provider !== 'bits' || typeof parsed.mp4Url !== 'string' || !parsed.mp4Url.startsWith('/media/')) {
+      res.status(400).json({ error: 'Only bits GIFs can be saved.' });
+      return;
+    }
+
+    const srcMediaKey = parsed.mp4Url.slice('/media/'.length);
+    if (!MEDIA_KEY_RE.test(srcMediaKey)) {
+      res.status(400).json({ error: 'That GIF is no longer available.' });
+      return;
+    }
+
+    const srcMedia = db
+      .prepare('SELECT media_key, owner_id, kind FROM media_objects WHERE media_key = ? AND owner_id = ? AND kind = ?')
+      .get(srcMediaKey, comment.author_id, 'video') as
+      | { media_key: string; owner_id: string; kind: string }
+      | undefined;
+    if (!srcMedia) {
+      res.status(404).json({ error: 'That GIF is no longer available.' });
+      return;
+    }
+
+    const countRow = db
+      .prepare('SELECT COUNT(*) AS c FROM saved_gifs WHERE owner_id = ?')
+      .get(myId) as { c: number };
+    if (countRow.c >= MAX_SAVED_GIFS) {
+      res.status(400).json({ error: `You can keep up to ${MAX_SAVED_GIFS} saved GIFs. Remove an old one first.` });
+      return;
+    }
+
+    const srcPosterKey =
+      typeof parsed.webpUrl === 'string' && parsed.webpUrl.startsWith('/media/')
+        ? parsed.webpUrl.slice('/media/'.length)
+        : null;
+
+    let copiedVideoKey: string | null = null;
+    let copiedPosterKey: string | null = null;
+    try {
+      const { buffer: vidBuf, mimeType: vidMime } = await storage.readMedia(srcMediaKey);
+      const savedVid = await storage.saveVerifiedMedia(vidBuf, vidMime, 'video');
+      copiedVideoKey = savedVid.mediaKey;
+
+      const now = Date.now();
+      db.prepare(
+        `INSERT INTO media_objects (media_key, owner_id, kind, mime_type, auth_source, size_bytes, created_at)
+         VALUES (?, ?, 'video', ?, 'bits-draft', ?, ?)`
+      ).run(savedVid.mediaKey, myId, savedVid.mimeType, savedVid.sizeBytes, now);
+
+      if (srcPosterKey && MEDIA_KEY_RE.test(srcPosterKey)) {
+        const posterMeta = db
+          .prepare('SELECT media_key FROM media_objects WHERE media_key = ? AND owner_id = ? AND kind = ?')
+          .get(srcPosterKey, comment.author_id, 'photo');
+        if (posterMeta) {
+          try {
+            const { buffer: imgBuf, mimeType: imgMime } = await storage.readMedia(srcPosterKey);
+            const savedPoster = await storage.saveVerifiedMedia(imgBuf, imgMime, 'photo');
+            copiedPosterKey = savedPoster.mediaKey;
+            db.prepare(
+              `INSERT INTO media_objects (media_key, owner_id, kind, mime_type, auth_source, size_bytes, created_at)
+               VALUES (?, ?, 'photo', ?, 'bits-draft', ?, ?)`
+            ).run(savedPoster.mediaKey, myId, savedPoster.mimeType, savedPoster.sizeBytes, now);
+          } catch {
+            // Optional poster failure does not prevent saving the GIF video itself
+          }
+        }
+      }
+
+      const rawW = Number(parsed.width);
+      const rawH = Number(parsed.height);
+      const width = Number.isFinite(rawW) ? Math.max(64, Math.min(640, Math.round(rawW))) : 320;
+      const height = Number.isFinite(rawH) ? Math.max(64, Math.min(640, Math.round(rawH))) : 240;
+
+      // Redact any @handle outside the saver's circle from the GIF title before storing it
+      const rawTitle = typeof parsed.title === 'string' ? parsed.title.trim() : '';
+      const readTitle = wordsReaderFor(db, circleWithSelf(db, myId));
+      const safeTitle =
+        rawTitle && comment.author_id !== myId ? readTitle(rawTitle).text : rawTitle;
+      const title = safeTitle ? startOf(safeTitle, MAX_TITLE_LEN) : 'Clip GIF';
+
+      const id = `gif_${crypto.randomBytes(8).toString('hex')}`;
+      db.prepare(
+        `INSERT INTO saved_gifs (id, owner_id, media_key, poster_key, source_post_id, width, height, title, created_at)
+         VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?)`
+      ).run(id, myId, copiedVideoKey, copiedPosterKey, width, height, title, now);
+
+      const saved = db.prepare('SELECT * FROM saved_gifs WHERE id = ?').get(id) as unknown as SavedGifRow;
+      res.status(201).json({ gif: toDto(saved) });
+    } catch (err: unknown) {
+      if (copiedVideoKey) {
+        db.prepare('DELETE FROM media_objects WHERE media_key = ?').run(copiedVideoKey);
+        await discardMedia(db, storage, copiedVideoKey);
+      }
+      if (copiedPosterKey) {
+        db.prepare('DELETE FROM media_objects WHERE media_key = ?').run(copiedPosterKey);
+        await discardMedia(db, storage, copiedPosterKey);
+      }
+      const { statusCode, message } = err as { statusCode?: number; message?: string };
+      res.status(statusCode ?? 500).json({ error: statusCode ? message : 'Could not save that GIF right now.' });
+    }
   });
 
   app.delete('/api/gifs/:id', requireAuth, limitChanges, async (req: AuthedRequest, res) => {

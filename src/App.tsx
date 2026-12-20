@@ -39,6 +39,7 @@ import {
   NfcConnectSheet,
   OpenInvitesSheet,
   PostMenu,
+  ProfileFeedView,
   ProfileView,
   PromptAnswerSheet,
   SettingsSheet,
@@ -51,6 +52,7 @@ import { NoticeBar } from './components/NoticeBar';
 import { PullArea, PullToRefresh, RefreshTitle } from './components/PullToRefresh';
 import { TryAgainButton } from './components/TryAgainButton';
 import { StudioPublishPayload } from './components/VideoStudioPage';
+import type { ProfileFeedContext } from './components/ProfileFeedView';
 import {
   applyBitsThemeToRoot,
   DEFAULT_PALETTE_ID,
@@ -215,10 +217,10 @@ type PromptCaptureContext = { promptId: string; question: string; fromActivity?:
   | { mode: 'visual-reply'; responseId: string; targetFriendName: string }
 );
 
-/** A screen over the tabs: somebody's profile, or one post on its own. */
+/** A screen over the tabs: somebody's profile, a single post, or a scrollable profile feed. */
 type PushedScreen = { key: number; fromActivity?: boolean } & (
   | { friendId: string; postId?: undefined }
-  | { postId: string; isOriginal: boolean; friendId?: undefined }
+  | { postId: string; isOriginal: boolean; friendId?: undefined; profileFeed?: ProfileFeedContext }
 );
 
 const lastOf = (screens: PushedScreen[]): PushedScreen | undefined => screens[screens.length - 1];
@@ -1364,10 +1366,20 @@ export function App() {
     if (fromActivity) setShowActivity(true);
   };
 
-  /** Opens one post over whatever is on the screen; Back returns there. */
+  /** Opens one post (or a scrollable profile feed starting on it) over whatever is on the screen; Back returns there. */
   const openPost = useCallback((
     post: FeedPost,
-    { isOriginal = false, isNewest = false, fromActivity = false } = {}
+    {
+      isOriginal = false,
+      isNewest = false,
+      fromActivity = false,
+      profileFeed,
+    }: {
+      isOriginal?: boolean;
+      isNewest?: boolean;
+      fromActivity?: boolean;
+      profileFeed?: ProfileFeedContext;
+    } = {}
   ) => {
     const screens = pushedScreensRef.current;
     const known = postsRef.current.find((p) => p.id === post.id) ?? openedPostsRef.current[post.id];
@@ -1375,12 +1387,40 @@ export function App() {
     if (newest) changePost(post.id, () => newest);
     if (lastOf(screens)?.postId === post.id) return; // a double tap
     pauseVoicePlayback();
-    setOpenedPosts((prev) => ({ ...prev, [post.id]: newest ?? known ?? post }));
-    setPushedScreens([...screens, { key: ++screenKeyRef.current, postId: post.id, isOriginal, fromActivity }]);
+    setOpenedPosts((prev) => {
+      const next = { ...prev };
+      if (profileFeed) {
+        for (const p of profileFeed.posts) {
+          if (next[p.id] === undefined) {
+            next[p.id] = postsRef.current.find((k) => k.id === p.id) ?? p;
+          }
+        }
+      }
+      next[post.id] = newest ?? known ?? post;
+      return next;
+    });
+    setPushedScreens([
+      ...screens,
+      { key: ++screenKeyRef.current, postId: post.id, isOriginal, fromActivity, profileFeed },
+    ]);
   }, [changePost]);
 
-  const handleOpenPost = useCallback((post: FeedPost) => {
-    openPost(post);
+  const registerOpenedPosts = useCallback((incoming: FeedPost[]) => {
+    setOpenedPosts((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const p of incoming) {
+        if (next[p.id] === undefined) {
+          next[p.id] = postsRef.current.find((k) => k.id === p.id) ?? p;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, []);
+
+  const handleOpenPost = useCallback((post: FeedPost, profileFeed?: ProfileFeedContext) => {
+    openPost(post, { profileFeed });
     // The profile may have been open for a while. Without a connection, what is on the phone will do.
     refreshPost(post.id).catch(() => {});
   }, [openPost, refreshPost]);
@@ -1751,6 +1791,21 @@ export function App() {
             .catch(() => {});
           showToast('Could not remove GIF');
         });
+    },
+    [showToast]
+  );
+
+  const handleSaveCommentGif = useCallback(
+    async (postId: string, commentId: string): Promise<boolean> => {
+      try {
+        const { gif } = await bitsApi.saveGifFromComment(postId, commentId);
+        setSavedGifs((prev) => [gif, ...prev.filter((g) => g.id !== gif.id)]);
+        showToast('Saved to My GIFs');
+        return true;
+      } catch (err: unknown) {
+        showToast(err instanceof BitsApiError ? err.message : 'Could not save GIF');
+        return false;
+      }
     },
     [showToast]
   );
@@ -2227,39 +2282,6 @@ export function App() {
 
                 {todayIsComplete && hasMoreFeed && feedEnd}
               </div>
-
-              {/* Right-Edge Mechanical Detent Rail (windowed around active slide for >16 slides! Fixes F19) */}
-              <div className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 z-20 flex flex-col items-center gap-1.5">
-                {(() => {
-                  const maxDots = 16;
-                  const count = Math.min(totalSlides, maxDots);
-                  const start =
-                    totalSlides <= maxDots
-                      ? 0
-                      : Math.max(0, Math.min(totalSlides - maxDots, activeSlideIndex - Math.floor(maxDots / 2)));
-                  return Array.from({ length: count }).map((_, offset) => {
-                    const idx = start + offset;
-                    const active = idx === activeSlideIndex;
-                    const isCaughtUp = idx === caughtUpSlideIdx;
-                    return (
-                      <span
-                        key={idx}
-                        className={`rounded-full transition-all duration-200 ${
-                          active
-                            ? currentSlideIsDarkMedia
-                              ? 'w-[3.5px] h-5 bg-[var(--warm-accent-dark)]'
-                              : 'w-[3.5px] h-5 bg-[var(--warm-accent)]'
-                            : isCaughtUp
-                              ? 'w-1.5 h-1.5 bg-[var(--sage-accent)]/85'
-                              : currentSlideIsDarkMedia
-                                ? 'w-1 h-1 bg-white/40'
-                                : 'w-1 h-1 bg-[var(--label-tertiary)]/45'
-                        }`}
-                      />
-                    );
-                  });
-                })()}
-              </div>
             </div>
           )}
 
@@ -2394,45 +2416,77 @@ export function App() {
                 onBack={() => closeScreen(screen)}
               />
               {screen.postId !== undefined ? (
-                <>
-                  <div className="pointer-events-none absolute top-0 inset-x-0 z-30 px-3.5 pt-2.5 flex items-center justify-between safe-top">
-                    <motion.button
-                      type="button"
-                      whileTap={{ scale: 0.92 }}
-                      onClick={() => {
-                        playSoftTap();
-                        closeScreen(screen);
-                      }}
-                      className="pointer-events-auto tap-area h-9 px-3 rounded-full bg-black/55 backdrop-blur-xl border border-white/18 text-white text-[13.5px] font-semibold flex items-center gap-1 cursor-pointer shadow-md"
-                    >
-                      <ChevronLeft className="w-4 h-4 -ml-1" />
-                      <span>Back</span>
-                    </motion.button>
-                    {screen.isOriginal && (
-                      <span className="px-3 py-1.5 rounded-full bg-black/45 backdrop-blur-xl border border-white/15 text-white/90 text-[11.5px] font-semibold">
-                        Original Bit
-                      </span>
-                    )}
-                    <div className="w-14" />
-                  </div>
+                screen.profileFeed ? (
+                  <ProfileFeedView
+                    context={screen.profileFeed}
+                    initialPostId={screen.postId}
+                    authorFirstName={
+                      friendsMap[screen.profileFeed.authorId]?.firstName ?? 'Friend'
+                    }
+                    isOwnProfile={screen.profileFeed.authorId === currentUser.id}
+                    openedPosts={openedPosts}
+                    friendsMap={friendsMap}
+                    covered={screensCovered || i < visibleScreens.length - 1}
+                    onActivePostChange={(nextPost) => {
+                      setPushedScreens((prev) =>
+                        prev.map((s) =>
+                          s.key === screen.key && s.postId !== undefined ? { ...s, postId: nextPost.id } : s
+                        )
+                      );
+                      refreshPost(nextPost.id).catch(() => {});
+                    }}
+                    onRegisterPosts={registerOpenedPosts}
+                    onRefreshPost={refreshPost}
+                    onBack={() => closeScreen(screen)}
+                    onSelectFriend={handleSelectFriend}
+                    onOpenComments={handleOpenComments}
+                    onOpenOriginalPost={handleOpenOriginalPost}
+                    onStartVideoReply={handleStartVideoReply}
+                    onMakeGif={handleOpenGifMaker}
+                    onOpenMenu={openPostMenu}
+                    onShowToast={showToast}
+                  />
+                ) : (
+                  <>
+                    <div className="pointer-events-none absolute top-0 inset-x-0 z-30 px-3.5 pt-2.5 flex items-center justify-between safe-top">
+                      <motion.button
+                        type="button"
+                        whileTap={{ scale: 0.92 }}
+                        onClick={() => {
+                          playSoftTap();
+                          closeScreen(screen);
+                        }}
+                        className="pointer-events-auto tap-area h-9 px-3 rounded-full bg-black/55 backdrop-blur-xl border border-white/18 text-white text-[13.5px] font-semibold flex items-center gap-1 cursor-pointer shadow-md"
+                      >
+                        <ChevronLeft className="w-4 h-4 -ml-1" />
+                        <span>Back</span>
+                      </motion.button>
+                      {screen.isOriginal && (
+                        <span className="px-3 py-1.5 rounded-full bg-black/45 backdrop-blur-xl border border-white/15 text-white/90 text-[11.5px] font-semibold">
+                          Original Bit
+                        </span>
+                      )}
+                      <div className="w-14" />
+                    </div>
 
-                  <PullArea load={() => refreshPost(screen.postId)} top="calc(env(safe-area-inset-top, 0px) + 44px)">
-                    <FeedCard
-                      post={openedPosts[screen.postId]!}
-                      friendsMap={friendsMap}
-                      isActive
-                      covered={screensCovered || i < visibleScreens.length - 1}
-                      dockVisible={false}
-                      onSelectFriend={handleSelectFriend}
-                      onOpenComments={handleOpenComments}
-                      onOpenOriginalPost={handleOpenOriginalPost}
-                      onStartVideoReply={handleStartVideoReply}
-                      onMakeGif={handleOpenGifMaker}
-                      onOpenMenu={openPostMenu}
-                      onShowToast={showToast}
-                    />
-                  </PullArea>
-                </>
+                    <PullArea load={() => refreshPost(screen.postId)} top="calc(env(safe-area-inset-top, 0px) + 44px)">
+                      <FeedCard
+                        post={openedPosts[screen.postId]!}
+                        friendsMap={friendsMap}
+                        isActive
+                        covered={screensCovered || i < visibleScreens.length - 1}
+                        dockVisible={false}
+                        onSelectFriend={handleSelectFriend}
+                        onOpenComments={handleOpenComments}
+                        onOpenOriginalPost={handleOpenOriginalPost}
+                        onStartVideoReply={handleStartVideoReply}
+                        onMakeGif={handleOpenGifMaker}
+                        onOpenMenu={openPostMenu}
+                        onShowToast={showToast}
+                      />
+                    </PullArea>
+                  </>
+                )
               ) : (
                 <ProfileView
                   profile={friendsMap[screen.friendId]}
@@ -2559,6 +2613,7 @@ export function App() {
               allowVideoReply
               savedGifs={savedGifs}
               onDeleteSavedGif={handleDeleteSavedGif}
+              onSaveCommentGif={(commentId) => handleSaveCommentGif(activeCommentsPost.id, commentId)}
               onMakeGif={
                 activeCommentsPost.videoUrl &&
                 (activeCommentsPost.type === 'video' || activeCommentsPost.type === 'video-reply')

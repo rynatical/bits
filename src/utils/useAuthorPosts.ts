@@ -62,5 +62,5 @@ export function useAuthorPosts(authorId: string) {
   };
 
   const tryAgain = () => loading.current?.now() ?? Promise.resolve();
-  return { posts, counts, status, hasMore: cursor !== null, loadMore: () => load(cursor), tryAgain, reload };
+  return { posts, counts, status, cursor, hasMore: cursor !== null, loadMore: () => load(cursor), tryAgain, reload };
 }

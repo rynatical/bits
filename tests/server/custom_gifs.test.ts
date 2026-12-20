@@ -306,4 +306,107 @@ describe('Custom GIFs clipped from circle videos (API, Privacy, Security & Clean
     await request(srv.app).delete(`/api/gifs/${created.body.gif.id}`).set('Cookie', ryanCookies).expect(200);
     expect(fs.existsSync(path.join(srv.storage.mediaDir, gifVideoKey))).toBe(false);
   });
+
+  it('lets a friend save a Bits GIF from a comment as an independent copy, blocks GIPHY & strangers, and redacts stranger handles', async () => {
+    const mayaVideo = await postVideo(mayaCookies);
+
+    // Connect Maya with stranger briefly so Maya's GIF title has a real handle Ryan does not know
+    const invM = await request(srv.app).post('/api/nfc/invites').set('Cookie', mayaCookies).send({}).expect(201);
+    await request(srv.app)
+      .post(`/api/nfc/invites/${invM.body.invite.code}/accept`)
+      .set('Cookie', strangerCookies)
+      .expect(200);
+
+    // Maya clips a Bits GIF mentioning @stranger and comments it on Maya's post
+    const mayaGifKey = await uploadSignedVideo(mayaCookies);
+    const mayaPosterKey = await uploadSignedPhoto(mayaCookies);
+    const mayaSaved = await request(srv.app)
+      .post('/api/gifs')
+      .set('Cookie', mayaCookies)
+      .send({
+        sourcePostId: mayaVideo.id,
+        mediaKey: mayaGifKey,
+        posterKey: mayaPosterKey,
+        width: 300,
+        height: 240,
+        title: 'Classic @stranger moment',
+      })
+      .expect(201);
+
+    const bitsCmt = await request(srv.app)
+      .post(`/api/posts/${mayaVideo.id}/comments`)
+      .set('Cookie', mayaCookies)
+      .send({ type: 'gif', gif: { provider: 'bits', id: mayaSaved.body.gif.id } })
+      .expect(201);
+
+    // Also post a GIPHY GIF comment on the same post
+    const giphyCmt = await request(srv.app)
+      .post(`/api/posts/${mayaVideo.id}/comments`)
+      .set('Cookie', mayaCookies)
+      .send({
+        type: 'gif',
+        gif: {
+          provider: 'giphy',
+          id: 'g123',
+          mp4Url: 'https://media.giphy.com/media/g123/200w.mp4',
+          width: 200,
+          height: 150,
+          title: 'Official',
+        },
+      })
+      .expect(201);
+
+    // Ryan CANNOT save the GIPHY GIF via /api/gifs/save (only Bits GIFs!)
+    await request(srv.app)
+      .post('/api/gifs/save')
+      .set('Cookie', ryanCookies)
+      .send({ postId: mayaVideo.id, commentId: giphyCmt.body.comment.id })
+      .expect(400);
+
+    // Ryan saves Maya's Bits GIF -> gets his own independent mediaKey & redacted title!
+    const ryanCopy = await request(srv.app)
+      .post('/api/gifs/save')
+      .set('Cookie', ryanCookies)
+      .send({ postId: mayaVideo.id, commentId: bitsCmt.body.comment.id })
+      .expect(201);
+
+    expect(ryanCopy.body.gif.provider).toBe('bits');
+    expect(ryanCopy.body.gif.id).not.toBe(mayaSaved.body.gif.id);
+    expect(ryanCopy.body.gif.mp4Url).not.toBe(mayaSaved.body.gif.mp4Url);
+    expect(ryanCopy.body.gif.title).toBe('Classic @someone moment');
+    expect(ryanCopy.body.gif.title).not.toContain('stranger');
+
+    // Maya deletes both her comment and her original saved GIF -> Ryan's saved copy STILL works!
+    await request(srv.app)
+      .delete(`/api/posts/${mayaVideo.id}/comments/${bitsCmt.body.comment.id}`)
+      .set('Cookie', mayaCookies)
+      .expect(200);
+    await request(srv.app)
+      .delete(`/api/gifs/${mayaSaved.body.gif.id}`)
+      .set('Cookie', mayaCookies)
+      .expect(200);
+
+    await request(srv.app).get(ryanCopy.body.gif.mp4Url).set('Cookie', ryanCookies).expect(200);
+    await request(srv.app).get(ryanCopy.body.gif.mp4Url).set('Cookie', samCookies).expect(200);
+
+    // Ryan can immediately use the saved copy in a comment on Sam's post
+    const samPost = await request(srv.app)
+      .post('/api/posts')
+      .set('Cookie', samCookies)
+      .send({ type: 'discussion', text: 'Hey!' })
+      .expect(201);
+    const used = await request(srv.app)
+      .post(`/api/posts/${samPost.body.post.id}/comments`)
+      .set('Cookie', ryanCookies)
+      .send({ type: 'gif', gif: { provider: 'bits', id: ryanCopy.body.gif.id } })
+      .expect(201);
+    expect(used.body.comment.gif.mp4Url).toBe(ryanCopy.body.gif.mp4Url);
+
+    // Stranger (not connected to Ryan or Sam) cannot save Ryan's Bits GIF comment from Sam's post
+    await request(srv.app)
+      .post('/api/gifs/save')
+      .set('Cookie', strangerCookies)
+      .send({ postId: samPost.body.post.id, commentId: used.body.comment.id })
+      .expect(404);
+  });
 });

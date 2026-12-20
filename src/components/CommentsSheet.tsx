@@ -44,6 +44,8 @@ interface CommentsSheetProps {
   allowVideoReply?: boolean;
   savedGifs?: CommentGif[];
   onDeleteSavedGif?: (gifId: string) => void;
+  /** Saves a custom `provider: 'bits'` GIF from a comment into the user's My GIFs tray. */
+  onSaveCommentGif?: (commentId: string) => Promise<boolean>;
   onMakeGif?: () => void;
   onClose: () => void;
   onSelectFriend: (friendId: string) => void;
@@ -81,6 +83,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
   allowVideoReply = true,
   savedGifs = [],
   onDeleteSavedGif,
+  onSaveCommentGif,
   onMakeGif,
   onClose,
   onSelectFriend,
@@ -94,6 +97,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
   const setDraftText = (next: string | ((text: string) => string)) => outbox.write(postId, next);
   const [showGifDrawer, setShowGifDrawer] = useState(false);
   const [menuFor, setMenuFor] = useState<Reply | null>(null);
+  const [gifSaves, setGifSaves] = useState<Record<string, 'saving' | 'saved'>>({});
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const gifsAvailable = gifProvider() !== null || savedGifs.length > 0 || Boolean(onMakeGif);
 
@@ -290,20 +294,46 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
     window.setTimeout(() => inputRef.current?.focus(), 40);
   };
 
-  const rowFor = (comment: Reply, nested: boolean) => (
-    <CommentRow
-      key={comment.id}
-      comment={comment}
-      friendsMap={friendsMap}
-      nested={nested}
-      lit={litId === comment.id}
-      onSelectFriend={openProfile}
-      onReply={() => answer(comment, friendsMap[comment.authorId])}
-      onShowOriginal={showComment}
-      onOpenMenu={comment.authorId === resolvedAuthorId ? () => setMenuFor(comment) : undefined}
-      onMove={keep}
-    />
-  );
+  const savedGifIdSet = useMemo(() => new Set(savedGifs.map((g) => g.id)), [savedGifs]);
+
+  const handleSaveCommentGif = async (commentId: string) => {
+    if (!onSaveCommentGif || gifSaves[commentId]) return;
+    playSoftTap();
+    setGifSaves((prev) => ({ ...prev, [commentId]: 'saving' }));
+    const ok = await onSaveCommentGif(commentId);
+    setGifSaves((prev) => {
+      if (ok) return { ...prev, [commentId]: 'saved' };
+      const next = { ...prev };
+      delete next[commentId];
+      return next;
+    });
+  };
+
+  const rowFor = (comment: Reply, nested: boolean) => {
+    const isBitsGif = comment.type === 'gif' && comment.gif?.provider === 'bits';
+    const alreadyInMyTray = Boolean(comment.gif?.id && savedGifIdSet.has(comment.gif.id));
+    const saveState = gifSaves[comment.id] ?? (alreadyInMyTray ? 'saved' : 'idle');
+    return (
+      <CommentRow
+        key={comment.id}
+        comment={comment}
+        friendsMap={friendsMap}
+        nested={nested}
+        lit={litId === comment.id}
+        onSelectFriend={openProfile}
+        onReply={() => answer(comment, friendsMap[comment.authorId])}
+        onShowOriginal={showComment}
+        onOpenMenu={comment.authorId === resolvedAuthorId ? () => setMenuFor(comment) : undefined}
+        gifSaveState={isBitsGif ? saveState : undefined}
+        onSaveGif={
+          isBitsGif && onSaveCommentGif && !alreadyInMyTray
+            ? () => void handleSaveCommentGif(comment.id)
+            : undefined
+        }
+        onMove={keep}
+      />
+    );
+  };
 
   const foldRow = (threadId: string, label: string, unfold: boolean) => (
     <ListRow key={`${threadId}-fold`} onMove={keep}>

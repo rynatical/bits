@@ -136,7 +136,7 @@ describe('every screen, sheet and menu', () => {
         /useBackLayer\(|<(BackLayer|Sheet|ItemMenu)\b/.test(source(`components/${name}.tsx`))
     );
 
-  it('has an error screen of its own: from guarded.tsx, or with a SheetGuard right around it', () => {
+  it('has an error screen of its own: from guarded.tsx, or with a SheetGuard or PostGuard right around it', () => {
     expect(layers.length).toBeGreaterThan(15);
     const bare = ['App.tsx', ...components.filter((c) => c !== 'guarded').map((c) => `components/${c}.tsx`)].flatMap((file) => {
       const text = source(file);
@@ -144,7 +144,7 @@ describe('every screen, sheet and menu', () => {
       const count = (pattern: string) => (text.match(new RegExp(pattern, 'g')) ?? []).length;
       return layers
         .filter((name) => !fromList.includes(name))
-        .filter((name) => count(`<${name}\\b`) > count(`<SheetGuard\\b(?:=>|[^>])*>\\s*<${name}\\b`))
+        .filter((name) => count(`<${name}\\b`) > count(`<(?:SheetGuard|PostGuard)\\b(?:=>|[^>])*>\\s*<${name}\\b`))
         .map((name) => `${file} shows ${name} without a guard`);
     });
     expect(bare).toEqual([]);

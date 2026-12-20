@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   Download,
   EyeOff,
+  Layers,
   Loader2,
   MoreHorizontal,
   Nfc,
@@ -19,6 +20,7 @@ import { useAskBeforeLeaving } from './DiscardDialog';
 import { CharactersLeft } from './FormParts';
 import { PostGuard } from './Guard';
 import { PictureTile, TalkTile } from './ProfileTiles';
+import type { ProfileFeedContext } from './ProfileFeedView';
 import { PullToRefresh, RefreshTitle } from './PullToRefresh';
 import { TryAgainButton } from './TryAgainButton';
 import { useDraft } from '../utils/drafts';
@@ -34,7 +36,7 @@ interface ProfileViewProps {
   onBack?: () => void;
   /** The newest state of posts opened since; null once a post is gone. */
   openedPosts?: Record<string, FeedPost | null>;
-  onOpenPost?: (post: FeedPost) => void;
+  onOpenPost?: (post: FeedPost, feedContext?: ProfileFeedContext) => void;
   onSelectFriend: (friendId: string) => void;
   onOpenSettings?: () => void;
   /** On your own page: the list of what friends did, and how much of it is new. */
@@ -81,7 +83,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   // Ref instead of state to avoid 120Hz scroll re-renders (Fixes M-P2-2!)
   const lastScrollTopRef = useRef(0);
 
-  const { posts: loadedPosts, counts: loadedCounts, status, hasMore, loadMore, tryAgain, reload } = useAuthorPosts(profile.id);
+  const { posts: loadedPosts, counts: loadedCounts, status, cursor, hasMore, loadMore, tryAgain, reload } = useAuthorPosts(profile.id);
   const refresh = useRefresh(() => Promise.all([reload(), onRefresh?.()]));
   const scrollRef = useRef<HTMLDivElement>(null);
   const posts = loadedPosts.flatMap((p) => (openedPosts?.[p.id] === null ? [] : openedPosts?.[p.id] ?? p));
@@ -367,38 +369,60 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </div>
         )}
 
-        {/* Segmented Control: Bits | Talk (Daily Prompts stay ephemeral & never clutter your profile!) */}
-        <div className="relative grid grid-cols-2 p-1 rounded-[16px] bg-[var(--bg-secondary)]">
-          {(
-            [
-              { id: 'bits', label: counts ? `Bits (${counts.bits})` : 'Bits' },
-              { id: 'discussions', label: counts ? `Talk (${counts.talk})` : 'Talk' },
-            ] as const
-          ).map((seg) => {
-            const active = section === seg.id;
-            return (
-              <button
-                key={seg.id}
-                type="button"
-                onClick={() => {
-                  playSoftTap();
-                  setSection(seg.id);
-                }}
-                className={`tap-area z-10 py-1.5 text-[12.5px] font-semibold rounded-[12px] transition-colors cursor-pointer ${
-                  active ? 'text-[var(--label-primary)]' : 'text-[var(--label-secondary)]'
-                }`}
-              >
-                {active && (
-                  <motion.span
-                    layoutId={`profile-seg-${profile.id}`}
-                    transition={{ type: 'spring', stiffness: 480, damping: 34 }}
-                    className="absolute inset-0 -z-10 rounded-[12px] bg-[var(--bg-card)] shadow-2xs"
-                  />
-                )}
-                {seg.label}
-              </button>
-            );
-          })}
+        {/* Segmented Control: Bits | Talk + Scroll Feed button */}
+        <div className="flex items-center gap-2">
+          <div className="relative flex-1 grid grid-cols-2 p-1 rounded-[16px] bg-[var(--bg-secondary)]">
+            {(
+              [
+                { id: 'bits', label: counts ? `Bits (${counts.bits})` : 'Bits' },
+                { id: 'discussions', label: counts ? `Talk (${counts.talk})` : 'Talk' },
+              ] as const
+            ).map((seg) => {
+              const active = section === seg.id;
+              return (
+                <button
+                  key={seg.id}
+                  type="button"
+                  onClick={() => {
+                    playSoftTap();
+                    setSection(seg.id);
+                  }}
+                  className={`tap-area z-10 py-1.5 text-[12.5px] font-semibold rounded-[12px] transition-colors cursor-pointer ${
+                    active ? 'text-[var(--label-primary)]' : 'text-[var(--label-secondary)]'
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId={`profile-seg-${profile.id}`}
+                      transition={{ type: 'spring', stiffness: 480, damping: 34 }}
+                      className="absolute inset-0 -z-10 rounded-[12px] bg-[var(--bg-card)] shadow-2xs"
+                    />
+                  )}
+                  {seg.label}
+                </button>
+              );
+            })}
+          </div>
+          {onOpenPost && posts.length > 0 && (
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.94 }}
+              onClick={() => {
+                playSoftTap();
+                onOpenPost(posts[0], {
+                  authorId: profile.id,
+                  filter: 'all',
+                  posts,
+                  cursor,
+                });
+              }}
+              aria-label={`Scroll ${isOwnProfile ? 'your' : `${profile.firstName}'s`} feed`}
+              className="tap-area shrink-0 h-[38px] px-3 rounded-[14px] bg-[var(--warm-tint)] text-[var(--warm-accent)] text-[12px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Layers className="w-3.5 h-3.5" aria-hidden />
+              <span>Feed</span>
+            </motion.button>
+          )}
         </div>
 
         {/* Section Content */}
@@ -411,7 +435,20 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             <div className="grid grid-cols-2 gap-2.5">
               {mediaPosts.map((p) => (
                 <PostGuard key={p.id} post={p}>
-                  <PictureTile post={p} onOpen={onOpenPost} />
+                  <PictureTile
+                    post={p}
+                    onOpen={
+                      onOpenPost
+                        ? (post) =>
+                            onOpenPost(post, {
+                              authorId: profile.id,
+                              filter: 'bits',
+                              posts: mediaPosts,
+                              cursor,
+                            })
+                        : undefined
+                    }
+                  />
                 </PostGuard>
               ))}
             </div>
@@ -427,7 +464,20 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             <div className="space-y-2.5">
               {discussionPosts.map((p) => (
                 <PostGuard key={p.id} post={p}>
-                  <TalkTile post={p} onOpen={onOpenPost} />
+                  <TalkTile
+                    post={p}
+                    onOpen={
+                      onOpenPost
+                        ? (post) =>
+                            onOpenPost(post, {
+                              authorId: profile.id,
+                              filter: 'discussions',
+                              posts: discussionPosts,
+                              cursor,
+                            })
+                        : undefined
+                    }
+                  />
                 </PostGuard>
               ))}
             </div>

@@ -1,6 +1,6 @@
 import React from 'react';
 import { frame, motion, useIsPresent, useReducedMotion } from 'framer-motion';
-import { MoreHorizontal, Play, Video } from 'lucide-react';
+import { Bookmark, Check, Loader2, MoreHorizontal, Play, Video } from 'lucide-react';
 import { Friend, Reply, VideoReplySummary } from '../types';
 import { splitAtHandles } from '../utils/mentions';
 import { AudioBubble, formatAudioTime } from './AudioBubble';
@@ -20,6 +20,9 @@ interface CommentRowProps {
   onShowOriginal: (commentId: string) => void;
   /** Only your own comments have a menu. */
   onOpenMenu?: () => void;
+  /** Shown on custom `provider: 'bits'` GIF comments so friends can save them to My GIFs. */
+  gifSaveState?: 'idle' | 'saving' | 'saved';
+  onSaveGif?: () => void;
   /** While this row opens or closes its gap */
   onMove: () => void;
 }
@@ -70,10 +73,13 @@ export const CommentRow: React.FC<CommentRowProps> = ({
   onReply,
   onShowOriginal,
   onOpenMenu,
+  gifSaveState,
+  onSaveGif,
   onMove,
 }) => {
   const author = friendsMap[comment.authorId];
   if (!author) return null;
+  const showSaveGif = comment.type === 'gif' && comment.gif?.provider === 'bits' && Boolean(onSaveGif);
 
   return (
     <ListRow data-row={comment.id} data-lit={lit || undefined} onMove={onMove}>
@@ -126,16 +132,41 @@ export const CommentRow: React.FC<CommentRowProps> = ({
               <Content comment={comment} friendsMap={friendsMap} onSelectFriend={onSelectFriend} />
             </div>
 
-            <div className="mt-1 flex">
+            <div className="mt-1 flex items-center gap-4">
               <button
                 type="button"
                 onClick={onReply}
                 className={`relative z-[1] after:absolute after:left-0 after:-inset-y-3.5 ${
-                  comment.type === 'audio' ? 'after:-right-44' : 'after:-right-4' // past the end of the recording
+                  comment.type === 'audio' ? 'after:-right-44' : 'after:-right-2' // past the end of the recording
                 } text-[12px] leading-4 font-semibold text-[var(--label-secondary)] hover:text-[var(--label-primary)] cursor-pointer`}
               >
                 Reply
               </button>
+              {showSaveGif && (
+                <button
+                  type="button"
+                  disabled={gifSaveState === 'saving' || gifSaveState === 'saved'}
+                  onClick={onSaveGif}
+                  className="relative z-[1] after:absolute after:-inset-x-2 after:-inset-y-3.5 inline-flex items-center gap-1 text-[12px] leading-4 font-semibold text-[var(--warm-accent)] cursor-pointer disabled:cursor-default disabled:opacity-80"
+                >
+                  {gifSaveState === 'saving' ? (
+                    <>
+                      <Loader2 className="w-3 h-3 animate-spin" aria-hidden />
+                      <span>Saving…</span>
+                    </>
+                  ) : gifSaveState === 'saved' ? (
+                    <>
+                      <Check className="w-3 h-3" aria-hidden />
+                      <span>Saved</span>
+                    </>
+                  ) : (
+                    <>
+                      <Bookmark className="w-3 h-3" aria-hidden />
+                      <span>Save GIF</span>
+                    </>
+                  )}
+                </button>
+              )}
             </div>
           </div>
         </div>
