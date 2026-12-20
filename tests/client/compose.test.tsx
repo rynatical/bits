@@ -25,6 +25,7 @@ function renderCompose(mode: 'discussion' | 'photo' | 'video', overrides: Record
 
 const postButton = () => screen.getByRole('button', { name: /^Post/ }) as HTMLButtonElement;
 const queryPostButton = () => screen.queryByRole('button', { name: /^Post/ });
+const tap = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }));
 const captionBox = () => screen.queryByRole('textbox', { name: 'Caption' });
 const pickFile = (container: HTMLElement, accept: string, file: File) => {
   const input = container.querySelector(`input[type="file"][accept="${accept}"]:not([capture])`) as HTMLInputElement;
@@ -135,7 +136,6 @@ describe('ComposeSheet only ever posts something the person captured', () => {
 });
 
 describe('ComposeSheet keeps what is in every tab until it is posted or discarded', () => {
-  const tap = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }));
   const dialog = () => screen.queryByRole('alertdialog');
   const type = (text: string) => fireEvent.change(screen.getByRole('textbox'), { target: { value: text } });
   const take = async (container: HTMLElement, kind: 'photo' | 'video') => {
@@ -393,6 +393,59 @@ describe('ComposeSheet voice memo records the microphone', () => {
     expect(memo.durationSec).toBe(3);
     expect(memo).not.toHaveProperty('autoCaption');
     expect(mic.stopped).toBe(true); // the microphone is released
+    mic.restore();
+  });
+
+  it('keeps what was said when the microphone is taken away, and says why it stopped', async () => {
+    const mic = installFakeMicrophone();
+    renderCompose('discussion');
+    fireEvent.click(screen.getByRole('button', { name: /Record Voice Memo/i }));
+    await screen.findByRole('button', { name: /Tap to stop/i });
+    await act(async () => mic.advance(3000));
+    await act(async () => mic.end());
+    expect(screen.getByRole('button', { name: /Remove voice memo/i })).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('The microphone stopped');
+    expect(mic.stopped).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: /Remove voice memo/i }));
+    expect(screen.queryByText(/The microphone stopped/)).toBeNull();
+    mic.restore();
+  });
+
+  it('lets go of the microphone on Cancel, whether it is recording or only just allowed', async () => {
+    const mic = installFakeMicrophone();
+    const { onClose, unmount } = renderCompose('discussion');
+    fireEvent.click(screen.getByRole('button', { name: /Record Voice Memo/i }));
+    await screen.findByRole('button', { name: /Tap to stop/i });
+    tap('Cancel');
+    tap('Discard');
+    expect(onClose).toHaveBeenCalled();
+    unmount(); // that is what closing does
+    expect(mic.stopped).toBe(true);
+    mic.restore();
+
+    const slow = installFakeMicrophone();
+    let allow = () => {};
+    slow.asksFor(new Promise<void>((resolve) => (allow = resolve)));
+    const again = renderCompose('discussion');
+    fireEvent.click(screen.getByRole('button', { name: /Record Voice Memo/i }));
+    tap('Cancel');
+    again.unmount();
+    await act(async () => allow());
+    expect(slow.stopped).toBe(true);
+    expect(slow.isRecording()).toBe(false);
+    slow.restore();
+  });
+
+  it('does not start to record when you went to another tab before the microphone was allowed', async () => {
+    const mic = installFakeMicrophone();
+    let allow = () => {};
+    mic.asksFor(new Promise<void>((resolve) => (allow = resolve)));
+    renderCompose('discussion');
+    fireEvent.click(screen.getByRole('button', { name: /Record Voice Memo/i }));
+    tap('Photo');
+    await act(async () => allow());
+    expect(mic.isRecording()).toBe(false);
+    expect(mic.stopped).toBe(true);
     mic.restore();
   });
 

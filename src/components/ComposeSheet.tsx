@@ -287,6 +287,11 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
                       <Trash2 className="w-4 h-4" />
                     </button>
                   </div>
+                  {voiceMemo.note && (
+                    <p role="alert" className="text-[12px] leading-snug text-[var(--label-secondary)] px-1">
+                      {voiceMemo.note}
+                    </p>
+                  )}
                   {writesCaptions && !text.trim() && (
                     <p className="text-[12px] leading-snug text-[var(--label-tertiary)] px-1">
                       A caption is added after you post.
