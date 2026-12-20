@@ -10,6 +10,7 @@ import {
   laneView,
   mainTrack,
   moveTrack,
+  slipTrack,
   overlayAt,
   removeTrack,
   soundCues,
@@ -170,6 +171,13 @@ describe('moving, copying and removing', () => {
     // Cut only at the front: it still runs to the end of the clip.
     const front = trimTrack(p, track(p, 'A1').id, 'start', 2);
     expect(track(moveTrack(front, id, 40), 'A1')).toMatchObject({ start: 42, end: 80, offset: 42 });
+  });
+
+  it('plays another part of a long clip on top without moving it', () => {
+    const p = addTrack(clip(), overlay({ sourceSec: 120 }));
+    expect(track(slipTrack(p, 'layer', 60), 'V2')).toMatchObject({ start: 3, end: 7, offset: 60 });
+    expect(track(slipTrack(p, 'layer', 119), 'V2')).toMatchObject({ offset: 116 });
+    expect(track(slipTrack(p, 'layer', -4), 'V2')).toMatchObject({ offset: 0 });
   });
 
   it('puts a copy after the original, or as late as fits', () => {

@@ -204,6 +204,14 @@ export function moveTrack(project: StudioProject, id: string, toStart: number): 
   return replace(project, { ...track, start, end: start + length });
 }
 
+/** Plays another part of a clip on top, without moving it. */
+export function slipTrack(project: StudioProject, id: string, toOffset: number): StudioProject {
+  const track = project.tracks.find((t) => t.id === id);
+  if (!track || !Number.isFinite(track.sourceSec)) return project;
+  const offset = clamp(toTenths(toOffset), 0, track.sourceSec - (track.end - track.start));
+  return replace(project, { ...track, offset });
+}
+
 const ORDER: TrackKind[] = ['main', 'overlay', 'text', 'sound'];
 
 /** Adds a track below the others of its kind, cut to the end of the timeline. */

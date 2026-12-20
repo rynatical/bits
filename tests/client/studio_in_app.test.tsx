@@ -88,7 +88,7 @@ async function openStudioFromCompose() {
 describe('the studio in the app', () => {
   it('gives the clip and caption back when the person goes back', async () => {
     const container = await openStudioFromCompose();
-    expect(studio).toMatchObject({ videoUrl: CLIP, initialCaption: 'Evening' });
+    expect(studio).toMatchObject({ videoUrl: CLIP, initialCaption: 'Evening', file: expect.any(File) });
 
     act(() => studio.onBack());
 

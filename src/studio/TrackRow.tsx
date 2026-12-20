@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Copy, Eye, EyeOff, Trash2, Volume2, VolumeX } from 'lucide-react';
 import { playDetentClick } from '../utils/sound';
+import { ClipStrip } from './ClipStrip';
 import { StudioTrack } from './timeline';
 
 export type DragMode = 'start' | 'end' | 'move';
@@ -24,7 +25,10 @@ const BADGE_COLORS = {
 interface TrimBarProps {
   track: StudioTrack;
   label: string;
-  laneSec: number;
+  /** The stretch of the timeline the lane shows. */
+  view: { start: number; end: number };
+  /** The view is held still while a bar is dragged; otherwise the bars glide to where it moves them. */
+  held?: boolean;
   playhead: number;
   /** The part of the timeline the finished video keeps; the rest of the lane is dimmed. */
   kept: { start: number; end: number };
@@ -34,20 +38,39 @@ interface TrimBarProps {
   live?: boolean;
   /** Where the dragged end, or the start of a dragged bar, should go. */
   onDrag: (mode: DragMode, toSec: number, isFirst: boolean) => void;
+  onDragEnd?: () => void;
 }
 
-export const TrimBar: React.FC<TrimBarProps> = ({ track, label, laneSec, playhead, kept, locked, live, onDrag }) => {
+export const TrimBar: React.FC<TrimBarProps> = ({
+  track,
+  label,
+  view,
+  held,
+  playhead,
+  kept,
+  locked,
+  live,
+  onDrag,
+  onDragEnd,
+}) => {
   const laneRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{ mode: DragMode; startX: number; from: number; width: number; tick: number; moved: boolean } | null>(
     null
   );
-  const pct = (sec: number) => (sec / laneSec) * 100;
+  const viewSec = view.end - view.start;
+  const pct = (sec: number) => ((sec - view.start) / viewSec) * 100;
+  // The part of the bar in view; in a long clip its own sound reaches far beyond the lane.
+  const shown = {
+    start: Math.min(view.end, Math.max(view.start, track.start)),
+    end: Math.max(view.start, Math.min(view.end, track.end)),
+  };
+  const heard = Math.max(0, Math.min(track.end, kept.end) - Math.max(track.start, kept.start));
 
   const startDrag = (e: React.PointerEvent, mode: DragMode) => {
     if (locked || !laneRef.current) return;
     e.stopPropagation();
     (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
-    const from = mode === 'end' ? track.end : track.start;
+    const from = mode === 'end' ? shown.end : mode === 'start' ? shown.start : track.start;
     dragRef.current = {
       mode,
       startX: e.clientX,
@@ -63,7 +86,7 @@ export const TrimBar: React.FC<TrimBarProps> = ({ track, label, laneSec, playhea
     e.stopPropagation();
     const moved = e.clientX - drag.startX;
     if (!drag.moved && Math.abs(moved) < 3) return;
-    const to = drag.from + (moved / drag.width) * laneSec;
+    const to = drag.from + (moved / drag.width) * viewSec;
     if (Math.round(to) !== drag.tick) {
       drag.tick = Math.round(to);
       playDetentClick();
@@ -72,6 +95,7 @@ export const TrimBar: React.FC<TrimBarProps> = ({ track, label, laneSec, playhea
     drag.moved = true;
   };
   const endDrag = () => {
+    if (dragRef.current?.moved) onDragEnd?.();
     dragRef.current = null;
   };
   const handlers = (mode: DragMode) => ({
@@ -101,17 +125,19 @@ export const TrimBar: React.FC<TrimBarProps> = ({ track, label, laneSec, playhea
         {...handlers('move')}
         data-track={track.id}
         style={{
-          left: `min(${pct(track.start)}%, calc(100% - ${SMALLEST_BAR}))`,
-          width: `max(${SMALLEST_BAR}, ${pct(track.end - track.start)}%)`,
+          left: `min(${pct(shown.start)}%, calc(100% - ${SMALLEST_BAR}))`,
+          width: `max(${SMALLEST_BAR}, ${((shown.end - shown.start) / viewSec) * 100}%)`,
           background: track.hidden ? 'rgba(255,255,255,0.12)' : BAR_COLORS[track.kind],
           borderColor: live ? '#ff5733' : 'rgba(255,255,255,0.22)',
           opacity: track.hidden ? 0.6 : 1,
         }}
-        className="absolute top-0.5 bottom-0.5 rounded-[9px] border flex items-center justify-between cursor-grab active:cursor-grabbing touch-pan-y"
+        className={`absolute top-0.5 bottom-0.5 rounded-[9px] border flex items-center justify-between cursor-grab active:cursor-grabbing touch-pan-y ${
+          held || live ? '' : 'transition-[left,width] duration-150'
+        }`}
       >
         {grip('start')}
         <span className="px-1 text-[10.5px] font-semibold text-white truncate pointer-events-none">
-          {live ? `● ${label}` : `${label} · ${(track.end - track.start).toFixed(1)}s`}
+          {live ? `● ${label}` : `${label} · ${heard.toFixed(1)}s`}
         </span>
         {grip('end')}
       </div>
@@ -138,6 +164,8 @@ interface TrackRowProps extends TrimBarProps {
   onDuplicate?: () => void;
   onRemove: () => void;
   onVolume: (volume: number) => void;
+  /** Plays another part of a clip on top. */
+  onSlip: (toSec: number, isFirst: boolean) => void;
 }
 
 /** One track: its label, which opens into small actions, and its bar. */
@@ -149,6 +177,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   onDuplicate,
   onRemove,
   onVolume,
+  onSlip,
   ...bar
 }) => {
   const { track } = bar;
@@ -158,7 +187,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
     if (expanded) rowRef.current?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
   }, [expanded]);
   const isSound = track.kind === 'sound';
-  const badge = `relative after:absolute after:-inset-1 h-10 min-w-[40px] px-2 rounded-[10px] text-[11px] font-bold flex items-center justify-center border ${
+  const badge = `relative after:absolute after:-inset-y-0.5 after:left-0 after:-right-1 h-10 min-w-[40px] px-2 rounded-[10px] text-[11px] font-bold flex items-center justify-center border ${
     expanded ? 'border-white/45' : 'border-transparent'
   } ${BADGE_COLORS[track.kind]}`;
   const action =
@@ -224,6 +253,16 @@ export const TrackRow: React.FC<TrackRowProps> = ({
             className="flex-1 accent-white h-11 cursor-pointer"
           />
         </label>
+      )}
+      {expanded && track.kind === 'overlay' && track.sourceSec - (track.end - track.start) > 0.5 && Number.isFinite(track.sourceSec) && (
+        <ClipStrip
+          label="Which part of this clip"
+          clipSec={track.sourceSec}
+          start={track.offset}
+          length={track.end - track.start}
+          disabled={bar.locked}
+          onMove={onSlip}
+        />
       )}
     </div>
   );

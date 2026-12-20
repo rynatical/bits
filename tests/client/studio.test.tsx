@@ -3,17 +3,17 @@ import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VideoStudioPage } from '../../src/components/VideoStudioPage.tsx';
-import { MakeError } from '../../src/studio/engine.ts';
+import { MakeError, RefusedFile } from '../../src/studio/engine.ts';
 import { createProject, StudioProject } from '../../src/studio/timeline.ts';
 import { startVoiceover, VoiceError } from '../../src/studio/voiceover.ts';
 import { saveVideo } from '../../src/studio/saveVideo.ts';
-import * as mediaAuth from '../../src/utils/mediaAuth.ts';
 
 // jsdom has no canvas, video or sound, so the page runs on a stand-in for the engine. What the real
 // one makes is checked in a browser; here it is about what the page asks for and what it publishes.
 const engine = vi.hoisted(() => ({
   events: null as null | { onTime: (t: number) => void; onPlaying: (p: boolean) => void },
   project: null as unknown,
+  soundLost: false,
   make: vi.fn(),
   open: vi.fn(),
   play: vi.fn(),
@@ -28,7 +28,11 @@ vi.mock('../../src/studio/engine.ts', () => {
       super(problem);
     }
   }
+  class RefusedFile extends Error {}
   class StudioEngine {
+    get soundLost() {
+      return engine.soundLost;
+    }
     constructor(_canvas: unknown, _stage: unknown, events: typeof engine.events) {
       engine.events = events;
     }
@@ -43,7 +47,7 @@ vi.mock('../../src/studio/engine.ts', () => {
     addPicture = engine.addPicture;
     dispose = engine.dispose;
   }
-  return { MakeError, StudioEngine };
+  return { MakeError, RefusedFile, StudioEngine };
 });
 vi.mock('../../src/studio/voiceover.ts', () => ({
   startVoiceover: vi.fn(),
@@ -65,12 +69,13 @@ const FINISHED = {
 
 const current = () => engine.project as StudioProject;
 
-async function openStudio(onPublish = vi.fn().mockResolvedValue(true)) {
+async function openStudio(onPublish = vi.fn().mockResolvedValue(true), file?: Blob) {
   const onShowToast = vi.fn();
   const onBack = vi.fn();
   const view = render(
     <VideoStudioPage
       videoUrl={CLIP}
+      file={file}
       posterUrl="data:image/jpeg;base64,/9j/poster"
       initialCaption="Evening"
       onBack={onBack}
@@ -93,6 +98,7 @@ beforeEach(() => {
   URL.revokeObjectURL = vi.fn();
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ blob: async () => new Blob(['clip'], { type: 'video/mp4' }) }));
   engine.project = null;
+  engine.soundLost = false;
   engine.open.mockImplementation(async () => createProject({ sourceId: 'a', durationSec: 12, hasSound: true }));
   engine.make.mockResolvedValue(FINISHED);
   engine.addPicture.mockResolvedValue({ sourceId: 'b', sourceSec: Infinity });
@@ -115,6 +121,119 @@ describe('VideoStudioPage', () => {
     ]);
     expect(container.querySelector('img')).toBeNull();
     expect(container.textContent).not.toMatch(/room tone|overlay|720p|MB|LUT|iPhone|metadata|signature/i);
+  });
+
+  it('gives the reason when the clip may not be shared', async () => {
+    engine.open.mockRejectedValue(new RefusedFile('It is not from a phone camera.'));
+    render(<VideoStudioPage videoUrl={CLIP} onBack={vi.fn()} onPublish={vi.fn()} onShowToast={vi.fn()} />);
+    expect(await screen.findByText('It is not from a phone camera.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Publish' })).toBeDisabled();
+  });
+
+  it('opens a chosen file itself, not a copy of it read into memory', async () => {
+    const file = new File(['x'], 'IMG_1.MOV', { type: 'video/quicktime' });
+    await openStudio(undefined, file);
+    expect(engine.open.mock.calls[0][0]).toBe(file);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("says so before anything else when the clip's sound cannot be played", async () => {
+    engine.soundLost = true;
+    const { onBack } = await openStudio();
+    expect(screen.getByRole('dialog')).toHaveTextContent(/can't play (its|the) sound/);
+    click('Go on without it');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    cleanup();
+    const again = await openStudio();
+    click('Go back');
+    expect(again.onBack).toHaveBeenCalled();
+    expect(onBack).not.toHaveBeenCalled();
+  });
+
+  describe('with a long clip', () => {
+    beforeEach(() => {
+      engine.open.mockImplementation(async () => createProject({ sourceId: 'a', durationSec: 180, hasSound: true }));
+    });
+    const strip = () => screen.getByRole('slider', { name: 'Which part of your clip' });
+    const main = () => current().tracks[0];
+    const drag = (el: Element, from: number, to: number) => {
+      fireEvent.pointerDown(el, { clientX: from, pointerId: 1 });
+      fireEvent.pointerMove(el, { clientX: (from + to) / 2, pointerId: 1 });
+      fireEvent.pointerMove(el, { clientX: to, pointerId: 1 });
+      fireEvent.pointerUp(el, { clientX: to, pointerId: 1 });
+    };
+
+    it('starts with the first 30 seconds and says what to do', async () => {
+      const { container } = await openStudio();
+      expect(screen.getByText('Choose up to 30 seconds')).toBeInTheDocument();
+      expect(screen.getByText('0:00 to 0:30 of 3:00')).toBeInTheDocument();
+      expect(container.querySelector('[data-track]')).toHaveTextContent('Your clip · 30.0s');
+      // The handles have room around them in the lanes: 30 of 36 seconds, not 30 of 180.
+      expect((container.querySelector('[data-track]') as HTMLElement).style.width).toContain('83.3');
+    });
+
+    it('slides the whole part along the clip by dragging the strip, all the way to the end', async () => {
+      await openStudio();
+      Object.defineProperty(strip(), 'clientWidth', { value: 360 });
+      strip().getBoundingClientRect = () => ({ left: 0, width: 360 }) as DOMRect;
+      // 30 of 180 s is 60 of 360 px wide, so 300 px of travel are 150 s.
+      drag(strip(), 30, 130);
+      expect(main()).toMatchObject({ start: 50, end: 80, offset: 50 });
+      expect(engine.seek).toHaveBeenLastCalledWith(50);
+      expect(strip()).toHaveAttribute('aria-valuetext', '0:50 to 1:20');
+      drag(strip(), 130, 900);
+      expect(main()).toMatchObject({ start: 150, end: 180 });
+    });
+
+    it('jumps to where the strip is touched', async () => {
+      await openStudio();
+      Object.defineProperty(strip(), 'clientWidth', { value: 360 });
+      strip().getBoundingClientRect = () => ({ left: 0, width: 360 }) as DOMRect;
+      fireEvent.pointerDown(strip(), { clientX: 230, pointerId: 1 });
+      fireEvent.pointerUp(strip(), { clientX: 230, pointerId: 1 });
+      expect(main()).toMatchObject({ start: 100, end: 130 });
+    });
+
+    it('moves by the second with the arrow keys', async () => {
+      await openStudio();
+      fireEvent.keyDown(strip(), { key: 'ArrowRight' });
+      fireEvent.keyDown(strip(), { key: 'ArrowRight' });
+      fireEvent.keyDown(strip(), { key: 'ArrowLeft' });
+      expect(main()).toMatchObject({ start: 1, end: 31 });
+    });
+
+    it('holds the lanes still while a bar is dragged, and settles afterwards', async () => {
+      const { container } = await openStudio();
+      fireEvent.keyDown(strip(), { key: 'ArrowRight' });
+      for (let i = 0; i < 60; i++) fireEvent.keyDown(strip(), { key: 'ArrowRight' });
+      expect(main().start).toBe(61); // the lanes show 58 to 94
+      const bar = container.querySelector('[data-track]') as HTMLElement;
+      Object.defineProperty(bar.parentElement!, 'clientWidth', { value: 360 });
+      const grip = bar.querySelector('[data-grip="start"]') as HTMLElement;
+      fireEvent.pointerDown(grip, { clientX: 30, pointerId: 1 });
+      fireEvent.pointerMove(grip, { clientX: 100, pointerId: 1 });
+      fireEvent.pointerMove(grip, { clientX: 130, pointerId: 1 });
+      expect(main()).toMatchObject({ start: 71, end: 91 });
+      expect(parseFloat(/[\d.]+/.exec(bar.style.left)![0])).toBeCloseTo((13 / 36) * 100, 0);
+      fireEvent.pointerUp(grip, { clientX: 130, pointerId: 1 });
+      expect(parseFloat(/[\d.]+/.exec(bar.style.left)![0])).toBeCloseTo((8 / 36) * 100, 0);
+    });
+
+    it("cuts the clip's sound where the lane shows it, though the sound runs on beyond", async () => {
+      const { container } = await openStudio();
+      const bar = container.querySelectorAll('[data-track]')[1] as HTMLElement;
+      Object.defineProperty(bar.parentElement!, 'clientWidth', { value: 360 });
+      const grip = bar.querySelector('[data-grip="end"]') as HTMLElement;
+      drag(grip, 360, 200);
+      expect(current().tracks[1]).toMatchObject({ start: 0, end: 20 });
+    });
+
+    it('leaves a short clip without the strip', async () => {
+      engine.open.mockImplementation(async () => createProject({ sourceId: 'a', durationSec: 12, hasSound: true }));
+      await openStudio();
+      expect(screen.queryByRole('slider', { name: 'Which part of your clip' })).toBeNull();
+      expect(screen.queryByText('Choose up to 30 seconds')).toBeNull();
+    });
   });
 
   it('says so when the clip cannot be opened', async () => {
@@ -252,16 +371,30 @@ describe('VideoStudioPage', () => {
   });
 
   it('adds a camera photo on top, and refuses a screenshot with the reason', async () => {
-    const { onShowToast } = await openStudio();
-    pickLayer(new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d])], 'shot.png', { type: 'image/png' }));
-    await waitFor(() => expect(onShowToast).toHaveBeenCalledWith(expect.stringMatching(/Screenshots/)));
-    expect(engine.addPicture).not.toHaveBeenCalled();
+    const { container, onShowToast } = await openStudio();
+    engine.addPicture.mockRejectedValueOnce(new RefusedFile("Screenshots can't be shared here."));
+    pickLayer(new File(['x'], 'shot.png', { type: 'image/png' }));
+    await waitFor(() => expect(onShowToast).toHaveBeenCalledWith("Screenshots can't be shared here."));
+    expect(container.querySelectorAll('[data-track]')).toHaveLength(2);
 
-    vi.spyOn(mediaAuth, 'verifyMediaAuthenticity').mockResolvedValue({ ok: true, source: 'phone-camera' });
     act(() => engine.events!.onTime(4));
     pickLayer(new File(['x'], 'me.jpg', { type: 'image/jpeg' }));
     await waitFor(() => expect(current()?.tracks).toHaveLength(3));
     expect(current().tracks[1]).toMatchObject({ kind: 'overlay', label: 'Photo', start: 4, end: 9 });
+  });
+
+  it('can play any part of a long clip that was put on top', async () => {
+    const { container } = await openStudio();
+    engine.addPicture.mockResolvedValueOnce({ sourceId: 'long', sourceSec: 120 });
+    pickLayer(new File(['x'], 'long.mov', { type: 'video/quicktime' }));
+    await waitFor(() => expect(container.querySelectorAll('[data-track]')).toHaveLength(3));
+    expect(screen.queryByRole('slider', { name: 'Which part of this clip' })).toBeNull();
+    click('V2 options');
+    const strip = screen.getByRole('slider', { name: 'Which part of this clip' });
+    fireEvent.keyDown(strip, { key: 'PageUp' });
+    expect(current().tracks[1]).toMatchObject({ start: 0, end: 5, offset: 10 });
+    fireEvent.keyDown(strip, { key: 'End' });
+    expect(current().tracks[1]).toMatchObject({ start: 0, end: 5, offset: 115 });
   });
 
   it('removes a text where it was written, and goes on with the one that is left', async () => {

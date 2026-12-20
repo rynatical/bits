@@ -7,6 +7,7 @@ import { CaptureStage } from './CaptureStage';
 import { useAskBeforeLeaving } from './DiscardDialog';
 import { Segments } from './Segments';
 import { CapturedPhoto, CapturedVideo } from '../utils/captureFile';
+import { useSmallerVideo } from '../studio/useSmallerVideo';
 import { playSoftTap } from '../utils/sound';
 import { MAX_VOICE_SEC, useVoiceRecorder, VoiceRecording } from '../utils/useVoiceRecorder';
 
@@ -55,6 +56,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
   const [photo, setPhoto] = useState<CapturedPhoto | null>(null);
   const [video, setVideo] = useState<CapturedVideo | null>(null);
   const [posting, setPosting] = useState(false);
+  const { getSmaller, progress } = useSmallerVideo();
 
   const toggleMemoRecord = () => {
     if (recorder.recording) recorder.stop();
@@ -71,13 +73,14 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
       ? !recorder.recording && (text.trim().length > 0 || voiceMemo !== null)
       : mode === 'photo'
         ? photo !== null
-        : video !== null;
+        : video !== null && video.fit !== 'choose';
   const canPost = hasSomethingToPost && !posting;
 
-  const publish = (): Promise<boolean> => {
+  const publish = async (): Promise<boolean> => {
     if (mode === 'discussion') return onPublishDiscussion(text.trim(), voiceMemo ?? undefined);
     if (mode === 'photo') return onPublishPhoto(photo!.url, caption.trim(), photo!.proxyUrl);
-    return onPublishVideoQuick(video!, caption.trim(), context.replyingTo);
+    const toSend = video!.fit === 'smaller' ? await getSmaller(video!.file!) : video!;
+    return toSend !== null && onPublishVideoQuick(toSend, caption.trim(), context.replyingTo);
   };
 
   const handlePost = async () => {
@@ -97,10 +100,9 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
     if (!posting) leave(onClose);
   };
 
-  const handleEnterStudio = () => {
-    if (!video) return;
+  const handleEnterStudio = (clip: CapturedVideo) => {
     playSoftTap();
-    onOpenVideoStudio({ ...video, caption: caption.trim(), replyingTo: context.replyingTo });
+    onOpenVideoStudio({ ...clip, caption: caption.trim(), replyingTo: context.replyingTo });
   };
 
   if (mode !== 'discussion') {
@@ -135,6 +137,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
             )
           }
         />
+        {progress}
         {question}
       </motion.div>
     );

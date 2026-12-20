@@ -1619,6 +1619,7 @@ export function App() {
           {studioSession && (
             <VideoStudioPage
               videoUrl={studioSession.videoUrl}
+              file={studioSession.file}
               posterUrl={studioSession.posterUrl}
               initialCaption={studioSession.caption}
               onBack={() => setStudioSession(null)}

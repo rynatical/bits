@@ -23,7 +23,7 @@ interface CaptureStageProps {
   covered?: boolean;
   onPost: () => void;
   onCancel: () => void;
-  onOpenStudio: () => void;
+  onOpenStudio: (video: CapturedVideo) => void;
   replyingTo?: ComposeContext['replyingTo'];
   /** The Talk / Photo / Video switch, or the title of a video reply. */
   heading: React.ReactNode;
@@ -56,17 +56,22 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
   const phoneCameraRef = useRef<HTMLInputElement>(null);
   const uploadRef = useRef<HTMLInputElement>(null);
   const captured = kind === 'photo' ? photo !== null : video !== null;
+  const tooLong = kind === 'video' && video?.fit === 'choose';
 
   /** Takes the file, or puts the reason it cannot be used on screen. */
   const takeFile = async (file: File) => {
-    const result = await prepareFile(file, kind);
+    const result = await prepareFile(file, kind, { canEdit: true });
     if ('reason' in result) {
       setAuthModal({ phase: 'failed', ...result });
     } else if ('photo' in result) {
       if (kind === 'photo') onPhoto(result.photo);
       setAuthModal(kind === 'photo' ? null : { phase: 'failed', title: 'This is a photo', reason: 'Switch to Photo to share it.' });
     } else {
-      if (kind === 'video') onVideo(result.video);
+      if (kind === 'video') {
+        onVideo(result.video);
+        // Too long to post: the person chooses a part of it there.
+        if (result.video.fit === 'choose') onOpenStudio(result.video);
+      }
       setAuthModal(kind === 'video' ? null : { phase: 'failed', title: 'This is a video', reason: 'Switch to Video to share it.' });
     }
   };
@@ -76,7 +81,14 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
     const file = input.files?.[0];
     if (!file) return;
     setPreparing(true);
-    await takeFile(file);
+    try {
+      // On a computer, and on some phones, any file can be picked here too.
+      const check = kind === 'video' ? await verifyMediaAuthenticity(file) : { ok: true };
+      if (check.ok) await takeFile(file);
+      else setAuthModal({ phase: 'failed', reason: check.reason });
+    } catch {
+      setAuthModal({ phase: 'failed', ...cannotOpen(kind) });
+    }
     setPreparing(false);
     input.value = '';
   };
@@ -146,11 +158,11 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
               <RotateCcw className="w-4 h-4" />
               Retake
             </button>
-            {kind === 'video' && (
+            {video && kind === 'video' && !tooLong && (
               <button
                 type="button"
                 disabled={posting}
-                onClick={onOpenStudio}
+                onClick={() => onOpenStudio(video)}
                 aria-label="Edit in Video Studio"
                 className={overPictureButton}
               >
@@ -158,7 +170,11 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
                 Studio
               </button>
             )}
-            <PostButton busy={posting} label="Post" busyLabel="Posting…" onClick={onPost} />
+            {video && tooLong ? (
+              <PostButton busy={false} label="Choose up to 30 seconds" busyLabel="" onClick={() => onOpenStudio(video)} />
+            ) : (
+              <PostButton busy={posting} label="Post" busyLabel="Posting…" onClick={onPost} />
+            )}
           </div>
         </CapturePreview>
       ) : preparing ? (

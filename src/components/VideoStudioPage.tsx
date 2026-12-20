@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { ChevronLeft, Download, Layers, Mic, Pause, Play, Plus, Square, SunMedium, Type } from 'lucide-react';
-import { FinishedVideo, MakeError, StudioEngine } from '../studio/engine';
+import { ClipStrip } from '../studio/ClipStrip';
+import { FinishedVideo, MakeError, RefusedFile, StudioEngine } from '../studio/engine';
 import { LightPanel } from '../studio/LightPanel';
 import { saveVideo, usesShareSheet } from '../studio/saveVideo';
 import { StudioPanel } from '../studio/StudioPanel';
@@ -11,12 +12,14 @@ import {
   duplicateTrack,
   finishedSec,
   formatClock,
-  laneSec,
+  laneView,
   mainTrack,
+  MAX_FINISHED_SEC,
   MAX_OVERLAYS,
   moveTrack,
   newId,
   removeTrack,
+  slipTrack,
   StudioProject,
   StudioTrack,
   trackCode,
@@ -25,7 +28,7 @@ import {
 } from '../studio/timeline';
 import { DragMode, TrackRow, TrimBar } from '../studio/TrackRow';
 import { startVoiceover, VoiceError, VoiceTake } from '../studio/voiceover';
-import { verifyMediaAuthenticity } from '../utils/mediaAuth';
+import { MAX_VIDEO_BYTES } from '../utils/mediaAuth';
 import { playSoftTap } from '../utils/sound';
 import { useAskBeforeLeaving } from './DiscardDialog';
 
@@ -41,6 +44,8 @@ export interface StudioPublishPayload {
 export interface VideoStudioPageProps {
   /** The clip or photo to edit. */
   videoUrl: string;
+  /** The file behind videoUrl, if it was chosen from the phone: it can be too large to copy. */
+  file?: Blob;
   /** Shown while the clip opens. */
   posterUrl?: string;
   initialCaption?: string;
@@ -55,6 +60,7 @@ type Purpose = 'publish' | 'save';
 type Panel =
   | { kind: 'making'; done: number }
   | { kind: 'posting' }
+  | { kind: 'silent' }
   | { kind: 'ready'; video: FinishedVideo }
   | { kind: 'problem'; title: string; detail: string; action: string; next: Purpose };
 
@@ -69,8 +75,6 @@ const TOOL_TABS = [
   { id: 'text', label: 'Text', icon: Type },
 ] as const;
 
-/** The server takes nothing larger. */
-const MAX_POST_BYTES = 14 * 1024 * 1024;
 const NEW_LAYER_SEC = 5;
 /** A slim button that still takes a tap 44 px high. */
 const TALL_TAP = 'relative after:absolute after:inset-x-0 after:-inset-y-1.5';
@@ -93,6 +97,7 @@ const VOICE_PROBLEMS: Record<VoiceError['problem'], string> = {
  */
 export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
   videoUrl,
+  file,
   posterUrl,
   initialCaption = '',
   onBack,
@@ -100,7 +105,9 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
   onShowToast,
 }) => {
   const [project, setProject] = useState<StudioProject | null>(null);
-  const [cannotOpen, setCannotOpen] = useState(false);
+  const [cannotOpen, setCannotOpen] = useState<string | null>(null);
+  /** The stretch of the lanes while a bar is dragged. */
+  const [heldView, setHeldView] = useState<ReturnType<typeof laneView> | null>(null);
   const [toolTab, setToolTab] = useState<(typeof TOOL_TABS)[number]['id']>('tracks');
   const [playing, setPlaying] = useState(false);
   const [playhead, setPlayhead] = useState(0);
@@ -146,13 +153,17 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
     let open = true;
     (async () => {
       try {
-        const opened = await engine.open(await (await fetch(videoUrl)).blob());
+        const opened = await engine.open(file ?? (await (await fetch(videoUrl)).blob()));
         if (!open) return;
         projectRef.current = opened;
         untouchedRef.current = opened;
         setProject(opened);
-      } catch {
-        if (open) setCannotOpen(true);
+        if (engine.soundLost) setPanel({ kind: 'silent' });
+      } catch (err) {
+        if (!open) return;
+        setCannotOpen(
+          err instanceof RefusedFile ? err.message : "This phone can't open that clip. Go back and choose another one."
+        );
       }
     })();
     return () => {
@@ -163,7 +174,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
       engine.dispose();
       engineRef.current = null;
     };
-  }, [videoUrl]);
+  }, [videoUrl, file]);
 
   // --- voiceover ---------------------------------------------------------------------------------
 
@@ -230,11 +241,6 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
     engine.pause();
     setAdding(true);
     try {
-      const check = await verifyMediaAuthenticity(file);
-      if (!check.ok) {
-        onShowToast(check.reason ?? "This file can't be shared here.");
-        return;
-      }
       const { sourceId, sourceSec } = await engine.addPicture(file);
       const isPhoto = !Number.isFinite(sourceSec);
       edit((p) => {
@@ -254,8 +260,10 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
         });
       });
       if (!isPhoto) onShowToast('Added on top. It plays without its own sound.');
-    } catch {
-      if (engineRef.current === engine) onShowToast("This phone can't open that file.");
+    } catch (err) {
+      if (engineRef.current === engine) {
+        onShowToast(err instanceof RefusedFile ? err.message : "This phone can't open that file.");
+      }
     } finally {
       setAdding(false);
       input.value = '';
@@ -277,27 +285,44 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
     if (playhead < track.start || playhead >= track.end) engineRef.current?.seek(track.start);
   };
 
+  /** Every step of a drag changes the edit as it was when the drag began. */
+  const dragFrom = (isFirst: boolean): StudioProject => {
+    if (isFirst || !dragBaseRef.current) {
+      engineRef.current?.pause();
+      dragBaseRef.current = projectRef.current;
+    }
+    return dragBaseRef.current!;
+  };
+
   const dragTrack = (id: string) => (mode: DragMode, toSec: number, isFirst: boolean) => {
     const engine = engineRef.current;
     if (!engine || !projectRef.current) return;
-    if (isFirst) {
-      engine.pause();
-      dragBaseRef.current = projectRef.current;
-    }
-    const base = dragBaseRef.current ?? projectRef.current;
+    const base = dragFrom(isFirst);
     const next = mode === 'move' ? moveTrack(base, id, toSec) : trimTrack(base, id, mode, toSec);
     apply(next);
     const track = next.tracks.find((t) => t.id === id)!;
     engine.seek(mode === 'end' ? track.end - 0.001 : track.start);
   };
 
+  const slipLayer = (id: string) => (toSec: number, isFirst: boolean) => {
+    if (!projectRef.current) return;
+    const next = slipTrack(dragFrom(isFirst), id, toSec);
+    apply(next);
+    engineRef.current?.seek(next.tracks.find((t) => t.id === id)!.start);
+  };
+
   const barFor = (p: StudioProject, track: StudioTrack) => ({
     track,
     label: track.kind === 'text' && track.text?.trim() ? `"${track.text.trim()}"` : track.label,
-    laneSec: laneSec(p),
+    view: heldView ?? laneView(p),
+    held: heldView !== null,
     playhead,
     kept: mainTrack(p),
-    onDrag: dragTrack(track.id),
+    onDrag: (mode: DragMode, toSec: number, isFirst: boolean) => {
+      if (isFirst) setHeldView(laneView(p));
+      dragTrack(track.id)(mode, toSec, isFirst);
+    },
+    onDragEnd: () => setHeldView(null),
   });
 
   // --- the finished video ------------------------------------------------------------------------
@@ -352,7 +377,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
     playSoftTap();
     const video = await makeVideo('publish');
     if (!video) return;
-    if (video.file.size > MAX_POST_BYTES) {
+    if (video.file.size > MAX_VIDEO_BYTES) {
       setPanel({
         kind: 'problem',
         title: 'This video is too long to post',
@@ -401,6 +426,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
   const { leave, question } = useAskBeforeLeaving(edited, 'Your clip is kept, but the changes you made here are not.');
 
   const main = project && mainTrack(project);
+  const isLong = main !== null && Number.isFinite(main.sourceSec) && main.sourceSec > MAX_FINISHED_SEC + 0.1;
   const recording = voice?.phase === 'recording';
   const busy = voice !== null || adding;
   const overlayCount = project?.tracks.filter((t) => t.kind === 'overlay').length ?? 0;
@@ -485,7 +511,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
               <img src={posterUrl} alt="" className="absolute inset-0 w-full h-full object-contain opacity-50" />
             )}
             <p className="relative px-8 text-center text-[13px] text-white/80">
-              {cannotOpen ? "This phone can't open that clip. Go back and choose another one." : 'Opening your clip…'}
+              {cannotOpen ?? 'Opening your clip…'}
             </p>
           </div>
         )}
@@ -565,6 +591,25 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
 
         {toolTab === 'tracks' && project && main && (
           <div className="flex-1 min-h-0 flex flex-col gap-2 pt-2.5 -mt-2.5 overflow-hidden">
+            {isLong && (
+              <div className="shrink-0 space-y-1.5">
+                <div className="flex items-baseline justify-between gap-2 px-1">
+                  <p className="text-[13px] font-semibold">Choose up to 30 seconds</p>
+                  <p className="text-[12px] text-white/75 tabular-nums">
+                    {formatClock(main.start)} to {formatClock(main.end)} of {formatClock(main.sourceSec)}
+                  </p>
+                </div>
+                <ClipStrip
+                  label="Which part of your clip"
+                  clipSec={main.sourceSec}
+                  start={main.start}
+                  length={main.end - main.start}
+                  disabled={busy}
+                  onMove={(toSec, isFirst) => dragTrack(main.id)('move', toSec, isFirst)}
+                />
+              </div>
+            )}
+
             <div className="flex items-center gap-2 px-1 shrink-0">
               <span className="w-8 text-[10.5px] font-mono text-white/60 tabular-nums">
                 {Math.max(0, playhead - main.start).toFixed(1)}s
@@ -619,6 +664,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
                     setExpandedId(null);
                     edit((p) => removeTrack(p, track.id));
                   }}
+                  onSlip={slipLayer(track.id)}
                   onVolume={(volume) => edit((p) => updateTrack(p, track.id, { volume }))}
                 />
               ))}
@@ -713,6 +759,17 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
             detail={`This takes as long as the video plays: about ${Math.ceil(finishedSec(project))} seconds. Keep bits open until it is done.`}
             progress={panel.done}
             buttons={[{ label: 'Cancel', onClick: () => makingRef.current?.abort() }]}
+          />
+        )}
+        {panel?.kind === 'silent' && (
+          <StudioPanel
+            key="silent"
+            title="This phone can't play the sound of your clip"
+            detail="You can go on with the picture only, and add your own voice to it."
+            buttons={[
+              { label: 'Go back', onClick: onBack },
+              { label: 'Go on without it', onClick: () => setPanel(null), primary: true },
+            ]}
           />
         )}
         {panel?.kind === 'posting' && <StudioPanel key="posting" title="Posting your video…" buttons={[]} />}
