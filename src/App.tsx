@@ -47,7 +47,7 @@ import {
   TabId,
 } from './types';
 import { FeedMediaCacheManager, getMountWindow } from './utils/mediaCache';
-import { registerBitsServiceWorker } from './utils/pushClient';
+import { getCurrentEndpoint, registerBitsServiceWorker } from './utils/pushClient';
 import { playDetentClick, playSoftTap } from './utils/sound';
 import { useAppearance } from './utils/useAppearance';
 import { readWaitlistClaim } from './utils/waitlistClaim';
@@ -951,6 +951,9 @@ export function App() {
 
   const handleLogout = async () => {
     try {
+      // Whoever holds this phone next must not see this account's notifications
+      const endpoint = await getCurrentEndpoint();
+      if (endpoint) await bitsApi.unsubscribePush({ endpoint });
       await bitsApi.logout();
       endSession();
     } catch (err) {
