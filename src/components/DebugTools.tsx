@@ -192,7 +192,16 @@ export const DebugTools: React.FC<{
             <button
               type="button"
               disabled={busy === 'update'}
-              onClick={() => void applyUpdate()}
+              onClick={() => {
+                playSoftTap();
+                onAsk({
+                  title: 'Install the update?',
+                  text: 'bits restarts for everybody and is away for about a minute.',
+                  confirmLabel: 'Install and restart',
+                  cancelLabel: 'Not now',
+                  onConfirm: () => void applyUpdate(),
+                });
+              }}
               className="tap-area w-full h-9 rounded-full bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] text-[12.5px] font-bold cursor-pointer"
             >
               Install Update &amp; Restart ({updateStatus.commitsBehind} behind)

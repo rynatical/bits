@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { MessageSquareText, Mic, Square, Trash2 } from 'lucide-react';
 import { ComposeContext, ComposeMode } from '../types';
@@ -11,7 +11,16 @@ import { SendCard } from './SendStatus';
 import { useOverlayFocus } from './Sheet';
 import { useBackLayer } from '../utils/backStack';
 import { CapturedPhoto, CapturedVideo } from '../utils/captureFile';
+import { currentDraftAccount } from '../utils/drafts';
 import { listNames } from '../utils/listNames';
+import {
+  clearPostDraft,
+  forgetLocalBlob,
+  loadPostDraft,
+  postDraftSlot,
+  readPostDraftWordsSync,
+  savePostDraft,
+} from '../utils/postDrafts';
 import { playSoftTap } from '../utils/sound';
 import { isTooLong, TEXT_LIMITS } from '../utils/textLimits';
 import { SendState } from '../utils/useSend';
@@ -19,6 +28,8 @@ import { MAX_VOICE_SEC, useVoiceRecorder, VoiceRecording } from '../utils/useVoi
 
 interface ComposeSheetProps {
   context: ComposeContext;
+  /** Signed-in account id for per-account post draft persistence across app drops. */
+  userId?: string;
   onClose: () => void;
   /** How far sending is, or why it failed. */
   sendStatus?: SendState;
@@ -46,6 +57,7 @@ const TABS: { id: ComposeMode; label: string }[] = [
 
 export const ComposeSheet: React.FC<ComposeSheetProps> = ({
   context,
+  userId,
   onClose,
   sendStatus,
   writesCaptions = false,
@@ -55,19 +67,126 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
   onOpenVideoStudio,
   onShowToast,
 }) => {
-  const [mode, setMode] = useState<ComposeMode>(context.mode);
-  const [text, setText] = useState('');
-  const [caption, setCaption] = useState('');
+  const draftAccount = userId ?? currentDraftAccount();
+  const slot = postDraftSlot(context.replyingTo);
+  const isVideoReply = context.mode === 'video-reply';
+  const initialWordsRef = useRef(draftAccount ? readPostDraftWordsSync(draftAccount, slot) : null);
+
+  const [mode, setMode] = useState<ComposeMode>(() => {
+    if (isVideoReply) return 'video-reply';
+    const saved = initialWordsRef.current?.mode;
+    return saved && saved !== 'video-reply' ? saved : context.mode;
+  });
+  const [text, setText] = useState(() => initialWordsRef.current?.text ?? '');
+  const [caption, setCaption] = useState(() => initialWordsRef.current?.caption ?? '');
 
   // Talk voice memo (one minute at most)
   const [voiceMemo, setVoiceMemo] = useState<VoiceRecording | null>(null);
-  const recorder = useVoiceRecorder(setVoiceMemo, 28);
-
   // Captures start empty: only the camera, or a file that passes the authenticity check, fills them.
   const [photo, setPhoto] = useState<CapturedPhoto | null>(null);
   const [video, setVideo] = useState<CapturedVideo | null>(null);
   const [posting, setPosting] = useState(false);
   const [asked, setAsked] = useState<Question | null>(null);
+  const [draftHydrated, setDraftHydrated] = useState(!draftAccount);
+
+  const clearedRef = useRef(false);
+  const editedRef = useRef({
+    mode: false,
+    text: false,
+    caption: false,
+    photo: false,
+    video: false,
+    voiceMemo: false,
+  });
+  const hasEditedRef = useRef(false);
+
+  const markEdited = useCallback((field: keyof typeof editedRef.current) => {
+    editedRef.current[field] = true;
+    hasEditedRef.current = true;
+  }, []);
+
+  const updateText = useCallback((next: string) => {
+    markEdited('text');
+    setText(next);
+  }, [markEdited]);
+
+  const updateCaption = useCallback((next: string) => {
+    markEdited('caption');
+    setCaption(next);
+  }, [markEdited]);
+
+  const updatePhoto = useCallback((next: CapturedPhoto | null) => {
+    markEdited('photo');
+    setPhoto((prev) => {
+      if (prev && prev.url !== next?.url && prev.url.startsWith('blob:')) {
+        forgetLocalBlob(prev.url);
+        URL.revokeObjectURL(prev.url);
+      }
+      return next;
+    });
+  }, [markEdited]);
+
+  const updateVideo = useCallback((next: CapturedVideo | null) => {
+    markEdited('video');
+    setVideo((prev) => {
+      if (prev && prev.videoUrl !== next?.videoUrl && prev.videoUrl.startsWith('blob:')) {
+        forgetLocalBlob(prev.videoUrl);
+        URL.revokeObjectURL(prev.videoUrl);
+      }
+      if (prev?.posterUrl && prev.posterUrl !== next?.posterUrl && prev.posterUrl.startsWith('blob:')) {
+        forgetLocalBlob(prev.posterUrl);
+        URL.revokeObjectURL(prev.posterUrl);
+      }
+      return next;
+    });
+  }, [markEdited]);
+
+  const updateVoiceMemo = useCallback((next: VoiceRecording | null) => {
+    markEdited('voiceMemo');
+    setVoiceMemo((prev) => {
+      if (prev && prev.audioUrl !== next?.audioUrl && prev.audioUrl.startsWith('blob:')) {
+        forgetLocalBlob(prev.audioUrl);
+        URL.revokeObjectURL(prev.audioUrl);
+      }
+      return next;
+    });
+  }, [markEdited]);
+
+  const recorder = useVoiceRecorder(updateVoiceMemo, 28);
+
+  const clearDraftNow = useCallback(() => {
+    clearedRef.current = true;
+    if (draftAccount) void clearPostDraft(draftAccount, slot);
+  }, [draftAccount, slot]);
+
+  // Restore any unposted draft (words + photo/video/voice memo blobs) for this account; never auto-posts.
+  useEffect(() => {
+    if (!draftAccount) return;
+    let cancelled = false;
+    void loadPostDraft(draftAccount, { slot }).then((restored) => {
+      if (cancelled || clearedRef.current) return;
+      if (restored) {
+        if (!isVideoReply && !editedRef.current.mode && restored.mode !== 'video-reply') {
+          setMode(restored.mode);
+        }
+        if (!editedRef.current.text && restored.text) setText(restored.text);
+        if (!editedRef.current.caption && restored.caption) setCaption(restored.caption);
+        if (!editedRef.current.photo && restored.photo) setPhoto(restored.photo);
+        if (!editedRef.current.video && restored.video) setVideo(restored.video);
+        if (!editedRef.current.voiceMemo && restored.voiceMemo) setVoiceMemo(restored.voiceMemo);
+      }
+      setDraftHydrated(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [draftAccount, slot, isVideoReply]);
+
+  // Persist unposted changes to IndexedDB (+ lightweight words backup) so an app drop loses nothing.
+  useEffect(() => {
+    if (!draftAccount || clearedRef.current || !draftHydrated || !hasEditedRef.current) return;
+    void savePostDraft(draftAccount, { mode, text, caption, photo, video, voiceMemo }, { slot });
+  }, [draftAccount, slot, mode, text, caption, photo, video, voiceMemo, draftHydrated]);
 
   const toggleMemoRecord = () => {
     if (recorder.recording) recorder.stop();
@@ -76,6 +195,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
 
   const chooseMode = (next: ComposeMode) => {
     recorder.stop();
+    markEdited('mode');
     setMode(next);
   };
 
@@ -104,14 +224,13 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
       confirmLabel,
       onConfirm: () => {
         setAsked(null);
-        if (mode === 'discussion') setCaption('');
+        if (mode === 'discussion') updateCaption('');
         else {
-          setText('');
-          if (voiceMemo) URL.revokeObjectURL(voiceMemo.audioUrl);
-          setVoiceMemo(null);
+          updateText('');
+          updateVoiceMemo(null);
         }
-        if (mode !== 'photo') setPhoto(null);
-        if (mode !== 'video') setVideo(null);
+        if (mode !== 'photo') updatePhoto(null);
+        if (mode !== 'video' && mode !== 'video-reply') updateVideo(null);
         goOn();
       },
     });
@@ -127,7 +246,10 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
     setPosting(true);
     const posted = await publish();
     setPosting(false);
-    if (posted) onClose();
+    if (posted) {
+      clearDraftNow();
+      onClose();
+    }
   };
   const handlePost = () => {
     if (!canPost) return;
@@ -141,7 +263,12 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
     "It isn't posted yet, and it won't be kept."
   );
   const handleClose = () => {
-    if (!posting) leave(onClose);
+    if (!posting) {
+      leave(() => {
+        clearDraftNow();
+        onClose();
+      });
+    }
   };
   useBackLayer(handleClose);
   const box = useOverlayFocus(handleClose);
@@ -192,10 +319,10 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
           kind={mode === 'photo' ? 'photo' : 'video'}
           photo={photo}
           video={video}
-          onPhoto={setPhoto}
-          onVideo={setVideo}
+          onPhoto={updatePhoto}
+          onVideo={updateVideo}
           caption={caption}
-          onCaption={setCaption}
+          onCaption={updateCaption}
           posting={posting}
           sendStatus={sendStatus}
           onPost={handlePost}
@@ -280,7 +407,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
                 rows={4}
                 value={text}
                 readOnly={posting}
-                onChange={(e) => setText(e.target.value)}
+                onChange={(e) => updateText(e.target.value)}
                 placeholder="Write a thought, ask a question, or record a voice memo below..."
                 className="w-full bg-transparent text-[16px] leading-relaxed text-[var(--label-primary)] placeholder:text-[var(--label-tertiary)] outline-none resize-none"
                 autoFocus
@@ -301,8 +428,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
                       type="button"
                       onClick={() => {
                         playSoftTap();
-                        URL.revokeObjectURL(voiceMemo.audioUrl);
-                        setVoiceMemo(null);
+                        updateVoiceMemo(null);
                       }}
                       aria-label="Remove voice memo"
                       className="tap-area w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer"

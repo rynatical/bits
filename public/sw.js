@@ -42,7 +42,7 @@ function sanitizeRelativeUrl(raw) {
 self.addEventListener('push', (event) => {
   let data = {
     title: 'bits',
-    body: 'Time to share a bit of yourself. 10 minutes left.',
+    body: 'There is something new in bits.',
     tag: 'bits-general',
     url: '/',
     urgent: false,

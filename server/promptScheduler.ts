@@ -149,7 +149,7 @@ function formatHourLabel(hour24: number): string {
  * - Persists the daily slot in SQLite `settings_kv` so Docker/host restarts NEVER double-fire or skip a day.
  * - Never exposes the scheduled timestamp or upcoming question in advance!
  * - On trigger: creates a fresh 10-minute prompt, deletes the answers to the earlier ones with their replies and files,
- *   emits `prompt.triggered`, and fans out `"Time to share a bit of yourself. 10 minutes left."` Web Push in batches.
+ *   emits `prompt.triggered`, and fans out `"Time to share a bit of yourself."` Web Push in batches (TTL = window left).
  */
 export class DailyPromptScheduler {
   private db: DatabaseSync;
@@ -323,12 +323,13 @@ export class DailyPromptScheduler {
 
     const question = this.pickNextQuestion(nowMs);
     const id = `prompt_${crypto.randomBytes(6).toString('hex')}`;
+    const expiresAt = nowMs + 10 * 60_000;
     await this.deleteAnswersExcept(id, () => {
       this.db
         .prepare(
           'INSERT INTO daily_prompts (id, question, window_minutes, triggered_at, expires_at) VALUES (?, ?, 10, ?, ?)'
         )
-        .run(id, question, nowMs, nowMs + 10 * 60_000);
+        .run(id, question, nowMs, expiresAt);
       if (!opts.test) {
         this.saveSchedule({ dateKey: localDateKey(nowMs), scheduledAt: nowMs, triggered: true, promptId: id });
       }
@@ -345,9 +346,10 @@ export class DailyPromptScheduler {
             userId: u.id,
             kind: 'daily_prompt',
             title: 'bits',
-            body: 'Time to share a bit of yourself. 10 minutes left.',
+            body: 'Time to share a bit of yourself.',
             url: '/',
             urgent: true,
+            until: expiresAt,
           })
         )
       );

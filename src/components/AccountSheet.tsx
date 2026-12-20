@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Check, ChevronRight, Copy, KeyRound, Lock, MonitorSmartphone, Trash2, UserRound } from 'lucide-react';
 import { ApiUser, bitsApi, BitsApiError, holdOtherRequests } from '../api/client';
 import { OpenInvite, SignedInDevice } from '../types';
@@ -230,7 +230,10 @@ const PasswordPage: React.FC<PageProps & { invites: OpenInvite[] | null }> = ({
     run(async () => {
       const { signedOut: count, recoveryCode } = await (quietly ? inTime(change) : sendAgainIfUnclear(change));
       const signedOut = count === 0 ? '' : `${count} other ${count === 1 ? 'device was' : 'devices were'} signed out`;
-      if (recoveryCode) return setMade({ code: recoveryCode, signedOut });
+      if (recoveryCode) {
+        noteCodeTrouble(user.handle, 'missing');
+        return setMade({ code: recoveryCode, signedOut });
+      }
       onShowToast(signedOut ? `Password changed. ${signedOut}.` : 'Password changed');
       onBack();
     }, { quietly });
@@ -384,7 +387,7 @@ const NewCodeSheet: React.FC<{
   onSaved: () => void;
   children: React.ReactNode;
 }> = ({ code, handle, onSaved, children }) => {
-  useEffect(() => noteCodeTrouble(handle, 'missing'), [handle]); // in case the app is closed now
+  useLayoutEffect(() => noteCodeTrouble(handle, 'missing'), [handle]); // in case the app is closed now
   const [saved, setSaved] = useState(false);
   const [copied, setCopied] = useState<boolean | null>(null);
   const copy = () =>
@@ -451,7 +454,12 @@ const RecoveryCodePage: React.FC<PageProps> = ({ user, onClose, onBack }) => {
     );
   }
 
-  const make = () => void run(async () => setCode((await bitsApi.newRecoveryCode(password)).recoveryCode));
+  const make = () =>
+    void run(async () => {
+      const { recoveryCode } = await bitsApi.newRecoveryCode(password);
+      noteCodeTrouble(user.handle, 'missing');
+      setCode(recoveryCode);
+    });
   return (
     <FormPage
       title="New recovery code"

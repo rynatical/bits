@@ -543,7 +543,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     res.setHeader('Service-Worker-Allowed', '/');
     const swPath = path.join(publicDir, 'sw.js');
     if (fs.existsSync(swPath)) {
-      res.sendFile(swPath);
+      res.sendFile('sw.js', { root: publicDir });
     } else {
       res.send('self.addEventListener("install",()=>self.skipWaiting());');
     }
@@ -554,7 +554,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     res.setHeader('Cache-Control', 'no-cache');
     const mfPath = path.join(publicDir, 'manifest.webmanifest');
     if (fs.existsSync(mfPath)) {
-      res.sendFile(mfPath);
+      res.sendFile('manifest.webmanifest', { root: publicDir });
     } else {
       res.json({ name: 'bits', short_name: 'bits', display: 'standalone', theme_color: '#000000' });
     }
@@ -2500,7 +2500,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       const idx = path.join(distDir, 'index.html');
       if (fs.existsSync(idx)) {
         res.setHeader('Cache-Control', 'no-cache');
-        res.sendFile(idx);
+        res.sendFile('index.html', { root: distDir });
       } else {
         res.status(404).send('Run npm run build to generate client bundle');
       }

@@ -78,6 +78,7 @@ import { CapturedVideo } from './utils/captureFile';
 import { pause } from './utils/attempt';
 import { CommentOutbox, useNotice } from './utils/commentOutbox';
 import { clearDrafts, getDraft, openDrafts } from './utils/drafts';
+import { clearPostDraft, hasPostDraft, postDraftSlot } from './utils/postDrafts';
 import { withoutComments } from './utils/sentPost';
 import { freshPosts, freshPrompt } from './utils/timeLabels';
 import { uploadLocalMediaIfNeeded } from './utils/uploadMedia';
@@ -1090,7 +1091,10 @@ export function App() {
         replyingToPostId: replyingTo?.postId,
       }, 'Posted video');
     });
-    if (posted) setStudioSession(null);
+    if (posted) {
+      if (currentUser) void clearPostDraft(currentUser.id, postDraftSlot(replyingTo));
+      setStudioSession(null);
+    }
     return posted;
   };
 
@@ -1424,6 +1428,7 @@ export function App() {
     const comments = outbox.count();
     const lost = [
       comments > 0 && `${comments} ${comments === 1 ? "comment isn't" : "comments aren't"} posted yet`,
+      hasPostDraft(currentUser?.id) && "a post draft isn't posted yet",
       getDraft('profile') !== undefined && "the changes to your profile aren't saved",
     ].filter(Boolean);
     if (lost.length === 0) return void signOut();
@@ -2265,6 +2270,7 @@ export function App() {
           {composeContext && (
             <ComposeSheet
               context={composeContext}
+              userId={currentUser.id}
               onClose={() => {
                 setComposeContext(null);
                 discardSending();
@@ -2308,6 +2314,7 @@ export function App() {
               durationSec={studioSession.durationSec}
               initialCaption={studioSession.caption}
               onBack={() => {
+                if (currentUser) void clearPostDraft(currentUser.id, postDraftSlot(studioSession.replyingTo));
                 setStudioSession(null);
                 discardSending();
               }}

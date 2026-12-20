@@ -4,6 +4,7 @@ import { Camera, Image as ImageIcon, Loader2, MicOff, RefreshCw, Video } from 'l
 import { embedBitsSignatureInJpegDataUrl, stampBitsSignatureOnVideoBlob } from '../utils/mediaAuth';
 import { usePageVisible } from '../utils/pageVisibility';
 import { proxyPictureSize, savedPictureSize, verticalCrop } from '../utils/pictureShape';
+import { rememberLocalBlob } from '../utils/postDrafts';
 import { playSoftTap, playVoiceNoteCue } from '../utils/sound';
 import { formatAudioTime } from './AudioBubble';
 import { canRedraw, openVerticalStream, VerticalStream } from '../utils/verticalStream';
@@ -330,6 +331,7 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
         }
         const signedBlob = stampBitsSignatureOnVideoBlob(rawBlob);
         const videoUrl = URL.createObjectURL(signedBlob);
+        rememberLocalBlob(videoUrl, signedBlob);
         stopStream();
         onCapture({
           kind: 'video',

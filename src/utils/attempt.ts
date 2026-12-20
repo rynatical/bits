@@ -62,27 +62,52 @@ export function useRequest(words: (err: unknown) => string = plainError) {
   /** No answer came back, so it may be done or not */
   const [unsure, setUnsure] = useState(false);
   const running = useRef(false);
+  const pending = useRef<{ request: () => Promise<string | void>; quietly: boolean } | null>(null);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      pending.current = null;
+    };
+  }, []);
   const run = async (request: () => Promise<string | void>, { quietly = false } = {}) => {
     if (!quietly) {
       setBusy(true);
       setError(null);
     }
-    if (running.current) return; // also when it is being asked quietly just now: that one answers
+    if (running.current) {
+      // If a quiet attempt on a dead line is in flight when online/Try again arrives, try once more if it fails.
+      pending.current = { request, quietly };
+      return;
+    }
     running.current = true;
+    let failedUnclear = false;
     try {
       const toSay = await request();
+      pending.current = null;
+      if (!alive.current) return;
       setUnsure(false);
       setError(toSay || null);
     } catch (err) {
+      failedUnclear = isUnclear(err);
+      if (!alive.current) return;
       const isForLater = err instanceof BitsApiError && err.status === 429;
-      setUnsure((was) => isUnclear(err) || (was && isForLater));
+      setUnsure((was) => failedUnclear || (was && isForLater));
       setError(words(err));
     } finally {
       running.current = false;
-      setBusy(false);
+      const next = failedUnclear && alive.current ? pending.current : null;
+      pending.current = null;
+      if (next) {
+        void run(next.request, { quietly: next.quietly });
+      } else if (alive.current) {
+        setBusy(false);
+      }
     }
   };
   const reset = () => {
+    pending.current = null;
     setError(null);
     setUnsure(false);
   };

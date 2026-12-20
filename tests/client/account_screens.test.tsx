@@ -88,8 +88,8 @@ describe('settings keep testing tools for admins who ask for them', () => {
   const settings = (isAdmin: boolean, here: { id: string; mine: boolean } | null = null, waiting: unknown[] = [], onClose = vi.fn()) => {
     vi.spyOn(bitsApi, 'getPushDevices').mockResolvedValue({ devices: [], here });
     vi.spyOn(bitsApi, 'getAdminWaitlist').mockResolvedValue({ pendingCount: 1, entries: waiting, testFlightCsv: 'a,b' } as never);
-    vi.spyOn(bitsApi, 'getUpdateStatus').mockRejectedValue(new Error('offline'));
-    vi.spyOn(bitsApi, 'getAdminStatus').mockRejectedValue(new Error('offline'));
+    if (!vi.isMockFunction(bitsApi.getUpdateStatus)) vi.spyOn(bitsApi, 'getUpdateStatus').mockRejectedValue(new Error('offline'));
+    if (!vi.isMockFunction(bitsApi.getAdminStatus)) vi.spyOn(bitsApi, 'getAdminStatus').mockRejectedValue(new Error('offline'));
     return render(
       <SettingsSheet
         appearance="auto"

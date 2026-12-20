@@ -71,10 +71,12 @@ const OTHERS_WAIT_MS = 10_000;
 async function onceSignedIn<T>(request: () => Promise<T>): Promise<T> {
   const giveUpAt = Date.now() + OTHERS_WAIT_MS;
   for (;;) {
+    const heldBefore = passwordIsSentAgain;
     try {
       return await request();
     } catch (err) {
-      if (!isPasswordChanged(err) || (!passwordIsSentAgain && Date.now() >= giveUpAt)) throw err;
+      // A request sent while the password page was retrying still carried the old cookie: give it another try once the new one lands.
+      if (!isPasswordChanged(err) || (!passwordIsSentAgain && !heldBefore && Date.now() >= giveUpAt)) throw err;
       await new Promise((resolve) => setTimeout(resolve, 2000));
     }
   }

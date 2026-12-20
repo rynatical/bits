@@ -1,5 +1,6 @@
 import { downscaleImageTo720p, readCapturedVideo, verifyMediaAuthenticity, videoLimitReason } from './mediaAuth';
 import { generateLowResProxyDataUrl } from './mediaCache';
+import { rememberLocalBlob } from './postDrafts';
 
 export interface CapturedPhoto {
   url: string;
@@ -32,9 +33,11 @@ export async function prepareFile(file: File, wanted: Kind): Promise<PreparedFil
     const { posterUrl, durationSec } = await readCapturedVideo(file);
     const reason = videoLimitReason(file, durationSec);
     if (reason) return { title: "This video can't be shared", reason };
+    const videoUrl = URL.createObjectURL(file);
+    rememberLocalBlob(videoUrl, file);
     return {
       video: {
-        videoUrl: URL.createObjectURL(file),
+        videoUrl,
         posterUrl,
         durationSec: durationSec === undefined ? undefined : Math.max(1, Math.round(durationSec)),
       },

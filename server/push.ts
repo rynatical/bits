@@ -693,6 +693,8 @@ export class WebPushManager {
     /** Where a tap leads, if not to what the notification is about. */
     url?: string;
     urgent?: boolean;
+    /** Epoch ms after which pushing is pointless; sets remaining-seconds TTL and stops sends once past. */
+    until?: number;
   }): Promise<boolean> {
     if (!this.isOn(params.userId, params.kind)) return false;
 
@@ -732,7 +734,8 @@ export class WebPushManager {
         url: safeUrl,
         urgent: params.urgent,
       },
-      () => this.isOn(params.userId, params.kind) && isStillVisible(this.db, params.userId, notifId)
+      () => this.isOn(params.userId, params.kind) && isStillVisible(this.db, params.userId, notifId),
+      params.until
     );
     return true;
   }
@@ -744,14 +747,21 @@ export class WebPushManager {
   async sendToPhones(
     userId: string,
     payload: Parameters<WebPushManager['sendToDevice']>[1],
-    stillWanted: () => boolean
+    stillWanted: () => boolean,
+    until?: number
   ) {
     const phones = this.db.prepare('SELECT id FROM push_subscriptions WHERE user_id = ?').all(userId) as Array<{
       id: string;
     }>;
     for (let i = 0; i < phones.length && stillWanted(); i += 4) {
+      const ttl = until === undefined ? undefined : Math.floor((until - Date.now()) / 1000);
+      if (ttl !== undefined && ttl <= 0) break;
       const body = readerFor(this.db, circleWithSelf(this.db, userId))(payload.body);
-      await Promise.allSettled(phones.slice(i, i + 4).map((p) => this.sendToDevice(p.id, { ...payload, body })));
+      await Promise.allSettled(
+        phones
+          .slice(i, i + 4)
+          .map((p) => this.sendToDevice(p.id, { ...payload, body }, ttl === undefined ? undefined : { ttl }))
+      );
     }
   }
 
