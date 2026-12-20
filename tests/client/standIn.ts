@@ -72,6 +72,16 @@ const fresh = () => ({
   restarting: false,
   /** What a path answers instead of the usual. */
   instead: {} as Record<string, Answer>,
+  /** Every route fails this way: 500 for a fault, 429 for a busy server, which may say how long to wait. */
+  failing: null as null | { status: number; waitSec?: number },
+  /** The question arrives, and no answer ever comes. */
+  silent: false,
+  /** A wifi that answers everything with its own sign-in page. */
+  captured: false,
+  /** How long an answer is under way, in ms. */
+  takes: 0,
+  /** Photos, videos and recordings that the server has no more, or that are not for you. All others are there. */
+  files: {} as Record<string, 'gone' | 'not yours'>,
 });
 
 export const server = fresh();
@@ -103,6 +113,12 @@ const noPost = (id: string): Answer | null => {
 const notYours = (item: Seed | undefined, what: string): Answer | null => {
   if (!item || !isKnown(item)) return refuse(404, `${what} not found`);
   return item.authorId === server.me.id ? null : refuse(403, 'Only the person who shared this can do that');
+};
+/** The file itself is left out: pictures and videos are loaded by tests/client/fakeFiles.ts. */
+const fileAnswer = (key: string): Answer => {
+  const state = server.files[`/media/${key}`];
+  if (state === 'gone') return refuse(404, 'Media not found');
+  return state ? refuse(403, 'You are not connected with this media owner') : ok('a file');
 };
 const changePost = (id: string, to: (p: PostSeed) => PostSeed[]) => {
   const each = (list: PostSeed[]) => list.flatMap((p) => (p.id === id ? to(p) : [p]));
@@ -261,6 +277,7 @@ interface Asked {
 export const routes: Record<string, (asked: Asked) => Answer> = {
   'GET /healthz': () =>
     ok({ status: 'ok', version: '1', bootId: 'b', startedAt: 1, refreshedAt: 1, firstAccount: false, writesCaptions: false, uptimeSec: 1 }),
+  'GET /media/:id': ({ id }) => fileAnswer(id),
   'GET /api/auth/me': () => ok({ user: { ...server.me, notifPrefs: server.prefs } }),
   'POST /api/auth/login': () => {
     server.signedIn = true;

@@ -10,32 +10,38 @@ import {
   SignedInDevice,
   UpdateStatusInfo,
 } from '../types';
+import { heardFromServer, noAnswer } from '../utils/connection';
 
 export class BitsApiError extends Error {
   status: number;
   code?: string;
   reason?: string;
-  constructor(message: string, status: number, code?: string, reason?: string) {
+  /** How long a busy server asks to be left alone */
+  retryAfterMs?: number;
+  constructor(message: string, status: number, code?: string, reason?: string, retryAfterMs?: number) {
     super(message);
     this.status = status;
     this.code = code;
     this.reason = reason;
+    this.retryAfterMs = retryAfterMs;
   }
 }
 
 const WENT_WRONG = 'Something went wrong. Please try again.';
 const NO_CONNECTION = 'No connection. Check your internet and try again.';
+const NOT_REACHED = "bits can't be reached right now. Try again in a minute.";
+/** A phone by itself waits for minutes. Only for questions: what is being sent might arrive twice. */
+const LONGEST_SILENCE_MS = 20_000;
+
+const isFromBits = (res: Response) => res.headers.get('x-bits-app') === '1';
 
 /**
  * Reverse-proxy resilient JSON reader (GC Hub pattern):
  * Verifies X-Bits-App: 1 header so 502/503 HTML proxy error pages during restarts never crash JSON.parse.
  */
 async function readJson<T>(res: Response): Promise<T> {
-  const isBitsApp = res.headers.get('x-bits-app') === '1';
   const text = await res.text();
-  if (!isBitsApp && res.status >= 500) {
-    throw new BitsApiError("bits can't be reached right now. Try again in a minute.", res.status);
-  }
+  if (!isFromBits(res) && res.status >= 500) throw new BitsApiError(NOT_REACHED, res.status);
   let parsed: Record<string, unknown> = {};
   if (text) {
     try {
@@ -50,7 +56,8 @@ async function readJson<T>(res: Response): Promise<T> {
       typeof parsed.error === 'string' && res.status !== 500 ? parsed.error : WENT_WRONG,
       res.status,
       typeof parsed.code === 'string' ? parsed.code : undefined,
-      typeof parsed.reason === 'string' ? parsed.reason : undefined
+      typeof parsed.reason === 'string' ? parsed.reason : undefined,
+      Number(res.headers.get('retry-after')) * 1000 || undefined
     );
   }
   return parsed as T;
@@ -68,13 +75,34 @@ async function apiFetch<T>(
   if (init.background) {
     headers.set('X-Bits-Background', '1');
   }
+  return ask(url, { credentials: 'same-origin', ...init, headers }, readJson<T>);
+}
+
+async function ask<T>(url: string, init: RequestInit, read: (res: Response) => Promise<T>): Promise<T> {
+  const limit = new AbortController();
+  const timer = init.method ? 0 : window.setTimeout(() => limit.abort(), LONGEST_SILENCE_MS);
   try {
-    const res = await fetch(url, { credentials: 'same-origin', ...init, headers });
-    return await readJson<T>(res);
+    const res = await fetch(url, { ...init, signal: limit.signal });
+    if (isFromBits(res)) heardFromServer();
+    else noAnswer();
+    return await read(res);
   } catch (err) {
     if (err instanceof BitsApiError) throw err;
-    throw new BitsApiError(NO_CONNECTION, 0); // the request never got through
+    noAnswer();
+    throw new BitsApiError(limit.signal.aborted ? NOT_REACHED : NO_CONNECTION, 0); // no answer ever came
+  } finally {
+    window.clearTimeout(timer);
   }
+}
+
+/** A single byte is enough to know whether it is there. */
+const ONE_BYTE: RequestInit = { credentials: 'same-origin', cache: 'no-store', headers: { Range: 'bytes=0-0' } };
+
+async function readWhetherThere(res: Response): Promise<'there' | 'gone'> {
+  if (isFromBits(res) && res.ok) return 'there';
+  if (isFromBits(res) && [403, 404, 410].includes(res.status)) return 'gone';
+  await readJson(res);
+  throw new BitsApiError(NOT_REACHED, res.status); // something else answered, such as a wifi that wants a sign-in
 }
 
 /** Like apiFetch, but says how much has been sent: fetch cannot do that. */
@@ -256,6 +284,8 @@ export const bitsApi = {
       ? apiUpload<Uploaded>(url, JSON.stringify(body), onProgress)
       : apiFetch<Uploaded>(url, { method: 'POST', body: JSON.stringify(body) });
   },
+  /** Whether the server still has a photo, video or recording for you. Rejects when it can't say. */
+  checkMedia: (url: string) => ask(url, ONE_BYTE, readWhetherThere),
   getComments: (postId: string) =>
     apiFetch<{ comments: Reply[] }>(`/api/posts/${encodeURIComponent(postId)}/comments`),
   addComment: (
