@@ -132,7 +132,8 @@ describe('A handle in a text', () => {
   });
 
   it('is replaced the same way in every field, also in those stored as JSON', async () => {
-    const text = 'One\n@quillon "two" \\@quillon hi@quillon.example https://pics.example/@quillon @quillonhello';
+    // In JSON the line break is a backslash and an n, which would belong to the link before it
+    const text = 'https://pics.example/a\n@quillon "two" \\@quillon hi@quillon.example https://pics.example/@quillon @quillonhello';
     const left = text.replace('\n@quillon', '\n@someone').replace('\\@quillon', '\\@someone');
     const video = await w.post(w.ben, {
       type: 'video',
@@ -191,9 +192,11 @@ describe('A handle in a text', () => {
 
   it('is found in a text of any length: looking through all of it again for each character would never end here', () => {
     const read = readerFor(w.srv.db, circleWithSelf(w.srv.db, w.cleo.id));
+    const started = process.cpuUsage(); // not the time on the clock, which depends on what else the computer does
     for (const piece of ['@', '@ab', '@quillon', '@a.b-', 'a@b.cd', '_', 'a.b/@c', 'http://', '@\u00e9\u0301', 'a.1', '%40x.', 'a']) {
       const text = `${`@${piece}`.repeat(15_000)}${piece.repeat(50_000)}`;
       expect(read(text).length).toBeGreaterThan(50_000);
+      expect(process.cpuUsage(started).user / 1e6, `seconds after ${piece}`).toBeLessThan(15); // 2 or 3 in all
     }
-  });
+  }, 60_000);
 });
