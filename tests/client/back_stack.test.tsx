@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React, { useState } from 'react';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MotionGlobalConfig } from 'framer-motion';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { useAskBeforeLeaving } from '../../src/components/DiscardDialog.tsx';
@@ -22,6 +22,8 @@ const goBack = async () => {
   await settled();
 };
 const depth = () => window.history.state?.bits ?? 0;
+/** The browser takes its steps one after the other, slower on a busy machine. */
+const depthIs = (steps: number) => waitFor(() => expect(depth()).toBe(steps), { timeout: 4000 });
 const address = () => window.location.pathname + window.location.search;
 const tap = async (name: string) => {
   fireEvent.click(screen.getByRole('button', { name }));
@@ -132,23 +134,25 @@ describe('going back', () => {
     };
     render(<Page />);
     await tap('your picture');
-    expect(depth()).toBe(1);
+    await depthIs(1);
     await goBack();
-    expect(screen.queryByRole('dialog')).toBeNull();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await depthIs(0);
 
     await tap('your picture');
     fireEvent.change(document.querySelector('input[capture]')!, { target: { files: [new File(['x'], 'IMG_1.jpg')] } });
+    await depthIs(1);
     await goBack();
-    expect(screen.getByRole('alertdialog')).toHaveTextContent(/isn't saved yet/);
-    expect(depth()).toBe(2);
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent(/isn't saved yet/);
+    await depthIs(2);
     await goBack();
-    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(screen.getByAltText('The photo you chose')).toBeInTheDocument();
+    await depthIs(1);
     await goBack();
-    await tap('Discard');
-    expect(screen.queryByRole('dialog')).toBeNull();
-    await settled();
-    expect(depth()).toBe(0);
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await depthIs(0);
   });
 
   it('takes one step for one sheet that makes way for another', async () => {

@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { AnimatePresence, MotionGlobalConfig } from 'framer-motion';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bitsApi } from '../../src/api/client.ts';
+import { AuthenticityModal } from '../../src/components/AuthenticityModal.tsx';
 import { CommentsSheet } from '../../src/components/CommentsSheet.tsx';
 import { ComposeSheet } from '../../src/components/ComposeSheet.tsx';
 import { ConfirmDialog } from '../../src/components/ConfirmDialog.tsx';
@@ -57,6 +58,10 @@ const SHEETS: Record<string, [words: string | RegExp, (onClose: () => void) => R
   'a question': [
     'It is gone then.',
     (onClose) => <ConfirmDialog title="Delete it?" text="It is gone then." confirmLabel="Delete" onConfirm={nothing} onClose={onClose} />,
+  ],
+  'why a photo cannot be used': [
+    'Screenshots cannot be shared.',
+    (onClose) => <AuthenticityModal state={{ phase: 'failed', reason: 'Screenshots cannot be shared.' }} onDismiss={onClose} />,
   ],
   'a question before something is lost': ["It isn't sent.", (onClose) => <DiscardDialog text="It isn't sent." onConfirm={nothing} onCancel={onClose} />],
 };

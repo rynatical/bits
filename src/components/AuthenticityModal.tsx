@@ -1,6 +1,7 @@
 import React from 'react';
 import { motion } from 'framer-motion';
 import { Camera, Loader2, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { Overlay } from './Sheet';
 
 export interface AuthenticityModalState {
   phase: 'checking' | 'failed';
@@ -21,13 +22,7 @@ interface AuthenticityModalProps {
  */
 export const AuthenticityModal: React.FC<AuthenticityModalProps> = ({ state, onDismiss }) => {
   return (
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      onClick={state.phase === 'failed' ? onDismiss : undefined}
-      className="absolute inset-0 z-[75] bg-black/72 backdrop-blur-md flex items-center justify-center p-5"
-    >
+    <Overlay onTapOutside={state.phase === 'failed' ? onDismiss : undefined} className="items-center p-5">
       <motion.div
         initial={{ scale: 0.94, opacity: 0, y: 8 }}
         animate={{ scale: 1, opacity: 1, y: 0 }}
@@ -87,6 +82,6 @@ export const AuthenticityModal: React.FC<AuthenticityModalProps> = ({ state, onD
           </>
         )}
       </motion.div>
-    </motion.div>
+    </Overlay>
   );
 };
