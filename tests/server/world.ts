@@ -85,10 +85,21 @@ export class World {
     fs.rmSync(this.dir, { recursive: true, force: true });
   }
 
-  /** A request as this person, or signed out when `who` is null. */
+  /** A request as this person, or signed out when `who` is null. A new cookie in the answer is kept, as a phone does. */
   call(who: Person | null, method: 'get' | 'post' | 'patch' | 'put' | 'delete', url: string) {
     const req = request(this.srv.app)[method](url);
-    return who ? req.set('Cookie', who.cookies) : req;
+    const check = req.assert.bind(req);
+    // "expected 201, got 500" alone cannot be explained afterwards, so a failure also says what came back
+    req.assert = (failed, res, done) =>
+      check(failed, res, (error, answer) => {
+        if (error) error.message += `\n${method.toUpperCase()} ${url} as ${who?.handle} answered ${res?.status}: ${res?.text}`;
+        done?.(error, answer);
+      });
+    if (!who) return req;
+    req.on('response', (res: request.Response) => {
+      if (cookiesOf(res)?.[0].match(/^bits_session=[^;]/)) who.cookies = cookiesOf(res);
+    });
+    return req.set('Cookie', who.cookies);
   }
 
   /**

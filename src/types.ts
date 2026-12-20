@@ -216,6 +216,8 @@ export interface OpenInvite {
   path: string;
   uses: number;
   maxUses: number;
+  /** People who left their email address under this invite and can still join with it */
+  waiting: number;
   createdAt: number;
   expiresAt: number;
 }

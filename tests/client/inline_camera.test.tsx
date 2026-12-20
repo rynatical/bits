@@ -362,7 +362,10 @@ describe('recording in the app', () => {
       getUserMedia.mockResolvedValue(stream(true));
       const { container } = render(viewfinder());
       await pictureArrives(container, 1280, 960);
+      const capture = vi.spyOn(HTMLCanvasElement.prototype, 'captureStream');
       tap('Record video');
+      // A limit has its own clock, which drops pictures wherever it disagrees with the camera's
+      expect(capture).toHaveBeenCalledExactlyOnceWith();
       const atStart = pictures().length;
       for (let i = 1; i <= 3; i++) {
         next(0);
@@ -376,6 +379,15 @@ describe('recording in the app', () => {
       Reflect.deleteProperty(HTMLVideoElement.prototype, 'requestVideoFrameCallback');
       Reflect.deleteProperty(HTMLVideoElement.prototype, 'cancelVideoFrameCallback');
     }
+  });
+
+  it('records 30 pictures a second where it has to draw at the speed of the screen', async () => {
+    getUserMedia.mockResolvedValue(stream(true));
+    const { container } = render(viewfinder());
+    await pictureArrives(container, 1280, 960);
+    const capture = vi.spyOn(HTMLCanvasElement.prototype, 'captureStream');
+    tap('Record video');
+    expect(capture).toHaveBeenCalledExactlyOnceWith(30);
   });
 
   it('stops by itself when the longest time is reached, and keeps the video', async () => {
@@ -489,6 +501,18 @@ describe('recording in the app', () => {
     render(viewfinder({ heading }));
     const reason = await screen.findByText(/Allow it in your browser settings/);
     expect(before(screen.getByText('What is in front of you?'), reason)).toBe(true);
+  });
+
+  it('darkens the picture behind its own words, however long the heading is and wherever the notch ends', async () => {
+    getUserMedia.mockResolvedValue(stream(true));
+    const { container } = render(viewfinder({ heading: <h3>What is in front of you?</h3> }));
+    await pictureArrives(container);
+    const head = container.querySelector('.head-fade')!;
+    expect(head).toHaveClass('top-0', '-bottom-24', '-z-10');
+    expect(head.parentElement).toHaveClass('isolate', 'safe-top');
+    expect(head.parentElement).toContainElement(screen.getByText('What is in front of you?'));
+    // The note of the parent ends 106 px above the safe area and is two lines high
+    expect(container.querySelector('.foot-fade')).toHaveClass('bottom-0', 'h-[calc(env(safe-area-inset-bottom,0px)+150px+6rem)]');
   });
 
   it('does not end a recording on the second half of a double tap', async () => {

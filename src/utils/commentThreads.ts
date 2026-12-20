@@ -1,3 +1,4 @@
+import { useMemo, useRef } from 'react';
 import { Reply } from '../types';
 
 export interface CommentThread {
@@ -16,4 +17,22 @@ export function groupComments(comments: Reply[]): CommentThread[] {
     else threads.set(id, { id, comments: [comment] });
   }
   return [...threads.values()];
+}
+
+/**
+ * The same, but each conversation keeps the name it had at first. The server calls it something else as
+ * soon as its first comment is deleted, and what somebody has unfolded must not fold up because of that.
+ */
+export function useThreads(comments: Reply[]) {
+  const names = useRef(new Map<string, string>()); // of the conversation each comment is in
+  return useMemo(
+    () =>
+      groupComments(comments).map((thread) => {
+        const known = thread.comments.find((c) => names.current.has(c.id));
+        const id = known ? names.current.get(known.id)! : thread.id;
+        for (const c of thread.comments) names.current.set(c.id, id);
+        return { ...thread, id };
+      }),
+    [comments]
+  );
 }

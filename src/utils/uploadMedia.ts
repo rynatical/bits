@@ -20,7 +20,8 @@ export async function uploadLocalMediaIfNeeded(
   url: string | undefined,
   kind: 'photo' | 'video' | 'audio',
   proxyDataUrl?: string,
-  onProgress?: (fraction: number) => void
+  onProgress?: (fraction: number) => void,
+  signal?: AbortSignal
 ): Promise<{ mediaKey?: string; mediaUrl?: string }> {
   if (!url) return {};
   if (url.startsWith('data:image/')) {
@@ -28,7 +29,8 @@ export async function uploadLocalMediaIfNeeded(
     const mimeType = url.slice(5, comma).split(';')[0] || 'image/jpeg';
     const up = await bitsApi.uploadMedia(
       { kind: 'photo', mimeType, dataBase64: url.slice(comma + 1), proxyDataUrl },
-      onProgress
+      onProgress,
+      signal
     );
     return { mediaKey: up.mediaKey, mediaUrl: up.mediaUrl };
   }
@@ -42,7 +44,8 @@ export async function uploadLocalMediaIfNeeded(
     const mimeType = blob.type.split(';')[0] || FALLBACK_TYPE[kind];
     const up = await bitsApi.uploadMedia(
       { kind, mimeType, dataBase64: await blobToBase64(blob), proxyDataUrl },
-      onProgress
+      onProgress,
+      signal
     );
     return { mediaKey: up.mediaKey, mediaUrl: up.mediaUrl };
   }

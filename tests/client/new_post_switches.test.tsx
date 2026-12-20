@@ -45,9 +45,17 @@ afterEach(() => {
 });
 
 describe('"Notify me when Ben posts" in the menu of a friend', () => {
+  /** It is there at once, but shows nothing before it has loaded. */
+  const loaded = async () => {
+    const toggle = await screen.findByRole('switch', { name: 'Notify me when Ben posts' });
+    await waitFor(() =>
+      expect(toggle.matches(':enabled') || screen.queryByText(/^(Notifications are off|You turned off)/)).toBeTruthy()
+    );
+    return toggle;
+  };
   const open = async () => {
     render(<FriendMenu friend={ben} onClose={vi.fn()} onRemoved={vi.fn()} />);
-    return screen.findByRole('switch', { name: 'Notify me when Ben posts' });
+    return loaded();
   };
 
   it('shows whether it is on, and switches it, above "Remove from circle"', async () => {
@@ -129,7 +137,7 @@ describe('"Notify me when Ben posts" in the menu of a friend', () => {
     expect(await screen.findByText(/^No connection/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Remove from circle' })).toBeEnabled();
     tap('Try again');
-    expect(await screen.findByRole('switch', { name: 'Notify me when Ben posts' })).toBeChecked();
+    expect(await loaded()).toBeChecked();
     expect(load).toHaveBeenCalledTimes(2);
   });
 });

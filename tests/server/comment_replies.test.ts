@@ -87,6 +87,13 @@ describe('Replies between people who do not share the same friends', () => {
     expect(a).not.toBe(b);
   });
 
+  it('names a hidden conversation differently for everybody, so that two people cannot find out it is the same', async () => {
+    await reply(w.ben, await w.comment(w.dan, postId, 'One'), 'a');
+    const nameFor = async (who: Person) => (await comments(who))[0].threadId;
+    expect(await nameFor(w.ana)).toBe(await nameFor(w.ana));
+    expect(await nameFor(w.ana)).not.toBe(await nameFor(w.cleo));
+  });
+
   it('remembers who was answered in a reply to a reply', async () => {
     const cleo1 = await w.comment(w.cleo, postId, 'Hi');
     const ana1 = await reply(w.ana, cleo1, 'Hello');

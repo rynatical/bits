@@ -16,6 +16,8 @@ interface ConfirmDialogProps {
   /** The question stays open until this is done, and explains itself if it fails. */
   onConfirm: () => Promise<unknown> | void;
   onClose: () => void;
+  /** For a second button that does more than staying here, which a tap beside the question always does. */
+  onKeep?: () => void;
 }
 
 /** Every question in the app looks like this, "Discard this?" too. */
@@ -27,6 +29,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   danger = true,
   onConfirm,
   onClose,
+  onKeep = onClose,
 }) => {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -90,7 +93,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
             ref={no}
             type="button"
             disabled={busy}
-            onClick={onClose}
+            onClick={onKeep}
             className="w-full h-11 rounded-full bg-[var(--bg-secondary)] text-[var(--label-primary)] text-[14.5px] font-semibold cursor-pointer disabled:opacity-50"
           >
             {cancelLabel}

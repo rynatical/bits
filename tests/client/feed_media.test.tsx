@@ -141,6 +141,19 @@ describe('FeedCard layout', () => {
     expect(header()).not.toHaveTextContent('0:12');
   });
 
+  it('opens the author from the picture, the name and the time, on at least 44 px', () => {
+    const onSelectFriend = vi.fn();
+    render(card(photoPost(), { onSelectFriend }));
+    const name = screen.getByRole('button', { name: 'Robin Test' });
+    // A finger's width over picture, name and time together, without moving any of them
+    expect(name).toHaveClass('after:absolute', 'after:inset-x-0', 'after:-inset-y-0.5');
+    expect(name).not.toHaveClass('relative');
+    expect(name.parentElement!.parentElement).toHaveClass('relative', 'h-10');
+    fireEvent.click(name);
+    fireEvent.click(screen.getByRole('button', { name: 'View Robin Test' }));
+    expect(onSelectFriend.mock.calls).toEqual([['robin'], ['robin']]);
+  });
+
   it('says what a video reply answers', () => {
     render(card(kinds[5][1]));
     expect(screen.getByRole('button', { name: /Video reply to Kim/ })).toBeInTheDocument();
@@ -216,6 +229,25 @@ describe('FeedCard picture', () => {
     arrive(screen.getByAltText('A photo') as HTMLImageElement, 1280, 960);
     expect(fitOf(container)).toBe('full-width');
     expect(host).not.toHaveClass('opacity-0');
+  });
+
+  it('darkens the picture behind everything at its foot, however long the caption is', () => {
+    const { container } = render(card(photoPost({ caption: 'A long one. '.repeat(30) })));
+    const fade = container.querySelector('.foot-fade')!;
+    expect(fade).toHaveClass('absolute', '-top-24', '-z-10', 'pointer-events-none');
+    // In the same block as the words, so it grows with them
+    expect(fade.parentElement).toContainElement(screen.getByText(/A long one/));
+    expect(fade.parentElement).toContainElement(screen.getByTestId('card-actions'));
+    cleanup();
+    expect(render(card(photoPost({ type: 'discussion', mediaUrl: undefined, text: 'Hi' }))).container.querySelector('.foot-fade')).toBeNull();
+  });
+
+  it('darkens the picture behind the name and the time, also where a notch pushes them down', () => {
+    const { container } = render(card(photoPost()));
+    // The header ends 72 + 40 px below the notch; the fade goes 6rem further
+    expect(container.querySelector('.head-fade')).toHaveClass('top-0', 'h-[calc(env(safe-area-inset-top,0px)+112px+6rem)]');
+    expect(container.querySelector('article')).toHaveClass('pt-[calc(env(safe-area-inset-top,0px)+72px)]');
+    expect(screen.getByTestId('card-header')).toHaveClass('h-10');
   });
 
   it('places the text layer by percentage of the picture, not of the card', () => {

@@ -18,6 +18,7 @@ import {
 import { DailyPrompt, Friend, PromptResponse } from '../types';
 import { Avatar } from './Avatar';
 import { FullScreenMedia, StoppedVideoButton } from './FullScreenMedia';
+import { SheetGuard } from './Guard';
 import { MediaLightbox } from './MediaLightbox';
 import { PromptMenu } from './PromptMenu';
 import { PullToRefresh, RefreshTitle } from './PullToRefresh';
@@ -522,61 +523,73 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
       {/* Full-Screen Visual Reply Inspector */}
       <AnimatePresence>
         {inspectingVisualReply && inspectedReply && (
-          <MediaLightbox
-            key={inspectingVisualReply.id}
-            photoUrl={inspectedReply.photoUrl}
-            videoUrl={inspectedReply.videoUrl}
-            alt="Reply"
-            soundByDefault
-            onClose={() => setInspectedId(undefined)}
-            header={
-              <>
-                <div className="flex items-center gap-2 min-w-0">
-                  {inspectedAuthor && <Avatar friend={inspectedAuthor} size="xs" />}
-                  <div className="min-w-0">
-                    <p className="text-[13.5px] font-semibold text-white truncate">
-                      {inspectedAuthor?.isYou
-                        ? 'Your reply'
-                        : `${inspectedAuthor?.firstName}'s reply`}
-                    </p>
-                    <p className="text-[11px] text-white/70">{inspectingVisualReply.timestamp}</p>
+          <SheetGuard key={inspectingVisualReply.id} onClose={() => setInspectedId(undefined)}>
+            <MediaLightbox
+              photoUrl={inspectedReply.photoUrl}
+              videoUrl={inspectedReply.videoUrl}
+              alt="Reply"
+              soundByDefault
+              onClose={() => setInspectedId(undefined)}
+              header={
+                <>
+                  <div className="flex items-center gap-2 min-w-0">
+                    {inspectedAuthor && <Avatar friend={inspectedAuthor} size="xs" />}
+                    <div className="min-w-0">
+                      <p className="text-[13.5px] font-semibold text-white truncate">
+                        {inspectedAuthor?.isYou
+                          ? 'Your reply'
+                          : `${inspectedAuthor?.firstName}'s reply`}
+                      </p>
+                      <p className="text-[11px] text-white/70">{inspectingVisualReply.timestamp}</p>
+                    </div>
                   </div>
-                </div>
-                <div className="flex items-center gap-2.5 shrink-0">
-                  {inspectedAuthor?.isYou && (
-                    <MenuButton
-                      label="Reply options"
-                      onClick={() => setMenuFor({ kind: 'reply', id: inspectingVisualReply.id })}
-                    />
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setInspectedId(undefined)}
-                    aria-label="Close reply"
-                    className="tap-area w-8 h-8 rounded-full media-glass-btn text-white flex items-center justify-center cursor-pointer"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-              </>
-            }
-            footer={
-              <p className="text-[11.5px] text-white/70 text-center">
-                Won&apos;t appear on anyone&apos;s profile · Deleted when the next prompt drops
-              </p>
-            }
-          />
+                  <div className="flex items-center gap-2.5 shrink-0">
+                    {inspectedAuthor?.isYou && (
+                      <>
+                        <SaveButton
+                          url={inspectedReply.videoUrl ?? inspectingVisualReply.mediaUrl}
+                          kind={inspectingVisualReply.mediaType}
+                          onShowToast={onShowToast}
+                          label="Save a copy of your reply"
+                          iconClass="w-4 h-4"
+                          className={ROUND_BUTTON}
+                        />
+                        <MenuButton
+                          label="Reply options"
+                          onClick={() => setMenuFor({ kind: 'reply', id: inspectingVisualReply.id })}
+                        />
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setInspectedId(undefined)}
+                      aria-label="Close reply"
+                      className="tap-area w-8 h-8 rounded-full media-glass-btn text-white flex items-center justify-center cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </>
+              }
+              footer={
+                <p className="text-[11.5px] text-white/70 text-center">
+                  Won&apos;t appear on anyone&apos;s profile · Deleted when the next prompt drops
+                </p>
+              }
+            />
+          </SheetGuard>
         )}
       </AnimatePresence>
 
       <AnimatePresence>
         {menuFor && (
-          <PromptMenu
-            key={menuFor.id}
-            item={menuFor.kind === 'answer' ? { kind: 'answer', id: menuFor.id, timeLeft: windowOpen } : { kind: 'reply', id: menuFor.id }}
-            onClose={() => setMenuFor(null)}
-            onDeleted={(id) => onDeleted?.(id, menuFor.kind)}
-          />
+          <SheetGuard key={menuFor.id} onClose={() => setMenuFor(null)}>
+            <PromptMenu
+              item={menuFor.kind === 'answer' ? { kind: 'answer', id: menuFor.id, timeLeft: windowOpen } : { kind: 'reply', id: menuFor.id }}
+              onClose={() => setMenuFor(null)}
+              onDeleted={(id) => onDeleted?.(id, menuFor.kind)}
+            />
+          </SheetGuard>
         )}
       </AnimatePresence>
     </motion.div>

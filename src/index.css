@@ -1,5 +1,10 @@
 @import "tailwindcss";
 
+/* The app is never wider than this: as wide as the widest phones, so none shows strips at its sides */
+@theme {
+  --container-app: 480px;
+}
+
 /* A small-looking button with a touch area of at least 44 x 44 px */
 @layer components {
   :where(.tap-area) {
@@ -268,6 +273,43 @@ body,
 .no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;
+}
+
+/* Behind the words at the foot and the head of a picture. White has to stay readable on a white picture, so it is
+   dark all the way along the block it belongs to, and fades out in the 6rem beyond that. */
+.head-fade {
+  background: linear-gradient(
+    to bottom,
+    rgb(0 0 0 / 0.72),
+    rgb(0 0 0 / 0.62) calc(100% - 6rem),
+    rgb(0 0 0 / 0.36) calc(100% - 3.5rem),
+    rgb(0 0 0 / 0.12) calc(100% - 1.5rem),
+    transparent
+  );
+}
+
+.foot-fade {
+  background: linear-gradient(
+    to top,
+    rgb(0 0 0 / 0.84),
+    rgb(0 0 0 / 0.62) calc(100% - 6rem),
+    rgb(0 0 0 / 0.36) calc(100% - 3.5rem),
+    rgb(0 0 0 / 0.12) calc(100% - 1.5rem),
+    transparent
+  );
+}
+
+/* Small spinners keep turning: they are the only sign that something is going on */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .animate-pulse {
+    animation: none;
+  }
 }
 
 .safe-top {

@@ -7,7 +7,8 @@ import { bitsApi } from '../../src/api/client.ts';
 import { App } from '../../src/App.tsx';
 import type { InlineCameraViewfinder } from '../../src/components/InlineCameraViewfinder.tsx';
 import { clearDrafts } from '../../src/utils/drafts.ts';
-import { installServer, server, wait } from './appServer.ts';
+import * as saving from '../../src/utils/saveToPhone.ts';
+import { installServer, lost, server, wait } from './appServer.ts';
 
 const PICTURE = 'data:image/jpeg;base64,/9j/real';
 
@@ -183,6 +184,95 @@ describe('sending', () => {
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Lunch?' } });
     await tap('Post');
     expect((server.sent['/api/posts'] as { clientId: string }).clientId).not.toBe(first.clientId);
+  });
+
+  const loseAnswersOf = (path: string) =>
+    (server.onTheWay = (call) => (call === `POST ${path}` ? { back: lost() } : undefined));
+  const MAYBE = 'It may already be posted. Trying again never posts it twice.';
+  const AFTER_ALL = 'Your post went out after all, although no answer came back. Friends can see it.';
+
+  it.each(cases)('$name: says that it may be out when only the answer got lost', async ({ path, make, send }) => {
+    await start();
+    await make();
+    loseAnswersOf(path);
+    await tap(send);
+    expect(screen.getByRole('alert')).toHaveTextContent(`No connection. Check your internet and try again. ${MAYBE}`);
+    server.onTheWay = null;
+    const posts = server.posts.length;
+    await tap('Try again');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(server.posts).toHaveLength(posts);
+  });
+
+  it('does not say so while it is certain that nothing is out', async () => {
+    await start();
+    await cases[1].make();
+    upload.mockRejectedValue(new TypeError('Failed to fetch'));
+    await tap('Post');
+    expect(screen.getByRole('alert')).toHaveTextContent('No connection.');
+    expect(screen.getByRole('alert')).not.toHaveTextContent(MAYBE);
+  });
+
+  it('tells you when what you threw away was posted after all, and leads there', async () => {
+    await start();
+    await cases[0].make();
+    loseAnswersOf('/api/posts');
+    await tap('Post');
+    server.offline = true;
+    await tap('Cancel');
+    await tap('Discard');
+    await wait(3000);
+    expect(screen.queryByText(AFTER_ALL)).toBeNull(); // nobody can know yet
+    server.offline = false;
+    server.onTheWay = null;
+    await wait(12_000);
+    expect(screen.getByRole('alert')).toHaveTextContent(AFTER_ALL);
+    await tap('Open');
+    expect(screen.getByTestId('pushed-screen')).toHaveTextContent('Dinner?');
+    expect(screen.queryByText(AFTER_ALL)).toBeNull();
+  });
+
+  it('says nothing when it really was not posted', async () => {
+    await start();
+    await cases[0].make();
+    server.onTheWay = (call) => (call === 'POST /api/posts' ? { there: lost() } : undefined);
+    await tap('Post');
+    server.onTheWay = null;
+    await tap('Cancel');
+    await tap('Discard');
+    await wait(12_000);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(server.calls.filter((c) => c.startsWith('GET /api/feed')).length).toBeLessThan(4); // looked for it once
+  });
+
+  it('tells you when the words you changed were out already', async () => {
+    await start();
+    await cases[0].make();
+    loseAnswersOf('/api/posts');
+    await tap('Post');
+    server.onTheWay = null;
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Lunch?' } });
+    await tap('Post');
+    await wait(3000);
+    expect(server.posts.slice(0, 2).map((p) => p.text)).toEqual(['Lunch?', 'Dinner?']);
+    expect(screen.getByRole('alert')).toHaveTextContent(AFTER_ALL);
+    await tap('Open');
+    expect(screen.getByTestId('pushed-screen')).toHaveTextContent('Dinner?');
+  });
+
+  it.each(cases.filter((c) => c.name === 'a video reply'))('$name to a post that is gone meanwhile says so, and can only be saved', async ({ make, send }) => {
+    vi.spyOn(saving, 'fetchForSaving').mockResolvedValue(new File(['v'], 'bits.mp4'));
+    vi.spyOn(saving, 'saveToPhone').mockResolvedValue('saved');
+    await start();
+    await make();
+    server.posts = [];
+    await tap(send);
+    expect(screen.getByRole('alert')).toHaveTextContent('This post is gone.');
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    expect(screen.getByRole('button', { name: send })).toBeDisabled();
+    await tap('Save your video');
+    expect(saving.saveToPhone).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Video saved')).toBeInTheDocument();
   });
 
   it('forgets a failure together with what was thrown away', async () => {

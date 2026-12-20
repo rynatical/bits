@@ -1,5 +1,6 @@
 export type AppLink =
-  | { kind: 'post'; postId: string; commentId?: string }
+  /** `comments`: with its comments open, also without leading to one of them */
+  | { kind: 'post'; postId: string; commentId?: string; comments?: true }
   | { kind: 'prompt'; answerId?: string; replyId?: string }
   | { kind: 'friend'; friendId: string };
 

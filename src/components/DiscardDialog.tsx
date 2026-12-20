@@ -12,8 +12,8 @@ export interface Question {
   onConfirm: () => Promise<unknown> | void;
 }
 
-/** The question before something unsaved is lost. */
-export const DiscardDialog: React.FC<Question & { onCancel: () => void }> = ({
+/** The question before something unsaved is lost. `onKeep` is for a second button that does more than staying here. */
+export const DiscardDialog: React.FC<Question & { onCancel: () => void; onKeep?: () => void }> = ({
   title = 'Discard this?',
   confirmLabel = 'Discard',
   cancelLabel = 'Keep editing',

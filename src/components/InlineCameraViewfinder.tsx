@@ -412,12 +412,7 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
           />
         </div>
       </div>
-      <div
-        className={`pointer-events-none absolute inset-x-0 top-0 bg-gradient-to-b to-transparent ${
-          heading && !recording ? 'h-64 from-black/75 via-black/60' : 'h-36 from-black/55'
-        }`}
-      />
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-72 bg-gradient-to-t from-black/75 via-black/60 to-transparent" />
+      <div className="foot-fade pointer-events-none absolute inset-x-0 bottom-0 h-[calc(env(safe-area-inset-bottom,0px)+150px+6rem)]" />
 
       {!ready && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
@@ -428,7 +423,8 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
         </div>
       )}
 
-      <div className="pointer-events-none absolute inset-x-0 top-0 safe-top">
+      <div className="isolate pointer-events-none absolute inset-x-0 top-0 safe-top">
+        <div className="head-fade absolute inset-x-0 top-0 -bottom-24 -z-10" />
         <div className="h-11 px-2 flex justify-end">
           {!recording && (
             <button

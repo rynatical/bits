@@ -53,9 +53,16 @@ export const FriendMenu: React.FC<FriendMenuProps> = ({ friend, onClose, onRemov
         </div>
         <ul className="ios-card rounded-[22px] px-4 py-3.5 space-y-2.5 text-[14px] leading-relaxed">
           <li>You both stop seeing each other&apos;s posts, comments and Daily Prompt answers right away.</li>
+          <li>What each of you shared is not deleted, only hidden from the other.</li>
+          <li>
+            What your activity lists say about each other is deleted, and so is your choice about notifications for{' '}
+            {name}&apos;s posts.
+          </li>
           <li>{name} is not told.</li>
-          <li>Nothing is deleted.</li>
-          <li>To connect again, you need to meet and scan a new invite.</li>
+          <li>
+            A new invite connects you again, sent or scanned. Then you both see everything again. Old invites no longer
+            work.
+          </li>
         </ul>
         <PrimaryButton onClick={onClose}>Keep in circle</PrimaryButton>
         <HoldButton

@@ -11,6 +11,7 @@ import { SendState } from '../utils/useSend';
 import { AuthenticityModal, AuthenticityModalState } from './AuthenticityModal';
 import { CaptureNote, CaptureTop, overPictureButton, PostButton } from './CaptureLayer';
 import { CapturePreview } from './CapturePreview';
+import { useAskBeforeLeaving } from './DiscardDialog';
 import { CharactersLeft } from './FormParts';
 import { InlineCameraCaptureResult, InlineCameraViewfinder } from './InlineCameraViewfinder';
 import { SendCard } from './SendStatus';
@@ -29,6 +30,7 @@ interface CaptureStageProps {
   onCancel: () => void;
   onOpenStudio: () => void;
   replyingTo?: ComposeContext['replyingTo'];
+  onShowToast: (message: string) => void;
   /** The Talk / Photo / Video switch, or the title of a video reply. */
   heading: React.ReactNode;
 }
@@ -51,8 +53,10 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
   onCancel,
   onOpenStudio,
   replyingTo,
+  onShowToast,
   heading,
 }) => {
+  const made = kind === 'photo' ? photo?.url : video?.videoUrl;
   const [preparing, setPreparing] = useState(false);
   const [recording, setRecording] = useState(false);
   const [authModal, setAuthModal] = useState<AuthenticityModalState | null>(null);
@@ -108,6 +112,11 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
     else onVideo({ videoUrl: res.videoUrl, posterUrl: res.mediaUrl, durationSec: res.durationSec });
   };
 
+  const { leave: askFirst, question } = useAskBeforeLeaving(
+    true,
+    `Your ${kind} isn't posted yet, and it won't be kept.`,
+    'Keep it'
+  );
   const handleRetake = () => {
     playSoftTap();
     if (kind === 'photo') onPhoto(null);
@@ -140,10 +149,11 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
           durationSec={kind === 'video' ? video?.durationSec : undefined}
           covered={posting}
         >
-          <SendCard status={sendStatus} onRetry={onPost} />
+          <SendCard status={sendStatus} onRetry={onPost} made={made ? { url: made, kind, onShowToast } : undefined} />
           <input
             type="text"
             value={caption}
+            readOnly={posting}
             onChange={(e) => onCaption(e.target.value)}
             aria-label="Caption"
             placeholder="Add a caption (optional)"
@@ -151,7 +161,7 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
           />
           <CharactersLeft text={caption} max={TEXT_LIMITS.caption} overPicture />
           <div className="flex items-center gap-2">
-            <button type="button" disabled={posting} onClick={handleRetake} className={overPictureButton}>
+            <button type="button" disabled={posting} onClick={() => askFirst(handleRetake)} className={overPictureButton}>
               <RotateCcw className="w-4 h-4" />
               Retake
             </button>
@@ -167,7 +177,13 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
                 Studio
               </button>
             )}
-            <PostButton busy={posting} disabled={captionTooLong} label="Post" busyLabel="Posting…" onClick={onPost} />
+            <PostButton
+              busy={posting}
+              disabled={captionTooLong || (sendStatus?.kind === 'failed' && sendStatus.final)}
+              label="Post"
+              busyLabel="Posting…"
+              onClick={onPost}
+            />
           </div>
         </CapturePreview>
       ) : preparing ? (
@@ -213,6 +229,7 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
         </CaptureTop>
       )}
 
+      {question}
       <AnimatePresence>
         {authModal && <AuthenticityModal state={authModal} onDismiss={() => setAuthModal(null)} />}
       </AnimatePresence>

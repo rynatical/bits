@@ -21,8 +21,8 @@ const steps: Layer[] = [];
 const watchers = new Set<() => void>();
 let opened = 0;
 let at = 0;
-/** A timer while the browser moves because we asked it to */
-let moving: number | undefined;
+/** While the browser moves because we asked it to: where to, and how long we wait for it */
+let moving: { to: number; timer: number } | undefined;
 let settling = false;
 let listening = false;
 
@@ -64,7 +64,7 @@ function settle(): void {
 }
 
 function move(by: number): void {
-  moving = window.setTimeout(() => {
+  const timer = window.setTimeout(() => {
     // The browser has no such step, as in a restored window: go on from where we are
     moving = undefined;
     if (typeof window === 'undefined') return;
@@ -72,16 +72,16 @@ function move(by: number): void {
     else window.history.replaceState({ bits: layers.length }, '', address());
     settleAddress();
   }, 1500);
+  moving = { to: at + by, timer };
   window.history.go(by);
 }
 
 function onPopState(): void {
-  if (moving !== undefined) {
-    window.clearTimeout(moving);
-    moving = undefined;
-  } else if (here() < at && layers.length > here()) {
-    layers[layers.length - 1].goBack();
-  }
+  const expected = moving?.to ?? at;
+  window.clearTimeout(moving?.timer);
+  moving = undefined;
+  // Also when we were on our way: the browser makes one jump out of our step and one that follows at once
+  if (here() < expected && layers.length > here()) layers[layers.length - 1].goBack();
   at = here();
   settleAddress();
 }
@@ -149,14 +149,15 @@ function hasClosed(layer: Layer): Promise<boolean> {
       window.clearTimeout(limit);
       resolve(closed);
     };
-    const look = () =>
+    const look = () => {
+      const isOnTop = () => layers[layers.length - 1] === layer;
+      if (layers.includes(layer) && !isOnTop()) asked = true;
       // A moment later: the question and the sheet under it may go together
       window.setTimeout(() => {
-        const place = layers.indexOf(layer);
-        if (place === -1) finish(true);
-        else if (place < layers.length - 1) asked = true;
-        else if (asked) finish(false);
+        if (!layers.includes(layer)) finish(true);
+        else if (asked && isOnTop()) finish(false);
       }, 0);
+    };
     const limit = window.setTimeout(() => finish(false), 60_000); // still busy sending: leave it alone
     watchers.add(look);
   });

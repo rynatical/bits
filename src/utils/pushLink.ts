@@ -16,10 +16,11 @@ export async function linkPushToSignIn(userId: string): Promise<void> {
     const subscription = await registration?.pushManager?.getSubscription();
     const keys = subscription?.toJSON().keys;
     if (!subscription || !keys?.p256dh || !keys.auth) return;
+    if (typeof Notification !== 'undefined' && Notification.permission !== 'granted') return;
     const { here } = await bitsApi.getPushDevices(await getCurrentEndpointKey());
-    // Signing out one device can end the notifications of the others: those get theirs back here
-    const endedByMistake = cameBack || here?.droppedAtSignOut;
-    if (!here?.mine && !(endedByMistake && !here?.on)) return;
+    // Nobody turned them off here: they only ended because this sign-in, or that of another device, did
+    const endedBySignOut = cameBack || here?.droppedAtSignOut;
+    if (!here?.mine && !(endedBySignOut && !here?.on)) return;
     await bitsApi.subscribePush({
       endpoint: subscription.endpoint,
       keys: { p256dh: keys.p256dh, auth: keys.auth },
@@ -33,7 +34,7 @@ export async function linkPushToSignIn(userId: string): Promise<void> {
 /** Call before signing out. */
 export async function rememberPushBeforeSignOut(userId: string): Promise<void> {
   try {
-    const { here } = await bitsApi.getPushDevices(await getCurrentEndpointKey());
+    const { here } = await bitsApi.getPushDevices(await getCurrentEndpointKey(), { atOnce: true });
     if (here?.mine) localStorage.setItem(SIGNED_OUT_KEY, userId);
   } catch {
     // Signing out matters more

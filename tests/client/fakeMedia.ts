@@ -1,8 +1,11 @@
 import { vi } from 'vitest';
 
 /** A microphone and MediaRecorder for jsdom, with a clock the test moves by hand. */
-export function installFakeMicrophone(opts: { denied?: boolean; missing?: boolean } = {}) {
-  const state = { stopped: false };
+export function installFakeMicrophone(opts: { denied?: boolean; missing?: boolean; muted?: boolean } = {}) {
+  const track = Object.assign(new EventTarget(), { muted: Boolean(opts.muted), stop: () => void (state.stopped = true) });
+  const state = { stopped: false, recorder: undefined as FakeRecorder | undefined };
+  /** How long somebody takes to allow it */
+  let asking: Promise<unknown> | undefined;
   let now = 1_000_000;
   const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
 
@@ -14,6 +17,7 @@ export function installFakeMicrophone(opts: { denied?: boolean; missing?: boolea
     onstop: (() => void) | null = null;
     start() {
       this.state = 'recording';
+      state.recorder = this;
     }
     stop() {
       this.state = 'inactive';
@@ -25,11 +29,11 @@ export function installFakeMicrophone(opts: { denied?: boolean; missing?: boolea
   Object.defineProperty(navigator, 'mediaDevices', {
     configurable: true,
     value: {
-      getUserMedia: vi.fn(() =>
-        opts.denied || opts.missing
-          ? Promise.reject(new DOMException('no', opts.denied ? 'NotAllowedError' : 'NotFoundError'))
-          : Promise.resolve({ getTracks: () => [{ stop: () => (state.stopped = true) }] })
-      ),
+      getUserMedia: vi.fn(async () => {
+        await asking;
+        if (opts.denied || opts.missing) throw new DOMException('no', opts.denied ? 'NotAllowedError' : 'NotFoundError');
+        return { getTracks: () => [track], getAudioTracks: () => [track] };
+      }),
     },
   });
 
@@ -40,6 +44,19 @@ export function installFakeMicrophone(opts: { denied?: boolean; missing?: boolea
     advance(ms: number) {
       now += ms;
     },
+    asksFor(answer: Promise<unknown>) {
+      asking = answer;
+    },
+    isRecording: () => state.recorder?.state === 'recording',
+    /** A call takes the microphone, and gives it back. The recorder runs on meanwhile. */
+    mute(muted = true) {
+      track.muted = muted;
+      track.dispatchEvent(new Event(muted ? 'mute' : 'unmute'));
+    },
+    /** It is gone, like a headset that is taken off. The recorder runs on here, which some do. */
+    end: () => void track.dispatchEvent(new Event('ended')),
+    /** The recorder gives up by itself */
+    breakOff: () => state.recorder!.stop(),
     restore() {
       clock.mockRestore();
       vi.unstubAllGlobals();

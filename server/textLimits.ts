@@ -29,6 +29,7 @@ export function refuseTooLong(res: Response, texts: { [what in keyof typeof LIMI
 /**
  * The start of a longer text, which shows that it is only the start. A handle on the cut goes as a whole:
  * nobody recognises half of one, so it could not be hidden later, when its owner has left the circle or bits.
+ * Half of a mail address would look like a handle.
  */
 export function startOf(text: string, max: number): string {
   if (text.length <= max) return text;
@@ -37,6 +38,8 @@ export function startOf(text: string, max: number): string {
     if (start.length + character.length > max - 1) break;
     start += character;
   }
-  const onTheCut = findWritten(text).find((handle) => handle.start < start.length && handle.end > start.length);
+  const onTheCut = findWritten(text).find(
+    ({ kind, start: from, end }) => kind !== 'link' && from < start.length && end > start.length
+  );
   return `${start.slice(0, onTheCut?.start).trimEnd()}…`;
 }

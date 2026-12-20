@@ -1,5 +1,12 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cookiesOf, holdNext, PASSWORD, Person, World } from './world.ts';
+import { cookiesOf, holdNext, PASSWORD, Person, tinyPhoto, World } from './world.ts';
+
+const PUSH_KEYS = {
+  p256dh: 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM',
+  auth: 'tBHItJI5svbpez7KI4CCXg',
+};
 
 describe('Two things at the same time', () => {
   let w: World;
@@ -74,6 +81,33 @@ describe('Two things at the same time', () => {
       expect((await logIn(PASSWORD)).status).toBe(200);
     });
 
+    it('changes for good while the same phone signs out all others, and that phone stays signed in', async () => {
+      await w.call(w.ben, 'post', '/api/push/subscribe').send({ endpoint: 'https://web.push.apple.com/mine', keys: PUSH_KEYS }).expect(200);
+      const tablet = await w.signInAgain(w.ben);
+      const slow = holdNext('A new one 1');
+      const changing = change(w.ben, 'A new one 1').then((res) => res);
+      await slow.reached;
+      await w.call(w.ben, 'delete', '/api/auth/sessions').expect(200);
+      slow.goOn();
+
+      expect((await changing).body).toMatchObject({ ok: true, signedOut: 0 });
+      expect([await isSignedIn(w.ben), await isSignedIn(tablet)]).toEqual([true, false]);
+      expect(w.count('push_subscriptions')).toBe(1);
+      expect((await logIn('A new one 1')).status).toBe(200);
+    });
+
+    it('does not change any more when this phone got a new token and was then signed out', async () => {
+      const tablet = await w.signInAgain(w.ben);
+      const slow = holdNext('Taken over');
+      const attempt = change(tablet, 'Taken over').then((res) => res);
+      await slow.reached;
+      await w.call(tablet, 'delete', '/api/auth/sessions').expect(200);
+      w.srv.db.prepare('DELETE FROM sessions').run();
+      slow.goOn();
+      expect((await attempt).status).toBe(401);
+      expect((await logIn(PASSWORD)).status).toBe(200);
+    });
+
     it('is the one from the recovery code, when both happen at once', async () => {
       const code = await newCode();
       const slow = holdNext('From the phone');
@@ -118,18 +152,67 @@ describe('Two things at the same time', () => {
     });
 
     it('is not made for a device that was signed out meanwhile', async () => {
-      const code = await newCode();
       const stolen = await w.signInAgain(w.ben);
       const held = holdNext(PASSWORD);
       const attempt = w.call(stolen, 'post', '/api/auth/recovery-code').send({ password: PASSWORD }).then((res) => res);
       await held.reached;
-      await change(w.ben, 'A new one 1').expect(200);
+      const { recoveryCode } = (await change(w.ben, 'A new one 1').expect(200)).body;
       held.goOn();
 
       const res = await attempt;
       expect([res.status, res.body.recoveryCode]).toEqual([401, undefined]);
-      await recover(code, 'Still mine 1').expect(200);
+      await recover(recoveryCode, 'Still mine 1').expect(200);
     });
+
+    it('is the one that was shown last, when one is made while the password changes on the same phone', async () => {
+      const slow = holdNext('A new one 1');
+      const changing = change(w.ben, 'A new one 1').then((res) => res);
+      await slow.reached;
+      const made = await newCode();
+      slow.goOn();
+      const { recoveryCode } = (await changing).body;
+      await recover(made, 'With the first').expect(401);
+      await recover(recoveryCode, 'With the last').expect(200);
+    });
+
+    it('does not let anybody in who had sent the one from before the password change', async () => {
+      const theirs = await newCode();
+      const slow = holdNext('Taken over 1');
+      const attempt = recover(theirs, 'Taken over 1').then((res) => res);
+      await slow.reached;
+      await change(w.ben, 'A new one 1').expect(200);
+      slow.goOn();
+      const res = await attempt;
+      expect([res.status, res.headers['set-cookie']]).toEqual([401, undefined]);
+      expect(await isSignedIn(w.ben)).toBe(true);
+      expect((await logIn('A new one 1')).status).toBe(200);
+    });
+  });
+
+  it.each([
+    ['of the phone on which the password changes goes on', (me: Person) => change(me, 'A new one 1').expect(200), 201, 1],
+    ['of a phone that is signed out meanwhile leaves nothing', (me: Person) => w.call(me, 'post', '/api/auth/logout').expect(200), 401, 0],
+  ])('an upload %s', async (_what, meanwhile, status, kept) => {
+    const save = w.srv.storage.saveVerifiedMedia.bind(w.srv.storage);
+    let arrived = () => {};
+    let goOn = () => {};
+    const reached = new Promise<void>((done) => (arrived = done));
+    const released = new Promise<void>((done) => (goOn = done));
+    vi.spyOn(w.srv.storage, 'saveVerifiedMedia').mockImplementation(async (...args) => {
+      const saved = await save(...args);
+      arrived();
+      await released;
+      return saved;
+    });
+    const upload = w
+      .call(w.ben, 'post', '/api/media/upload')
+      .send({ kind: 'photo', mimeType: 'image/jpeg', dataBase64: tinyPhoto().toString('base64') })
+      .then((res) => res);
+    await reached;
+    await meanwhile(w.ben);
+    goOn();
+    expect((await upload).status).toBe(status);
+    expect([w.count('media_objects'), fs.readdirSync(path.join(w.dir, 'media')).length]).toEqual([kept, kept]);
   });
 
   it('does not delete an account from a device that was signed out meanwhile', async () => {

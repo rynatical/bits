@@ -3,6 +3,7 @@ import React from 'react';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MotionGlobalConfig } from 'framer-motion';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { bitsApi } from '../../src/api/client.ts';
 import { App } from '../../src/App.tsx';
 import { clearDrafts } from '../../src/utils/drafts.ts';
 import { happens, installServer, person, server, talk, wait } from './appServer.ts';
@@ -85,6 +86,13 @@ const pages: Page[] = [
     shows: 'Just now from Kim', stays: 'Second thought', without: 'Kim, refresh',
   },
   {
+    page: 'an opened post',
+    open: async () => (await tap('Profile'), await tap(/^Talk/), await tap(/A thought of mine/)),
+    grab: () => within(screen.getByTestId('pushed-screen')).getByText('A thought of mine'),
+    change: () => (server.posts = server.posts.map((p) => (p.id === 'own' ? { ...p, text: 'Better words', editedAt: 5 } : p))),
+    shows: 'Better words', stays: 'Back',
+  },
+  {
     page: 'comments', open: openComments, grab: () => screen.getByTestId('comment-list'),
     change: () => (server.comments.p3 = [{ id: 'c1', authorId: 'kim', type: 'text', text: 'One more thing', timestamp: 'now' }]),
     shows: 'One more thing', stays: /^Comments/, without: 'Comments, refresh',
@@ -105,6 +113,7 @@ const pages: Page[] = [
 describe('pulling down', () => {
   beforeEach(() => {
     server.prompt = { id: 'q1', question: 'What is in front of you?', windowMinutes: 10, secondsRemaining: 0, locked: false, answeredBy: ['kim'], responses: [answer('a1', 'kim')] };
+    server.posts = [...server.posts, talk('own', 'A thought of mine', { authorId: 'sam' })];
   });
 
   it.each(pages)('loads $page again', async ({ open, grab, change, shows, stays }) => {
@@ -113,9 +122,18 @@ describe('pulling down', () => {
     expect(screen.queryByText(shows)).toBeNull();
     change();
     await pullDown(grab());
-    expect(screen.getByText(shows)).toBeInTheDocument();
+    expect(screen.getAllByText(shows).length).toBeGreaterThan(0);
     expect(screen.getAllByText(stays).length).toBeGreaterThan(0);
     expect(screen.getByText('Up to date')).toBeInTheDocument();
+  });
+
+  it('on the feed also brings the Daily Prompt that has just started', async () => {
+    server.prompt = null;
+    await start();
+    expect(screen.queryByText(/^0\d:\d\d$/)).toBeNull();
+    server.prompt = { id: 'q2', question: 'What made you laugh?', windowMinutes: 10, secondsRemaining: 500, locked: true, answeredBy: [], responses: [] };
+    await pullDown(screen.getByText('Newest thought'));
+    expect(screen.getByText(/^08:\d\d$/)).toBeInTheDocument();
   });
 
   it.each(pages)('leaves $page as it is without a connection, and says so', async ({ open, grab, stays }) => {
@@ -134,6 +152,25 @@ describe('pulling down', () => {
     await tap(without!);
     await wait(400);
     expect(screen.getByText(shows)).toBeInTheDocument();
+  });
+
+  it('on an opened post that is gone meanwhile goes back, and says why', async () => {
+    const post = pages.find((p) => p.page === 'an opened post')!;
+    await start();
+    await post.open();
+    server.posts = server.posts.filter((p) => p.id !== 'own');
+    await pullDown(post.grab());
+    expect(screen.queryByTestId('pushed-screen')).toBeNull();
+    expect(screen.getByText("That bit is gone, or not shared with you")).toBeInTheDocument();
+  });
+
+  it('on the comments of a post that is gone meanwhile closes them, and says why', async () => {
+    await start();
+    await openComments();
+    server.posts = server.posts.filter((p) => p.id !== 'p3');
+    await pullDown(screen.getByTestId('comment-list'));
+    expect(screen.queryByTestId('comment-list')).toBeNull();
+    expect(screen.getByText("That bit is gone, or not shared with you")).toBeInTheDocument();
   });
 
   it('keeps what is being typed below the comments', async () => {
@@ -156,6 +193,28 @@ describe('comments that could not be loaded', () => {
     server.instead = {};
     await tap('Try again');
     expect(screen.getByText('One more thing')).toBeInTheDocument();
+  });
+
+  it('appear by themselves when somebody writes another one, without the old error', async () => {
+    await start();
+    server.instead['/api/posts/p3/comments'] = { status: 500, body: { error: 'x' } };
+    await openComments();
+    server.instead = {};
+    server.comments.p3 = [{ id: 'c1', authorId: 'kim', type: 'text', text: 'One more thing', timestamp: 'now' }];
+    happens('post.comments', { postId: 'p3' });
+    await wait(6000);
+    expect(screen.getByText('One more thing')).toBeInTheDocument();
+    expect(screen.queryByText('Something went wrong. Please try again.')).toBeNull();
+  });
+});
+
+describe('comments of a post that is gone', () => {
+  it('close again and say why, instead of offering another try', async () => {
+    await start();
+    server.posts = server.posts.filter((p) => p.id !== 'p3');
+    await openComments();
+    expect(screen.queryByTestId('comment-list')).toBeNull();
+    expect(screen.getByText('That bit is gone, or not shared with you')).toBeInTheDocument();
   });
 });
 
@@ -202,6 +261,66 @@ describe('a friend who is gone', () => {
     await kimLeaves();
     expect(screen.queryByText('Kim was here')).toBeNull();
     expect(screen.getByText('Thanks')).toBeInTheDocument();
+  });
+
+  it('leaves what the others said, also when the comments can not be loaded again just then', async () => {
+    await start();
+    await tap('2 comments');
+    for (const request of ['getComments', 'getPost', 'getFeed'] as const) {
+      vi.spyOn(bitsApi, request).mockRejectedValue(new TypeError('Failed to fetch'));
+    }
+    await kimLeaves();
+    expect(screen.queryByText('Kim was here')).toBeNull();
+    expect(screen.getByText('Thanks')).toBeInTheDocument();
+    expect(screen.queryByText('No comments yet')).toBeNull();
+    await tap('Close comments');
+    expect(screen.getByRole('button', { name: '1 comment' })).toBeInTheDocument();
+  });
+
+  it('does not hide what somebody else wrote in the same moment', async () => {
+    await start();
+    await tap('2 comments');
+    server.comments.p8 = [...server.comments.p8, { id: 'c3', authorId: 'lea', type: 'text', text: 'And goodbye' }];
+    happens('post.comments', { postId: 'p8', authorId: 'lea' });
+    await kimLeaves();
+    expect(screen.getByText('And goodbye')).toBeInTheDocument();
+    expect(screen.queryByText('Kim was here')).toBeNull();
+  });
+
+  it('takes their posts and answers along at once, even when nothing else can be loaded just then', async () => {
+    server.prompt = {
+      id: 'q1', question: 'What is in front of you?', windowMinutes: 10, secondsRemaining: 0, locked: false, answeredBy: ['kim', 'lea'],
+      responses: [answer('a1', 'kim'), answer('a2', 'lea')],
+    };
+    server.posts[0] = talk('p9', '', {
+      authorId: 'lea', type: 'video-reply', videoUrl: '/media/v.mp4', mediaUrl: '/media/v.jpg',
+      replyingTo: { postId: 'p3', authorId: 'kim', authorName: 'Kim', snippet: 'Newest thought', originalInCircle: true },
+    });
+    await start();
+    expect(screen.getAllByText(/Newest thought/).length).toBeGreaterThan(0);
+    expect(screen.getByText('1/5')).toBeInTheDocument();
+    await tap('Open Daily Prompt');
+    expect(screen.getByText('1 / 2')).toBeInTheDocument();
+    vi.spyOn(bitsApi, 'getFeed').mockRejectedValue(new TypeError('Failed to fetch'));
+    vi.spyOn(bitsApi, 'getTodayPrompt').mockRejectedValue(new TypeError('Failed to fetch'));
+    await kimLeaves();
+    expect(screen.queryByText(/Newest thought/)).toBeNull(); // not as a post, nor as what Lea answered
+    expect(screen.queryByText('Kim')).toBeNull();
+    expect(screen.getByText('1/2')).toBeInTheDocument(); // no empty pages where theirs were
+    expect(screen.queryByText('1 / 2')).toBeNull();
+    expect(screen.getByAltText('Daily prompt moment')).toBeInTheDocument(); // Lea's
+  });
+
+  it('leaves an old post of yours open that the feed has not loaded', async () => {
+    server.elsewhere = [talk('p5', 'My own words', { authorId: 'sam' })]; // such a post comes without its comments
+    await start();
+    await tap('Profile');
+    await tap(/^Talk/);
+    await tap(/My own words/);
+    expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument();
+    await kimLeaves();
+    expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument();
+    expect(screen.getAllByText('My own words').length).toBeGreaterThan(0);
   });
 
   it('closes the comments of their own post', async () => {

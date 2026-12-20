@@ -62,6 +62,16 @@ describe('keeping notifications on this phone with the person who is signed in',
     expect(subscribe).toHaveBeenCalledTimes(1);
   });
 
+  it('leaves them off when the phone does not allow them any more', async () => {
+    here = { on: false, mine: false, id: null, label: null, droppedAtSignOut: true };
+    vi.stubGlobal('Notification', { permission: 'denied' });
+    await linkPushToSignIn('u_1');
+    expect(subscribe).not.toHaveBeenCalled();
+    vi.stubGlobal('Notification', { permission: 'granted' });
+    await linkPushToSignIn('u_1');
+    expect(subscribe).toHaveBeenCalledTimes(1);
+  });
+
   it('turns them on again for the same person who signed out here, once, and not for somebody else', async () => {
     await rememberPushBeforeSignOut('u_1');
     here = { on: false, mine: false, id: null, label: null };
