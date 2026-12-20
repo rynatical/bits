@@ -27,9 +27,6 @@ export function noAnswer() {
   silentSince ??= Date.now();
 }
 
-/** True only when the phone itself says that it has no connection. False proves nothing. */
-export const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
-
 export const isLookedAt = () => document.visibilityState !== 'hidden';
 
 if (typeof window !== 'undefined') {

@@ -99,6 +99,14 @@ describe('Pull to refresh', () => {
     expect(load).toHaveBeenCalledTimes(2);
   });
 
+  it('does not point at the internet when bits itself is the problem', async () => {
+    const { container } = render(<Page load={vi.fn().mockRejectedValue(new Error('500'))} />);
+    drag(row(), FAR);
+    await later(600);
+    expect(status()).toBe('Something went wrong. Please try again.');
+    expect(container.querySelector('svg')).toHaveClass('lucide-circle-alert');
+  });
+
   it('does nothing for a short pull, or one that is taken back', () => {
     const load = vi.fn(async () => {});
     render(<Page load={load} />);

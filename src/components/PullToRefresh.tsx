@@ -1,6 +1,6 @@
 import React, { RefObject, useEffect, useRef, useState } from 'react';
 import { animate, motion, useMotionValue, useReducedMotion, useTransform } from 'framer-motion';
-import { ArrowDown, Check, Loader2, WifiOff } from 'lucide-react';
+import { ArrowDown, Check, CircleAlert, Loader2 } from 'lucide-react';
 import { playDetentClick } from '../utils/sound';
 import { RefreshControl } from '../utils/useRefresh';
 
@@ -74,7 +74,7 @@ export const PullToRefresh: React.FC<PullToRefreshProps> = ({
     else void animate(y, to, { type: 'spring', stiffness: 420, damping: 38 });
   }, [phase, pulling, calm, y]);
 
-  const Icon = phase === 'refreshing' ? Loader2 : phase === 'failed' ? WifiOff : phase === 'done' ? Check : ArrowDown;
+  const Icon = phase === 'refreshing' ? Loader2 : phase === 'failed' ? CircleAlert : phase === 'done' ? Check : ArrowDown;
   return (
     <div className="pointer-events-none absolute inset-x-0 z-40 flex justify-center px-4" style={{ top }}>
       <motion.div
