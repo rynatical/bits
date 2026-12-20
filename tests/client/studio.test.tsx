@@ -369,9 +369,34 @@ describe('VideoStudioPage', () => {
     sending({ kind: 'sending', progress: 0.42 });
     expect(screen.getByRole('progressbar', { name: 'Sending' })).toHaveAttribute('aria-valuenow', '42');
     expect(screen.getByText('Sending 42%')).toBeInTheDocument();
-    sending({ kind: 'failed', message: 'You are offline.' });
+    sending({ kind: 'failed', message: 'You are offline.', final: false });
     await act(async () => answer(false));
     expect(await screen.findByText(/You are offline\./)).toBeInTheDocument();
+  });
+
+  it('offers to save a video that can never be posted, instead of trying in vain', async () => {
+    const { sending } = await openStudio(vi.fn().mockResolvedValue(false));
+    click('Publish');
+    await screen.findByText('Your video was not posted');
+    sending({ kind: 'failed', message: 'That post was deleted.', final: true });
+    expect(screen.getByRole('alert')).toHaveTextContent('That post was deleted.');
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    click('Save it');
+    expect(await screen.findByText('Your video is ready')).toBeInTheDocument();
+    expect(engine.make).toHaveBeenCalledTimes(1);
+  });
+
+  it('takes no more words while the video is made and sent', async () => {
+    let answer!: (posted: boolean) => void;
+    await openStudio(vi.fn(() => new Promise<boolean>((r) => (answer = r))));
+    const caption = screen.getByRole('textbox', { name: 'Caption' });
+    expect(caption).not.toHaveAttribute('readonly');
+    click('Publish');
+    await screen.findByRole('dialog', { name: 'Posting your video' });
+    expect(caption).toHaveAttribute('readonly');
+    await act(async () => answer(false));
+    click('Keep editing');
+    await waitFor(() => expect(caption).not.toHaveAttribute('readonly'));
   });
 
   describe('with the back button or back swipe of the phone', () => {

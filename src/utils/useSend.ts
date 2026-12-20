@@ -1,11 +1,13 @@
 import { useCallback, useRef, useState } from 'react';
+import { BitsApiError } from '../api/client';
 import { plainError } from './plainError';
 
 export type SendState =
   | { kind: 'idle' }
   /** progress runs from 0 to 1; null while it is unknown */
   | { kind: 'sending'; progress: number | null }
-  | { kind: 'failed'; message: string };
+  /** final: what it belongs to is closed or gone, so another try can't help either */
+  | { kind: 'failed'; message: string; final: boolean };
 
 export interface SendJob {
   /** Goes along with the post, so the server keeps only one when an answer got lost and it is sent again. */
@@ -49,7 +51,8 @@ export function useSend() {
       setStatus({ kind: 'idle' });
       return true;
     } catch (err) {
-      setStatus({ kind: 'failed', message: plainError(err) });
+      const final = err instanceof BitsApiError && [404, 409, 410].includes(err.status);
+      setStatus({ kind: 'failed', message: plainError(err), final });
       return false;
     } finally {
       sending.current = false;

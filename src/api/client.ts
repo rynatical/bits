@@ -1,12 +1,12 @@
 import {
   ActivityItem,
   CommentGif,
-  FeedPost,
   Friend,
   NotificationPrefs,
   OpenInvite,
   PushDeviceInfo,
   Reply,
+  SentPost,
   SignedInDevice,
   UpdateStatusInfo,
 } from '../types';
@@ -227,20 +227,20 @@ export const bitsApi = {
 
   // Feed & Lazy Comments
   getFeed: (cursor?: number | null, limit = 15) =>
-    apiFetch<{ posts: FeedPost[]; nextCursor: number | null; hasMore: boolean }>(
+    apiFetch<{ posts: SentPost[]; nextCursor: number | null; hasMore: boolean }>(
       `/api/feed?limit=${limit}${cursor ? `&cursor=${cursor}` : ''}`
     ),
   /** One person's posts, newest first, with how many there are in total. */
   getPostsBy: (authorId: string, cursor?: number | null, limit = 20) =>
     apiFetch<{
-      posts: FeedPost[];
+      posts: SentPost[];
       nextCursor: number | null;
       hasMore: boolean;
       counts: { bits: number; talk: number };
     }>(`/api/feed?author=${encodeURIComponent(authorId)}&limit=${limit}${cursor ? `&cursor=${cursor}` : ''}`),
-  getPost: (id: string) => apiFetch<{ post: FeedPost }>(`/api/posts/${encodeURIComponent(id)}`),
+  getPost: (id: string) => apiFetch<{ post: SentPost }>(`/api/posts/${encodeURIComponent(id)}`),
   createPost: (body: Record<string, unknown>) =>
-    apiFetch<{ post: FeedPost }>('/api/posts', { method: 'POST', body: JSON.stringify(body) }),
+    apiFetch<{ post: SentPost }>('/api/posts', { method: 'POST', body: JSON.stringify(body) }),
   uploadMedia: (
     body: {
       kind: 'photo' | 'video' | 'audio';
@@ -422,7 +422,7 @@ export const bitsApi = {
     apiFetch<{ ok: true }>(`/api/posts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   /** `text` for a Talk, `caption` for everything else. */
   editPost: (id: string, words: { text: string } | { caption: string }) =>
-    apiFetch<{ post: FeedPost }>(`/api/posts/${encodeURIComponent(id)}`, {
+    apiFetch<{ post: SentPost }>(`/api/posts/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(words),
     }),
@@ -448,7 +448,7 @@ export const bitsApi = {
 
   // Your account
   changePassword: (currentPassword: string, newPassword: string) =>
-    apiFetch<{ ok: true; signedOut: number }>('/api/auth/password', {
+    apiFetch<{ ok: true; signedOut: number; invitesCancelled: number }>('/api/auth/password', {
       method: 'POST',
       body: JSON.stringify({ currentPassword, newPassword }),
     }),

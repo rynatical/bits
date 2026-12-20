@@ -81,7 +81,7 @@ describe.each(modes)('a long video in %s', (_where, context, replyingTo) => {
   });
 
   it('is not offered to "Try again" because something before it could not be sent', async () => {
-    const { upload } = compose(context, { kind: 'failed', message: 'No connection.' });
+    const { upload } = compose(context, { kind: 'failed', message: 'No connection.', final: false });
     choose(upload, video(5, 12));
     await waitFor(() => expect(button('Try again')).toBeInTheDocument());
     tap('Retake');

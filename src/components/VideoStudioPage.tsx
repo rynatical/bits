@@ -442,6 +442,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
   const main = project && mainTrack(project);
   const isLong = main !== null && Number.isFinite(main.sourceSec) && main.sourceSec > MAX_FINISHED_SEC + 0.1;
   const recording = voice?.phase === 'recording';
+  const failure = sendStatus?.kind === 'failed' ? sendStatus : null;
   const busy = voice !== null || adding;
   const overlayCount = project?.tracks.filter((t) => t.kind === 'overlay').length ?? 0;
   const texts = project?.tracks.filter((t) => t.kind === 'text') ?? [];
@@ -565,6 +566,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
               <input
                 type="text"
                 value={caption}
+                readOnly={panel !== null}
                 onChange={(e) => setCaption(e.target.value)}
                 placeholder="Caption (optional)..."
                 aria-label="Caption"
@@ -804,10 +806,19 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
             key="not-posted"
             title="Your video was not posted"
             isProblem
-            detail={`${sendStatus?.kind === 'failed' ? `${sendStatus.message} ` : ''}It is finished and still here, so trying again is quick.`}
+            detail={[
+              failure?.message,
+              failure?.final
+                ? 'It is finished, so you can save it to your phone.'
+                : 'It is finished and still here, so trying again is quick.',
+            ]
+              .filter(Boolean)
+              .join(' ')}
             buttons={[
               { label: 'Keep editing', onClick: () => setPanel(null) },
-              { label: 'Try again', onClick: () => void publish(), primary: true },
+              failure?.final
+                ? { label: 'Save it', onClick: () => void exportVideo(), primary: true }
+                : { label: 'Try again', onClick: () => void publish(), primary: true },
             ]}
           />
         )}

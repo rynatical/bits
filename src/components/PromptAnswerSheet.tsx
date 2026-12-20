@@ -88,7 +88,9 @@ export const PromptAnswerSheet: React.FC<PromptAnswerSheetProps> = ({
   }, [expiresAt]);
 
   const captured = photo !== null || video !== null;
-  const tooLate = (replaced || (mode === 'answer' && secondsRemaining === 0)) && !submitting;
+  const timeIsUp = mode === 'answer' && secondsRemaining === 0;
+  const refusal = sendStatus?.kind === 'failed' && sendStatus.final ? sendStatus.message : null;
+  const tooLate = (replaced || timeIsUp || refusal !== null) && !submitting;
   const { leave, question: leaveQuestion } = useAskBeforeLeaving(
     captured && !(tooLate && saved),
     tooLate ? "It isn't saved to your phone, and it won't be kept." : "It isn't sent yet, and it won't be kept.",
@@ -143,7 +145,7 @@ export const PromptAnswerSheet: React.FC<PromptAnswerSheetProps> = ({
 
   const onlyCamera = recording && !captured && !tooLate;
   const kind = video ? 'video' : 'photo';
-  const closedTitle = replaced ? 'The next prompt has started' : 'The 10 minutes are up';
+  const closedTitle = replaced ? 'The next prompt has started' : timeIsUp ? 'The 10 minutes are up' : refusal;
   const goOn = replaced ? 'See the next prompt' : 'See answers';
   const heading = (
     <>

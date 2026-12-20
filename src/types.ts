@@ -154,6 +154,9 @@ export interface FeedPost {
   isOwnPost?: boolean;
 }
 
+/** A post the way the server sends it. Its comments are a request of their own, so they are never in here. */
+export type SentPost = Omit<FeedPost, 'replies' | 'commentsLoaded'>;
+
 export type ComposeMode = 'discussion' | 'photo' | 'video' | 'video-reply';
 
 export interface ComposeContext {
