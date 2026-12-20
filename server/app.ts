@@ -1311,7 +1311,6 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     // App Store Connect TestFlight CSV format: First Name,Last Name,Email
     const csvLines = ['First Name,Last Name,Email'];
     for (const e of entries) {
-      if (e.status === 'joined') continue;
       const parts = e.displayName.trim().split(/\s+/).filter(Boolean);
       const first = parts[0] ?? '';
       const last = parts.slice(1).join(' ');

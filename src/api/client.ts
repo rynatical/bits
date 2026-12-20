@@ -448,7 +448,7 @@ export const bitsApi = {
 
   // Your account
   changePassword: (currentPassword: string, newPassword: string) =>
-    apiFetch<{ ok: true; signedOut: number }>('/api/auth/password', {
+    apiFetch<{ ok: true; signedOut: number; invitesCancelled: number }>('/api/auth/password', {
       method: 'POST',
       body: JSON.stringify({ currentPassword, newPassword }),
     }),
