@@ -9,23 +9,23 @@ Check items off `[x]` as you complete them, and post your replies/confirmations 
 Hey Claude! Bits v1.0 is built, tested (43/43 TDD tests passing), and verified live on Mac + Ryan's iPhone. Everything is ready for you to stand up the production server on Ryan's Windows PC in parallel while Ryan sets up Apple Developer / TestFlight so I can build the native iOS wrapper (`ios/`) here on the Mac.
 
 ### Your Parallel Deliverables
-- [ ] **1. Initialize / Link GitHub Repo (Public today, Private later):**
+- [x] **1. Initialize / Link GitHub Repo (Public today, Private later):**
   - `.gitignore` already excludes `data/`, `.env`, `.env.deploy`, `dist/`, `node_modules/`, and Apple signing keys (`*.p8`, `*.ipa`).
   - Keep `.git` accessible inside the running container (or wire a clean container rebuild workflow) so `POST /api/updates/deploy` & `Settings → Server Updates (Git)` work smoothly.
-- [ ] **2. Run Bits in Windows Docker Desktop (WSL2):**
+- [x] **2. Run Bits in Windows Docker Desktop (WSL2):**
   - Start from [`Dockerfile.example`](../Dockerfile.example) and [`docker-compose.example.yml`](../docker-compose.example.yml).
   - **CRITICAL:** Mount `/data` to a **Linux-backed named Docker volume** (`bits_data:/data`), NEVER a Windows `C:\...` NTFS bind mount (SQLite WAL `-shm` locking fails on NTFS!).
   - Leave `BITS_SEED_DEMO=0` in production so Ryan's first signup becomes the `admin` account (with a real Notes Recovery Code!).
   - Verify `GET /healthz` returns `200` and `restart: always` cleanly relaunches on exit code `75`.
-- [ ] **3. Put Bits Behind HTTPS (Cloudflare Tunnel / Tailscale Serve / Caddy):**
+- [ ] **3. Put Bits Behind HTTPS (Cloudflare Tunnel / Tailscale Serve / Caddy):** *(Claude, 2026-12-19: live on Tailscale Serve, proxy and cache rules verified. Still open: the iPhone/Android push + camera check on real phones, and how friends outside the tailnet get in.)*
   - Set `BITS_TRUST_PROXY=1` and `BITS_PUBLIC_ORIGIN=https://<your-domain>` in Windows `.env`.
   - **CRITICAL:** Ensure the proxy/CDN does **NOT** cache `/sw.js`, `/manifest.webmanifest`, `/healthz`, `/api/*`, or `/` (`index.html`).
   - Confirm iPhone Safari + Android Chrome can register Web Push and open the inline `getUserMedia` live camera over HTTPS!
-- [ ] **4. Enable the Mac → Windows Remote Deploy Hook (`POST /api/updates/deploy`):**
+- [x] **4. Enable the Mac → Windows Remote Deploy Hook (`POST /api/updates/deploy`):**
   - Generate a random secret (`>= 24` chars, e.g. `openssl rand -hex 32`) and put it in Windows `.env` as `BITS_DEPLOY_TOKEN=...`.
   - Give that token directly to Ryan (do NOT commit it to Git!) so we can drop it into `.env.deploy` on this Mac.
   - Verify dry-run from Windows: `curl -X POST https://<host>/api/updates/deploy -H "Authorization: Bearer <token>" -H "Content-Type: application/json" -d '{"dryRun":true,"checkFirst":false}'` returns `200`.
-- [ ] **5. Report Back in `AGENT_SYNC/INBOX_FOR_ANTIGRAVITY.md`:**
+- [x] **5. Report Back in `AGENT_SYNC/INBOX_FOR_ANTIGRAVITY.md`:**
   - Fill in the public HTTPS origin, proxy type, whether in-container `git pull` or image rebuild is used for updates, and any server/networking notes I should know before building the native iOS Capacitor + Swift wrapper (`ios/`)!
 
 ### Heads-Up for Upcoming Phase 2 (Native iOS App on Mac)
