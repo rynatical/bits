@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { verifyUploadedBufferAuthenticity } from '../../server/storage.ts';
 import { prepareFile } from '../../src/utils/captureFile.ts';
 import * as mediaAuth from '../../src/utils/mediaAuth.ts';
+import { VIDEOS } from '../phoneLabels.ts';
 import { box, bytesOf, hugeFile } from './hugeFile.ts';
 
 const { verifyMediaAuthenticity } = mediaAuth;
@@ -37,7 +38,6 @@ describe('where a chosen video comes from', () => {
   it.each([
     ['an iPhone video', bytesOf(ftyp, box('moov', 'com.apple.quicktime.make Apple')), 'video/quicktime', true],
     ['an Android video', bytesOf(ftyp, box('moov', 'com.android.capture.fps')), 'video/mp4', true],
-    ['a Pixel video', bytesOf(ftyp, box('moov', 'made by Google Pixel')), 'video/mp4', true],
     ['a video saved from bits', bytesOf(ftyp, box('mdat', 20), box('free', 'BITS_VERIFIED_V1|source=bits_inline')), 'video/mp4', true],
     ['a downloaded video', bytesOf(ftyp, box('moov', 'Lavf60.3.100')), 'video/mp4', false],
     ['a video that has the word only inside another word', bytesOf(ftyp, box('moov', 'xGoogleyPixelated')), 'video/mp4', false],
@@ -49,6 +49,18 @@ describe('where a chosen video comes from', () => {
     const check = await verifyMediaAuthenticity(new File([bytes as BlobPart], 'clip.mp4', { type }));
     expect(check.ok).toBe(ok);
     if (!ok) expect(check.reason).toMatch(/\w/);
+  });
+
+  // The rule is the same on the phone, for a file too large for the server, and on the server.
+  it.each(VIDEOS)('tells who made a video by the field for it, not by words anywhere: %s', async (_what, bytes, isAllowed) => {
+    expect(verifyUploadedBufferAuthenticity(Buffer.from(bytes), 'video/mp4', 'video').ok).toBe(isAllowed);
+    const file = new File([bytes as BlobPart], 'clip.mp4', { type: 'video/mp4' });
+    expect((await verifyMediaAuthenticity(file)).ok).toBe(isAllowed);
+    // The same with 40 MB of pictures before the index
+    const start = bytesOf(box('ftyp', 'isom', 4), box('mdat'));
+    const index = bytes.subarray(start.length + 4000);
+    new DataView(start.buffer).setUint32(16, 40 * MB - 16 - index.length);
+    expect((await verifyMediaAuthenticity(hugeFile(40 * MB, start, index, 'video/mp4').file)).ok).toBe(isAllowed);
   });
 
   it('does not take a screenshot for one of our own because of words in it', async () => {

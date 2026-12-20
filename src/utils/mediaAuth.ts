@@ -1,6 +1,7 @@
 // Client-side authentic capture verifier + official 720p medium-light on-device downscaler
 // Checks real binary EXIF / QuickTime camera metadata OR embedded BITS_VERIFIED_V1 signature.
 
+import { Box, isPhoneCamera, isScreenRecording } from './phoneLabel';
 import { savedPictureSize } from './pictureShape';
 
 export type AuthSource = 'bits-camera' | 'phone-camera' | 'bits-draft';
@@ -28,7 +29,7 @@ const MAX_CHOSEN_BYTES = 500 * 1024 * 1024;
 /** The same kinds of video the server takes. */
 const VIDEO_TYPES = new Set(['video/mp4', 'video/quicktime', 'video/webm']);
 
-function asciiFromBuffer(buf: ArrayBuffer): string {
+function asciiFromBuffer(buf: ArrayBuffer | Uint8Array): string {
   const bytes = new Uint8Array(buf);
   let out = '';
   for (let i = 0; i < bytes.length; i++) {
@@ -71,18 +72,19 @@ async function boxesIn(file: Blob, from: number, to: number): Promise<{ name: st
 }
 
 /**
- * The descriptive part of a long video's index. The camera's mark stands there, but the tables of every
+ * The descriptive part of a video's index. The camera's mark stands there, but the tables of every
  * frame can push it far from both ends of the file.
  */
-async function describingText(file: Blob): Promise<string> {
+async function describingParts(file: Blob): Promise<Box[]> {
   const index = (await boxesIn(file, 0, file.size)).find((b) => b.name === 'moov');
-  if (!index) return '';
-  let text = '';
-  for (const part of await boxesIn(file, index.start, index.end)) {
-    if (part.name === 'trak') continue;
-    text += asciiFromBuffer(await file.slice(part.start, Math.min(part.end, part.start + 65536)).arrayBuffer());
-  }
-  return text;
+  if (!index) return [];
+  const parts = (await boxesIn(file, index.start, index.end)).filter((part) => part.name !== 'trak');
+  return Promise.all(
+    parts.map(async ({ name, start, end }) => ({
+      name,
+      content: new Uint8Array(await file.slice(start, Math.min(end, start + 65536)).arrayBuffer()),
+    }))
+  );
 }
 
 /**
@@ -103,8 +105,9 @@ export async function verifyMediaAuthenticity(file: File): Promise<MediaVerifica
   const tailText = tailSlice ? asciiFromBuffer(await tailSlice.arrayBuffer()) : '';
   let combined = headText + ' ' + tailText;
   const isVideo = file.type.startsWith('video/') || /\.(mov|mp4|m4v)$/i.test(file.name);
+  const index = isVideo ? await describingParts(file) : [];
   // Only for files the server never sees as they are: for the others both look at the same bytes.
-  if (isVideo && file.size > MAX_VIDEO_BYTES) combined += ' ' + (await describingText(file));
+  if (file.size > MAX_VIDEO_BYTES) for (const { content } of index) combined += ' ' + asciiFromBuffer(content);
 
   // 1. Reject PNG screenshots outright (iOS screenshots are PNG with no camera EXIF)
   const headBytes = new Uint8Array(headBuf);
@@ -142,10 +145,9 @@ export async function verifyMediaAuthenticity(file: File): Promise<MediaVerifica
       combined.includes('com.apple.quicktime.make') ||
       combined.includes('com.apple.quicktime.model') ||
       (combined.includes('Apple') && combined.includes('iPhone'));
-    const hasAndroidCamera =
-      combined.includes('com.android.capture') || /\b(Google|Pixel|Samsung)\b/.test(combined);
+    const hasAndroidCamera = combined.includes('com.android.capture');
 
-    if (hasAppleQtCamera || hasAndroidCamera) {
+    if (hasAppleQtCamera || hasAndroidCamera || (isPhoneCamera(index) && !isScreenRecording(combined))) {
       return { ok: true, source: 'phone-camera' };
     }
 
