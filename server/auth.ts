@@ -3,6 +3,7 @@ import type { Request, Response } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import { cancelAllInvites } from './friends.ts';
 import {
+  isNewestInUse,
   latestOf,
   mayBeOnItsWay,
   newTokenArrived,
@@ -197,7 +198,7 @@ export function replaceToken(db: DatabaseSync, tokenHash: string, oldOpens: Stil
   const next = hashSessionToken(token);
   db.prepare('UPDATE sessions SET token_hash = ? WHERE token_hash = ?').run(next, tokenHash);
   db.prepare('UPDATE push_subscriptions SET session_hash = ? WHERE session_hash = ?').run(next, tokenHash);
-  rememberReplaced(tokenHash, next, oldOpens);
+  rememberReplaced(tokenHash, next, oldOpens, SESSION_TTL_MS);
   return token;
 }
 
@@ -243,14 +244,33 @@ export function endSession(db: DatabaseSync, userId: string, tokenHash: string) 
   db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
 }
 
-/** Somebody signs out on the device in their hand. The app there keeps the note itself. */
-export function logOut(db: DatabaseSync, tokenHash: string) {
+/**
+ * Somebody signs out on the device in their hand. The app there keeps the note itself. It works with an old
+ * token too, as long as the device cannot have heard of the new one.
+ */
+export function logOut(db: DatabaseSync, req: Request) {
+  if (!isNewestInUse(hashSessionToken(extractSessionToken(req) ?? ''))) return;
+  const tokenHash = sessionHashOf(req);
   const session = db.prepare('SELECT user_id FROM sessions WHERE token_hash = ?').get(tokenHash) as
     | { user_id: string }
     | undefined;
   const ended = db.prepare('DELETE FROM push_subscriptions WHERE session_hash = ?').run(tokenHash);
   if (session && Number(ended.changes) === 0) dropPushOfUnknownDevices(db, session.user_id);
   db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+}
+
+/**
+ * For a request that is told to sign in again. When its token was replaced and nobody ever used the new one,
+ * that answer got lost. The sign-in would go on without a device, and its notifications on a phone that is signed out.
+ */
+export function endUnheardSession(db: DatabaseSync, req: Request) {
+  const old = hashSessionToken(extractSessionToken(req) ?? '');
+  const current = latestOf(old);
+  if (current === old || !isNewestInUse(old)) return;
+  const session = db.prepare('SELECT user_id FROM sessions WHERE token_hash = ?').get(current) as
+    | { user_id: string }
+    | undefined;
+  if (session) endSession(db, session.user_id, current);
 }
 
 /** Signs out every device but `keepHash`, or all of them when it is null. Returns how many. */

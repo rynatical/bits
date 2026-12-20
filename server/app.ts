@@ -12,6 +12,7 @@ import {
   describeDevice,
   endExpiredSessions,
   endSession,
+  endUnheardSession,
   extractSessionToken,
   generateRecoveryCode,
   getAuthenticatedUser,
@@ -61,7 +62,7 @@ import { asTyped, circleWithSelf, isHandleTaken, readerFor, readJson, type Reade
 import { currentPrompt, DailyPromptScheduler, isOnlyInPrompt, isPromptLockedFor } from './promptScheduler.ts';
 import { CaptionWriter } from './captions.ts';
 import { computeEndpointKey, WebPushManager } from './push.ts';
-import { latestOf, stillOpens } from './replacedTokens.ts';
+import { latestOf } from './replacedTokens.ts';
 import { MediaStorageManager, verifyUploadedBufferAuthenticity } from './storage.ts';
 import { refuseTooLong, startOf } from './textLimits.ts';
 import { GitUpdateManager, LiveEventBus } from './updates.ts';
@@ -458,6 +459,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       return;
     }
     if (!user) {
+      endUnheardSession(db, req);
       res.status(401).json({ error: 'Authentication required' });
       return;
     }
@@ -1011,8 +1013,8 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
 
   app.post('/api/auth/logout', (req, res) => {
     const token = extractSessionToken(req);
-    if (token && stillOpens(hashSessionToken(token)) === 'everything') {
-      logOut(db, sessionHashOf(req));
+    if (token) {
+      logOut(db, req);
     }
     clearSessionCookie(res, isSecureReq(req));
     res.json({ ok: true });
@@ -2253,7 +2255,11 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     res.json({ ok: true, device: result.device });
   });
 
-  app.post('/api/push/unsubscribe', requireAuth, (req: AuthedRequest, res) => {
+  app.post('/api/push/unsubscribe', requireAuthOrRetry, (req: AuthedRequest, res) => {
+    // The app turns off this phone before it signs out, which has to work with an old token too. Only the phone
+    // itself knows its endpoint, so somebody with a copy of that token can turn nothing off here.
+    const isThisPhone = typeof req.body?.endpoint === 'string' && req.body.endpoint !== '';
+    if (!isThisPhone && !getAuthenticatedUser(db, req)) return requireAuth(req, res, () => {});
     const removed = push.unsubscribe(req.user!.id, {
       id: typeof req.body?.id === 'string' ? req.body.id : undefined,
       endpoint: typeof req.body?.endpoint === 'string' ? req.body.endpoint : undefined,

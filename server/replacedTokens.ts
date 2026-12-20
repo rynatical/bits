@@ -12,12 +12,14 @@ export const RETRY_MS = 15 * 60_000;
 /** Until then the app, which may have sent it before it heard of the new one, is not told that it is signed out */
 const ON_ITS_WAY_MS = 60_000;
 
-const replaced = new Map<string, { next: string; at: number; opens: StillOpens }>();
+/** `arrived`: the new one was used, so the device has it, and whoever still comes with the old one is somebody else. */
+const replaced = new Map<string, { next: string; at: number; opens: StillOpens; arrived: boolean }>();
 
-export function rememberReplaced(hash: string, next: string, opens: StillOpens) {
-  const old = Date.now() - RETRY_MS;
-  for (const [key, r] of replaced) if (r.at < old && r.opens !== 'everything') replaced.delete(key);
-  replaced.set(hash, { next, at: Date.now(), opens });
+/** `keptMs` is how long the sign-in can last that the device may never have heard of */
+export function rememberReplaced(hash: string, next: string, opens: StillOpens, keptMs: number) {
+  const now = Date.now();
+  for (const [key, r] of replaced) if (r.at < now - (r.arrived ? RETRY_MS : keptMs)) replaced.delete(key);
+  replaced.set(hash, { next, at: now, opens, arrived: false });
 }
 
 /** The token that this device has by now, or should have. */
@@ -38,10 +40,19 @@ export function stillOpens(hash: string): StillOpens {
 
 /** The device has its new token, so the ones before it are of no use to it any more. */
 export function newTokenArrived(hash: string) {
-  for (const r of replaced.values()) if (r.opens !== 'nothing' && latestOf(r.next) === hash) r.opens = 'nothing';
+  for (const r of replaced.values()) {
+    if (!r.arrived && latestOf(r.next) === hash) Object.assign(r, { opens: 'nothing', arrived: true });
+  }
+}
+
+/** Whether a device has the newest token that anybody used. Its answers can have got lost since. */
+export function isNewestInUse(hash: string): boolean {
+  for (let r = replaced.get(hash); r; r = replaced.get(r.next)) if (r.arrived) return false;
+  return true;
 }
 
 export function mayBeOnItsWay(hash: string): boolean {
-  const r = replaced.get(hash);
-  return Boolean(r) && (stillOpens(hash) !== 'nothing' || r!.at >= Date.now() - ON_ITS_WAY_MS);
+  if (stillOpens(hash) !== 'nothing') return replaced.has(hash);
+  for (let r = replaced.get(hash); r; r = replaced.get(r.next)) if (r.at >= Date.now() - ON_ITS_WAY_MS) return true;
+  return false;
 }

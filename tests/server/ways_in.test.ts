@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { hashSessionToken, normalizeRecoveryCode, verifySecretAsync } from '../../server/auth.ts';
 import { cookiesOf, holdNext, PASSWORD, Person, World } from './world.ts';
 
 const PUSH_KEYS = {
@@ -17,6 +18,7 @@ describe("Ways into somebody's circle", () => {
     w.srv.db.prepare('DELETE FROM nfc_invites').run();
   });
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     return w.close();
   });
@@ -32,6 +34,12 @@ describe("Ways into somebody's circle", () => {
     (await w.call(who, 'get', '/api/nfc/invites').expect(200)).body.invites;
   const changePassword = (who: Person) =>
     w.call(who, 'post', '/api/auth/password').send({ currentPassword: PASSWORD, newPassword: 'A new one 1' }).expect(200);
+  const turnOnPush = (who: Person, phone: string) =>
+    w
+      .call(who, 'post', '/api/push/subscribe')
+      .send({ endpoint: `https://web.push.apple.com/${phone}`, label: phone, keys: PUSH_KEYS })
+      .expect(200);
+  const hasPush = (phone: string) => w.count('push_subscriptions', 'label = ?', phone) > 0;
   const friendsOf = async (cookies: string[]): Promise<string[]> =>
     (await w.call({ id: '', handle: '', cookies }, 'get', '/api/circle').expect(200)).body.friends
       .map((f: { handle: string }) => f.handle)
@@ -122,11 +130,6 @@ describe("Ways into somebody's circle", () => {
     ],
     ['the account is deleted', [], () => w.call({ ...w.ben }, 'post', '/api/account/delete').send({ password: PASSWORD }).expect(200)],
   ])('when %s, these still open something: %j', async (_what, stillOpen, happens) => {
-    const turnOnPush = (who: Person, phone: string) =>
-      w
-        .call(who, 'post', '/api/push/subscribe')
-        .send({ endpoint: `https://web.push.apple.com/${phone}`, label: phone, keys: PUSH_KEYS })
-        .expect(200);
     const other = await w.signInAgain(w.ben);
     await turnOnPush(w.ben, 'here');
     await turnOnPush(other, 'there');
@@ -143,13 +146,107 @@ describe("Ways into somebody's circle", () => {
       'this phone': await isSignedIn(w.ben),
       'copied cookie': await isSignedIn(copy),
       'other phone': await isSignedIn(other),
-      'push here': w.count('push_subscriptions', "label = 'here'") > 0,
-      'push there': w.count('push_subscriptions', "label = 'there'") > 0,
+      'push here': hasPush('here'),
+      'push there': hasPush('there'),
       place: (await signUp('nora', { waitlistClaimToken })).status === 201,
       invite: (await signUp('omar', { inviteCode })).status === 201,
       'recovery code': (await w.call(null, 'post', '/api/auth/recover').send(recover)).status === 200,
     };
     expect(KEYS.filter((key) => open[key])).toEqual(stillOpen);
+  });
+
+  /**
+   * The same table for a phone that changed the password and never got the answer. It still has its old cookie,
+   * which is good for sending the change again. The new cookie and the new recovery code may be in anybody's hands.
+   */
+  const LOST_KEYS = ['invite', 'place', 'lost code', 'this phone', 'lost cookie', 'other phone', 'push here', 'push there'];
+  const lostWithout = (...ended: string[]) => LOST_KEYS.filter((key) => !ended.includes(key));
+  const THIS_PHONE = ['this phone', 'lost cookie', 'push here'];
+  const NEXT = 'A new one 1';
+
+  it.each<[string, string[], (has: { other: Person; lost: Person; code: string }) => unknown]>([
+    ['nothing happens', LOST_KEYS, () => {}],
+    ['all invites are cancelled', lostWithout('invite', 'place'), ({ other }) => w.call(other, 'delete', '/api/nfc/invites').expect(200)],
+    ['a friend is removed', LOST_KEYS, ({ other }) => w.call(other, 'delete', `/api/circle/${w.cleo.id}`).expect(200)],
+    [
+      'a new recovery code is made',
+      lostWithout('lost code'),
+      ({ other }) => w.call(other, 'post', '/api/auth/recovery-code').send({ password: NEXT }).expect(200),
+    ],
+    ['this phone signs out', lostWithout(...THIS_PHONE), () => w.call({ ...w.ben }, 'post', '/api/auth/logout').expect(200)],
+    [
+      'the other phone signs this one out',
+      lostWithout(...THIS_PHONE),
+      async ({ other }) => {
+        const { sessions } = (await w.call(other, 'get', '/api/auth/sessions').expect(200)).body;
+        await w.call(other, 'delete', `/api/auth/sessions/${sessions.find((s: any) => !s.current).id}`).expect(200);
+      },
+    ],
+    [
+      'the other phone signs out all others',
+      lostWithout(...THIS_PHONE),
+      ({ other }) => w.call(other, 'delete', '/api/auth/sessions').expect(200, { ok: true, signedOut: 1 }),
+    ],
+    [
+      'the other phone signs out',
+      lostWithout('other phone', 'push there'),
+      ({ other }) => w.call({ ...other }, 'post', '/api/auth/logout').expect(200),
+    ],
+    [
+      'the other phone changes the password',
+      ['other phone', 'push there'],
+      ({ other }) =>
+        w.call(other, 'post', '/api/auth/password').send({ currentPassword: NEXT, newPassword: 'One more 1', attemptId: 'one-more-attempt' }).expect(200),
+    ],
+    [
+      'the recovery code is used',
+      [],
+      ({ code }) => w.call(null, 'post', '/api/auth/recover').send({ handle: 'ben', recoveryCode: code, newPassword: 'One more 1' }).expect(200),
+    ],
+    [
+      'the other phone deletes the account',
+      [],
+      ({ other }) => w.call(other, 'post', '/api/account/delete').send({ password: NEXT }).expect(200),
+    ],
+    ['the lost cookie turns up after all', lostWithout('this phone'), ({ lost }) => w.call(lost, 'get', '/api/live').expect(200)],
+    [
+      'the 15 minutes are over',
+      lostWithout(...THIS_PHONE),
+      () => void vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 16 * 60_000 }),
+    ],
+    ['the 30 days of the sign-ins are over', ['invite', 'place', 'lost code'], () => w.srv.db.prepare('UPDATE sessions SET expires_at = 1').run()],
+  ])('when %s after a lost answer, these still open something: %j', async (_what, stillOpen, happens) => {
+    await turnOnPush(w.ben, 'here');
+    const change = () =>
+      w
+        .call({ ...w.ben }, 'post', '/api/auth/password')
+        .send({ currentPassword: PASSWORD, newPassword: NEXT, attemptId: 'the-lost-attempt' });
+    const answer = await change().expect(200);
+    const lost = { ...w.ben, cookies: cookiesOf(answer) };
+    const code: string = answer.body.recoveryCode;
+    const login = await w.call(null, 'post', '/api/auth/login').send({ handle: 'ben', password: NEXT }).expect(200);
+    const other = { ...w.ben, cookies: cookiesOf(login) };
+    await turnOnPush(other, 'there');
+    const inviteCode = await w.invite(other);
+    const waitlistClaimToken = await waitWith(inviteCode);
+
+    await happens({ other, lost, code });
+
+    const reads = (await w.call({ ...w.ben }, 'get', '/api/auth/me')).status === 200;
+    const codeHash = (w.srv.db.prepare("SELECT recovery_code_hash AS h FROM users WHERE handle = 'ben'").get() as any)?.h;
+    const lostHash = hashSessionToken(decodeURIComponent(lost.cookies[0].match(/=([^;]+)/)![1]));
+    const open: Record<string, boolean> = {
+      'lost cookie': w.count('sessions', 'token_hash = ? AND expires_at >= ?', lostHash, String(Date.now())) > 0,
+      'lost code': await verifySecretAsync(normalizeRecoveryCode(code), codeHash),
+      'other phone': (await w.call(other, 'get', '/api/circle')).status === 200,
+      'push here': hasPush('here'),
+      'push there': hasPush('there'),
+      place: (await signUp('nora', { waitlistClaimToken })).status === 201,
+      invite: (await signUp('omar', { inviteCode })).status === 201,
+      'this phone': (await change()).status === 200,
+    };
+    expect(open['this phone']).toBe(reads); // what it may read ends together with what it may send again
+    expect(LOST_KEYS.filter((key) => open[key])).toEqual(stillOpen);
   });
 
   it('stay when another invite, or those of somebody else, end', async () => {
