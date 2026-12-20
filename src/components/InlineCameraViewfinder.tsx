@@ -416,7 +416,7 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
           heading && !recording ? 'h-64 from-black/75 via-black/60' : 'h-36 from-black/55'
         }`}
       />
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-56 bg-gradient-to-t from-black/65 via-black/35 to-transparent" />
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-72 bg-gradient-to-t from-black/75 via-black/60 to-transparent" />
 
       {!ready && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
