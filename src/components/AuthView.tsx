@@ -180,7 +180,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
               {copiedCode ? (
                 <>
                   <Check className="w-4 h-4 text-[var(--warm-accent)]" />
-                  <span>Copied — paste into your Notes app</span>
+                  <span>Copied. Paste it into your Notes app</span>
                 </>
               ) : (
                 <>

@@ -231,7 +231,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                       Push Notifications
                     </p>
                     <p className="text-[11px] text-[var(--label-secondary)]">
-                      Interactions &amp; prompts only — never post-share spam
+                      Interactions &amp; prompts only, never post-share spam
                     </p>
                   </div>
                 </div>

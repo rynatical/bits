@@ -383,7 +383,7 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
               whileTap={{ scale: 0.97 }}
               onClick={() => {
                 playSoftTap();
-                onShowToast("Original post is private — you're not in their circle");
+                onShowToast("The original post is private. You're not in their circle");
               }}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/42 backdrop-blur-md border border-white/15 text-[12px] text-white/85 max-w-full cursor-pointer"
             >
