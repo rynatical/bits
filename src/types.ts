@@ -63,6 +63,20 @@ export interface Reply {
   createdAt?: number;
 }
 
+/** A circle-visible video reply shown inline inside the original post's Comments sheet. */
+export interface VideoReplySummary {
+  id: string;
+  authorId: string;
+  mediaUrl?: string;
+  proxyDataUrl?: string;
+  videoUrl?: string;
+  durationSec?: number;
+  caption?: string;
+  mentions?: string[];
+  timestamp: string;
+  createdAt: number;
+}
+
 export type AuthSource = 'bits-camera' | 'phone-camera' | 'bits-draft';
 
 export interface VideoEditMeta {
@@ -81,6 +95,20 @@ export interface PromptVisualReply {
   videoUrl?: string;
   timestamp: string;
   createdAt?: number;
+}
+
+/** A circle-visible video reply shown inline inside the original post's Comments sheet. */
+export interface VideoReplySummary {
+  id: string;
+  authorId: string;
+  mediaUrl?: string;
+  proxyDataUrl?: string;
+  videoUrl?: string;
+  durationSec?: number;
+  caption?: string;
+  mentions?: string[];
+  timestamp: string;
+  createdAt: number;
 }
 
 export interface PromptResponse {
@@ -152,12 +180,14 @@ export interface FeedPost {
   commentCount?: number;
   /** Lazily loaded comments when the user opens the Comments Sheet */
   replies: Reply[];
+  /** Lazily loaded video replies to this post shown inside the Comments Sheet */
+  videoReplies?: VideoReplySummary[];
   commentsLoaded?: boolean;
   isOwnPost?: boolean;
 }
 
 /** A post the way the server sends it. Its comments are a request of their own, so they are never in here. */
-export type SentPost = Omit<FeedPost, 'replies' | 'commentsLoaded'>;
+export type SentPost = Omit<FeedPost, 'replies' | 'videoReplies' | 'commentsLoaded'>;
 
 export type ComposeMode = 'discussion' | 'photo' | 'video' | 'video-reply';
 

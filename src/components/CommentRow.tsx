@@ -1,9 +1,9 @@
 import React from 'react';
 import { frame, motion, useIsPresent, useReducedMotion } from 'framer-motion';
-import { MoreHorizontal } from 'lucide-react';
-import { Friend, Reply } from '../types';
+import { MoreHorizontal, Play, Video } from 'lucide-react';
+import { Friend, Reply, VideoReplySummary } from '../types';
 import { splitAtHandles } from '../utils/mentions';
-import { AudioBubble } from './AudioBubble';
+import { AudioBubble, formatAudioTime } from './AudioBubble';
 import { Avatar } from './Avatar';
 import { AutoplayGif } from './GifKeyboardDrawer';
 import { ReplyLabel } from './ReplyLabel';
@@ -175,6 +175,107 @@ const Content: React.FC<Pick<CommentRowProps, 'comment' | 'friendsMap' | 'onSele
     <p className="min-w-0 text-[14.5px] leading-5 text-[var(--label-primary)] whitespace-pre-line break-words">
       {withMentions(comment.text ?? '', friendsMap, onSelectFriend)}
     </p>
+  );
+};
+
+export interface VideoReplyRowProps {
+  videoReply: VideoReplySummary;
+  friendsMap: Record<string, Friend>;
+  onSelectFriend: (friendId: string) => void;
+  onOpenVideoReply?: (postId: string) => void;
+  onMove: () => void;
+}
+
+/** A circle-visible video reply shown inline inside the original post's Comments list. */
+export const VideoReplyRow: React.FC<VideoReplyRowProps> = ({
+  videoReply,
+  friendsMap,
+  onSelectFriend,
+  onOpenVideoReply,
+  onMove,
+}) => {
+  const author = friendsMap[videoReply.authorId];
+  if (!author) return null;
+  const poster = videoReply.mediaUrl ?? videoReply.proxyDataUrl;
+  const who = author.isYou ? 'You' : author.firstName;
+
+  return (
+    <ListRow data-row={`video-reply-${videoReply.id}`} onMove={onMove}>
+      <div className="relative isolate flex items-start gap-2.5 pb-4">
+        <button
+          type="button"
+          aria-label={`View ${author.name}`}
+          onClick={() => onSelectFriend(author.id)}
+          className="relative after:absolute after:top-0 after:left-1/2 after:size-11 after:-translate-x-1/2 shrink-0 rounded-full cursor-pointer transition-transform active:scale-90"
+        >
+          <Avatar friend={author} size="sm" />
+        </button>
+
+        <div className="relative flex-1 min-w-0">
+          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+            <button
+              type="button"
+              onClick={() => onSelectFriend(author.id)}
+              className="relative z-[1] min-w-0 text-[13.5px] leading-5 font-semibold text-[var(--label-primary)] cursor-pointer"
+            >
+              <span className="block truncate">{who}</span>
+            </button>
+            <span className="shrink-0 text-[12px] leading-5 text-[var(--label-secondary)]">
+              {videoReply.timestamp}
+            </span>
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--warm-tint)] text-[var(--warm-accent)] text-[11px] font-semibold">
+              <Video className="w-3 h-3" aria-hidden />
+              <span>Video reply</span>
+            </span>
+          </div>
+
+          <div className="mt-2">
+            <button
+              type="button"
+              data-testid={`comment-video-reply-${videoReply.id}`}
+              aria-label={`Watch video reply from ${author.isYou ? 'you' : author.firstName}`}
+              onClick={() => onOpenVideoReply?.(videoReply.id)}
+              className="group relative block w-[132px] aspect-[9/14] rounded-[16px] overflow-hidden bg-black border border-[var(--separator)] shadow-sm cursor-pointer active:scale-[0.97] transition-transform"
+            >
+              {poster ? (
+                <img
+                  src={poster}
+                  alt=""
+                  className="w-full h-full object-cover"
+                />
+              ) : videoReply.videoUrl ? (
+                <video
+                  src={videoReply.videoUrl}
+                  muted
+                  playsInline
+                  preload="metadata"
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <div className="w-full h-full bg-gradient-to-br from-neutral-800 to-neutral-950" />
+              )}
+              <div className="absolute inset-0 bg-gradient-to-t from-black/65 via-black/15 to-transparent" />
+              <span className="absolute inset-0 flex items-center justify-center">
+                <span className="w-10 h-10 rounded-full bg-black/55 backdrop-blur-md border border-white/25 text-white flex items-center justify-center shadow-md group-hover:scale-105 transition-transform">
+                  <Play className="w-4 h-4 fill-white ml-0.5" aria-hidden />
+                </span>
+              </span>
+              {videoReply.durationSec !== undefined && (
+                <span className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded-md bg-black/65 backdrop-blur-sm text-[10.5px] font-semibold text-white tabular-nums">
+                  {formatAudioTime(videoReply.durationSec)}
+                </span>
+              )}
+            </button>
+          </div>
+
+          {videoReply.caption && (
+            <p className="mt-1.5 min-w-0 text-[14px] leading-5 text-[var(--label-primary)] whitespace-pre-line break-words">
+              {withMentions(videoReply.caption, friendsMap, onSelectFriend)}
+            </p>
+          )}
+        </div>
+      </div>
+    </ListRow>
   );
 };
 

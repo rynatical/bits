@@ -133,7 +133,11 @@ export function mountDeletionRoutes(app: Express, { db, storage, bus, captions, 
 
   app.delete('/api/posts/:id', requireAuth, limitChanges, async (req: AuthedRequest, res) => {
     const id = String(req.params.id);
-    const post = db.prepare('SELECT author_id FROM posts WHERE id = ?').get(id) as { author_id: string } | undefined;
+    const post = db
+      .prepare('SELECT author_id, type, replying_to_post_id, replying_to_author_id FROM posts WHERE id = ?')
+      .get(id) as
+      | { author_id: string; type: string; replying_to_post_id: string | null; replying_to_author_id: string | null }
+      | undefined;
     if (refuse(req, res, post?.author_id, 'Post')) return;
 
     const files = [...mediaOf(db, 'posts', 'id = ?', id), ...mediaOf(db, 'comments', 'post_id = ?', id)];
@@ -142,6 +146,13 @@ export function mountDeletionRoutes(app: Express, { db, storage, bus, captions, 
       db.prepare('DELETE FROM posts WHERE id = ?').run(id); // its comments go with it
     });
     bus.publish('post.deleted', { postId: id, authorId: req.user!.id });
+    if (post!.type === 'video-reply' && post!.replying_to_post_id && post!.replying_to_author_id) {
+      bus.publish(
+        'post.comments',
+        { postId: post!.replying_to_post_id, authorId: post!.replying_to_author_id },
+        [req.user!.id]
+      );
+    }
     res.json({ ok: true });
   });
 
@@ -168,6 +179,13 @@ export function mountDeletionRoutes(app: Express, { db, storage, bus, captions, 
     if (words !== ((post![field] as string | null) || null)) {
       db.prepare(`UPDATE posts SET ${field} = ?, edited_at = ? WHERE id = ?`).run(words, Date.now(), id);
       bus.publish('post.updated', { postId: id, authorId: req.user!.id });
+      if (post!.type === 'video-reply' && post!.replying_to_post_id && post!.replying_to_author_id) {
+        bus.publish(
+          'post.comments',
+          { postId: post!.replying_to_post_id as string, authorId: post!.replying_to_author_id as string },
+          [req.user!.id]
+        );
+      }
       captions.sweep(); // a recording that is left without words gets its caption
     }
     res.json({ post: serializePost(read()!, req.user!.id) });

@@ -262,7 +262,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
               className="tap-area h-9 px-3 rounded-full bg-[var(--bg-secondary)] text-[13px] font-semibold flex items-center gap-1 cursor-pointer"
             >
               <ArrowLeft className="w-4 h-4" />
-              <span>{inviteContext ? 'Back' : 'Install Guide'}</span>
+              <span>{inviteContext ? 'Back' : 'About bits'}</span>
             </button>
           ) : (
             <div />

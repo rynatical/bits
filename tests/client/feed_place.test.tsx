@@ -93,6 +93,23 @@ describe('the first post of the day', () => {
     expect(screen.getByText('First of the day')).toBeInTheDocument();
     expect(newBits()).toBeNull();
   });
+
+  it('places yesterday evening posts below "You\'re all caught up" even when fewer than 18 hours old', async () => {
+    const now = new Date();
+    const lastNight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() - 60_000;
+    server.posts = [talk('p1', 'Late last night', { createdAt: lastNight, isOlder: false })];
+    await start();
+
+    // Slide 0 is the "You're all caught up" checkpoint, NOT yesterday's post!
+    expect(slide()).toBe(0);
+    expect(screen.getByText("You're all caught up")).toBeInTheDocument();
+    expect(screen.getByText(/Your circle is quiet today/)).toBeInTheDocument();
+
+    // Scrolling down past "You're all caught up" shows yesterday's post under Earlier
+    await scrollToSlide(1);
+    expect(screen.getByText('Late last night')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^bits/ })).toHaveTextContent('Earlier');
+  });
 });
 
 describe('refreshing the feed', () => {

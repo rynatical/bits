@@ -115,12 +115,61 @@ export function rememberWhoWasAnswered(db: DatabaseSync, commentId: string, keep
 
 export function countVisibleComments(db: DatabaseSync, postId: string, visible: Set<string>): number {
   const ids = [...visible];
-  const row = db
+  const ph = ids.map(() => '?').join(',');
+  const commentRow = db
+    .prepare(`SELECT COUNT(*) AS c FROM comments WHERE post_id = ? AND author_id IN (${ph})`)
+    .get(postId, ...ids) as { c: number };
+  const videoRow = db
     .prepare(
-      `SELECT COUNT(*) AS c FROM comments WHERE post_id = ? AND author_id IN (${ids.map(() => '?').join(',')})`
+      `SELECT COUNT(*) AS c FROM posts WHERE type = 'video-reply' AND replying_to_post_id = ? AND author_id IN (${ph})`
     )
     .get(postId, ...ids) as { c: number };
-  return row.c;
+  return commentRow.c + videoRow.c;
+}
+
+interface VideoReplyRow {
+  id: string;
+  author_id: string;
+  caption: string | null;
+  media_key: string | null;
+  media_url: string | null;
+  proxy_data_url: string | null;
+  video_key: string | null;
+  video_url: string | null;
+  duration_sec: number | null;
+  created_at: number;
+}
+
+/** Circle-visible video replies answering a post, oldest first. */
+export function listVideoReplies(db: DatabaseSync, postId: string, viewerId: string) {
+  const visible = circleWithSelf(db, viewerId);
+  const ids = [...visible];
+  const ph = ids.map(() => '?').join(',');
+  const read = wordsReaderFor(db, visible);
+  const rows = db
+    .prepare(
+      `SELECT id, author_id, caption, media_key, media_url, proxy_data_url, video_key, video_url, duration_sec, created_at
+       FROM posts
+       WHERE type = 'video-reply' AND replying_to_post_id = ? AND author_id IN (${ph})
+       ORDER BY created_at ASC, rowid ASC`
+    )
+    .all(postId, ...ids) as unknown as VideoReplyRow[];
+
+  return rows.map((r) => {
+    const words = r.caption ? read(r.caption) : undefined;
+    return {
+      id: r.id,
+      authorId: r.author_id,
+      mediaUrl: r.media_url ?? (r.media_key ? `/media/${r.media_key}` : undefined),
+      proxyDataUrl: r.proxy_data_url ?? undefined,
+      videoUrl: r.video_url ?? (r.video_key ? `/media/${r.video_key}` : undefined),
+      durationSec: r.duration_sec ?? undefined,
+      // Your own words stay as you typed them: changing them would tell you whose handle exists
+      caption: r.author_id === viewerId ? (r.caption ?? undefined) : words?.text,
+      mentions: words?.mentions ?? [],
+      createdAt: Number(r.created_at),
+    };
+  });
 }
 
 /** The comments under a post that this viewer may see, oldest first. */

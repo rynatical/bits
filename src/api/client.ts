@@ -9,6 +9,7 @@ import {
   SentPost,
   SignedInDevice,
   UpdateStatusInfo,
+  VideoReplySummary,
 } from '../types';
 import { heardFromServer, noAnswer } from '../utils/connection';
 import { getCurrentEndpoint } from '../utils/pushClient';
@@ -416,7 +417,9 @@ export const bitsApi = {
   /** Whether the server still has a photo, video or recording for you. Rejects when it can't say. */
   checkMedia: (url: string) => ask(url, ONE_BYTE, readWhetherThere),
   getComments: (postId: string) =>
-    apiFetch<{ comments: Reply[] }>(`/api/posts/${encodeURIComponent(postId)}/comments`),
+    apiFetch<{ comments: Reply[]; videoReplies?: VideoReplySummary[] }>(
+      `/api/posts/${encodeURIComponent(postId)}/comments`
+    ),
   addComment: (
     postId: string,
     body: {

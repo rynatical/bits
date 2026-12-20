@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useDragControls, useReducedMotion } from 'framer-motion';
 import { Loader2, Mic, Send, Smile, Trash2, Video, X } from 'lucide-react';
-import { Friend, Reply } from '../types';
+import { Friend, Reply, VideoReplySummary } from '../types';
 import { AudioBubble, formatAudioTime } from './AudioBubble';
 import { Avatar } from './Avatar';
 import { CommentMenu } from './CommentMenu';
-import { CommentRow, ListRow } from './CommentRow';
+import { CommentRow, ListRow, VideoReplyRow } from './CommentRow';
 import { DiscardDialog } from './DiscardDialog';
 import { CharactersLeft, LoadFailed } from './FormParts';
 import { AutoplayGif, GifKeyboardDrawer } from './GifKeyboardDrawer';
@@ -31,6 +31,7 @@ interface CommentsSheetProps {
   title?: string;
   authorFirstName: string;
   replies: Reply[];
+  videoReplies?: VideoReplySummary[];
   loading?: boolean;
   /** Why the comments could not be loaded */
   loadError?: string | null;
@@ -43,6 +44,7 @@ interface CommentsSheetProps {
   allowVideoReply?: boolean;
   onClose: () => void;
   onSelectFriend: (friendId: string) => void;
+  onOpenVideoReply?: (postId: string) => void;
   onDeleted?: (commentId: string, commentCount?: number) => void;
   onStartVideoReply?: () => void;
   onShowToast: (msg: string) => void;
@@ -65,6 +67,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
   title = 'Comments',
   authorFirstName,
   replies,
+  videoReplies = [],
   loading = false,
   loadError,
   onRetryLoad,
@@ -75,6 +78,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
   allowVideoReply = true,
   onClose,
   onSelectFriend,
+  onOpenVideoReply,
   onDeleted,
   onStartVideoReply,
   onShowToast,
@@ -93,7 +97,33 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
   );
 
   const visible = useMemo(() => replies.filter((r) => friendsMap[r.authorId]), [replies, friendsMap]);
+  const visibleVideoReplies = useMemo(
+    () => videoReplies.filter((v) => friendsMap[v.authorId]),
+    [videoReplies, friendsMap]
+  );
   const threads = useThreads(visible);
+  const totalCount = replies.length + visibleVideoReplies.length;
+  const timeline = useMemo(() => {
+    const items: Array<
+      | { kind: 'thread'; sortAt: number; order: number; thread: (typeof threads)[number] }
+      | { kind: 'video-reply'; sortAt: number; order: number; videoReply: VideoReplySummary }
+    > = [
+      ...threads.map((thread, order) => ({
+        kind: 'thread' as const,
+        sortAt: thread.comments[0]?.createdAt ?? order,
+        order,
+        thread,
+      })),
+      ...visibleVideoReplies.map((videoReply, idx) => ({
+        kind: 'video-reply' as const,
+        sortAt: videoReply.createdAt,
+        order: threads.length + idx,
+        videoReply,
+      })),
+    ];
+    items.sort((a, b) => a.sortAt - b.sortAt || a.order - b.order);
+    return items;
+  }, [threads, visibleVideoReplies]);
 
   // What was unfolded at first stays so, also when another answer comes in
   const [unfolded, setUnfolded] = useState<Record<string, boolean>>({});
@@ -214,6 +244,12 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
       onClose();
       onSelectFriend(id);
     });
+  const openVideoReply = (id: string) =>
+    leave(() => {
+      playSoftTap();
+      onClose();
+      onOpenVideoReply?.(id);
+    });
 
   const startRecording = () => {
     setShowGifDrawer(false);
@@ -326,9 +362,9 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
               ) : (
                 <h3 className={TITLE}>{title}</h3>
               )}
-              {(replies.length > 0 || (!loading && !loadError)) && (
+              {(totalCount > 0 || (!loading && !loadError)) && (
                 <span className="text-[12px] font-semibold text-[var(--label-tertiary)] tabular-nums">
-                  {replies.length}
+                  {totalCount}
                 </span>
               )}
             </div>
@@ -373,14 +409,14 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
             onScroll={remember}
             className="relative h-full overflow-y-auto no-scrollbar px-4 pt-3.5 [overflow-anchor:none]"
           >
-            {replies.length === 0 && loading ? (
+            {totalCount === 0 && loading ? (
               <div className="h-full flex flex-col items-center justify-center gap-2 text-[var(--label-secondary)]">
                 <Loader2 className="w-5 h-5 animate-spin text-[var(--warm-accent)]" />
                 <p className="text-[13px]">Loading comments…</p>
               </div>
-            ) : replies.length === 0 && loadError ? (
+            ) : totalCount === 0 && loadError ? (
               <LoadFailed message={loadError} onRetry={() => onRetryLoad?.()} />
-            ) : replies.length === 0 ? (
+            ) : totalCount === 0 ? (
               <div className="h-full flex flex-col items-center justify-center text-center px-6 py-10">
                 <p className="text-[15px] font-semibold text-[var(--label-primary)]">
                   No comments yet
@@ -390,9 +426,22 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
                 </p>
               </div>
             ) : (
-              // One flat list, so a comment can come and go without touching the ones around it
+              // One flat list, so a comment or video reply can come and go without touching the ones around it
               <AnimatePresence initial={false}>
-                {threads.flatMap(({ id, comments: [first, ...answers] }) => {
+                {timeline.flatMap((entry) => {
+                  if (entry.kind === 'video-reply') {
+                    return [
+                      <VideoReplyRow
+                        key={`vr-${entry.videoReply.id}`}
+                        videoReply={entry.videoReply}
+                        friendsMap={friendsMap}
+                        onSelectFriend={openProfile}
+                        onOpenVideoReply={openVideoReply}
+                        onMove={keep}
+                      />,
+                    ];
+                  }
+                  const { id, comments: [first, ...answers] } = entry.thread;
                   const open = isUnfolded(id);
                   return [
                     rowFor(first, false),
@@ -407,7 +456,7 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
               </AnimatePresence>
             )}
           </div>
-          {replies.length > 0 && loadError && !loading && (
+          {totalCount > 0 && loadError && !loading && (
             <div
               role="alert"
               className="absolute bottom-2 inset-x-3 z-10 flex items-center justify-between gap-3 rounded-[18px] bg-[var(--bg-card)] border border-[var(--separator)] shadow-lg pl-3.5 pr-1.5 py-1.5"

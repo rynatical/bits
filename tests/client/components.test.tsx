@@ -445,6 +445,83 @@ describe('AuthenticityModal & LandingPage', () => {
     expect(screen.getByText(/Android \(Chrome\)/i)).toBeInTheDocument();
   });
 
+  it('detects iPhone, Android, and Desktop devices in LandingPage install instructions and switches interactive mockups', async () => {
+    const originalUa = navigator.userAgent;
+    const setUa = (ua: string) =>
+      Object.defineProperty(navigator, 'userAgent', { value: ua, configurable: true });
+
+    try {
+      setUa('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1');
+      const { rerender } = render(<LandingPage accentColor="#C8F542" onGetStarted={vi.fn()} onSignIn={vi.fn()} />);
+      expect(screen.getByTestId('install-device-banner')).toHaveTextContent(/Detected: iPhone/i);
+      expect(screen.getByTestId('install-card-ios')).toHaveAttribute('data-detected', 'true');
+      expect(screen.getByTestId('install-card-android')).toHaveAttribute('data-detected', 'false');
+
+      // Interactive phone mockup tabs & live controls
+      fireEvent.click(screen.getByRole('tab', { name: 'Voice Talk' }));
+      const playVoiceBtn = await screen.findByRole('button', { name: /Play voice talk/i });
+      fireEvent.click(playVoiceBtn);
+      expect(screen.getByRole('button', { name: /Pause voice talk/i })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('tab', { name: 'Video Studio' }));
+      expect(await screen.findByText(/Brightness & Contrast/i)).toBeInTheDocument();
+
+      setUa('Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36');
+      rerender(<LandingPage accentColor="#C8F542" onGetStarted={vi.fn()} onSignIn={vi.fn()} />);
+      expect(screen.getByTestId('install-device-banner')).toHaveTextContent(/Detected: Android phone/i);
+      expect(screen.getByTestId('install-card-android')).toHaveAttribute('data-detected', 'true');
+      expect(screen.getByTestId('install-card-ios')).toHaveAttribute('data-detected', 'false');
+
+      setUa('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36');
+      rerender(<LandingPage accentColor="#C8F542" onGetStarted={vi.fn()} onSignIn={vi.fn()} />);
+      expect(screen.getByTestId('install-device-banner')).toHaveTextContent(/Viewing on a computer/i);
+      expect(screen.getByTestId('install-card-ios')).toHaveAttribute('data-detected', 'false');
+      expect(screen.getByTestId('install-card-android')).toHaveAttribute('data-detected', 'false');
+    } finally {
+      setUa(originalUa);
+    }
+  });
+
+  it('renders video replies inside CommentsSheet and opens the video reply when tapped', () => {
+    const onClose = vi.fn();
+    const onOpenVideoReply = vi.fn();
+    render(
+      <CommentsSheet
+        postId="p1"
+        outbox={testOutbox('u_ryan')}
+        authorFirstName="Maya"
+        replies={[]}
+        videoReplies={[
+          {
+            id: 'vr_1',
+            authorId: 'priya',
+            mediaUrl: '/media/vr1.jpg',
+            videoUrl: '/media/vr1.mp4',
+            durationSec: 12,
+            caption: 'Love this spot @maya!',
+            mentions: ['maya'],
+            timestamp: '4m ago',
+            createdAt: Date.now() - 240_000,
+          },
+        ]}
+        friendsMap={FRIENDS_MAP}
+        currentUserId="u_ryan"
+        onClose={onClose}
+        onSelectFriend={vi.fn()}
+        onOpenVideoReply={onOpenVideoReply}
+        onShowToast={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByText(/No comments yet/i)).toBeNull();
+    expect(screen.getByText('Video reply')).toBeInTheDocument();
+    expect(screen.getByText('0:12')).toBeInTheDocument();
+    expect(screen.getByText(/Love this spot/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('comment-video-reply-vr_1'));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onOpenVideoReply).toHaveBeenCalledWith('vr_1');
+  });
+
   it('C-P2-2: DailyPromptViewer renders Capture Now lock card even when responses array is empty', () => {
     const onOpenPromptAnswer = vi.fn();
     const onClose = vi.fn();

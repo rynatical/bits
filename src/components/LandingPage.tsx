@@ -1,6 +1,37 @@
-import React from 'react';
-import { motion } from 'framer-motion';
-import { ArrowRight, Download, Lock, Share, Shield, Smartphone, Users } from 'lucide-react';
+import React, { useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
+import {
+  ArrowDown,
+  ArrowRight,
+  BellOff,
+  Camera,
+  Check,
+  Clock,
+  CornerDownRight,
+  Download,
+  EyeOff,
+  Film,
+  KeyRound,
+  Laptop,
+  Layers,
+  Lock,
+  MessageCircle,
+  Mic,
+  MoreVertical,
+  Pause,
+  Play,
+  PlusSquare,
+  QrCode,
+  Share,
+  Shield,
+  Sliders,
+  Smartphone,
+  Sparkles,
+  Users,
+  Video,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import { BitsWordmark } from './BitsLogos';
 import { isIosDevice } from '../utils/pushClient';
 
@@ -12,10 +43,38 @@ interface LandingPageProps {
   onSignIn: () => void;
 }
 
+type MockupScreen = 'feed' | 'prompt' | 'talk' | 'studio' | 'circle';
+export type InstallDevice = 'ios' | 'android' | 'desktop';
+
+export function detectInstallDevice(): InstallDevice {
+  if (isIosDevice()) return 'ios';
+  if (typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '')) return 'android';
+  return 'desktop';
+}
+
+function isRunningStandalone(): boolean {
+  if (typeof window === 'undefined') return false;
+  const nav = navigator as Navigator & { standalone?: boolean };
+  return (
+    nav.standalone === true ||
+    (typeof window.matchMedia === 'function' && window.matchMedia('(display-mode: standalone)').matches)
+  );
+}
+
+const MOCKUP_TABS: Array<{ id: MockupScreen; label: string }> = [
+  { id: 'feed', label: 'Feed' },
+  { id: 'prompt', label: 'Daily Prompt' },
+  { id: 'talk', label: 'Voice Talk' },
+  { id: 'studio', label: 'Video Studio' },
+  { id: 'circle', label: 'Circle' },
+];
+
+const WAVE_BARS = [24, 48, 72, 36, 86, 62, 42, 92, 54, 78, 34, 68, 84, 46, 60, 30, 52, 74, 40, 26];
+
 /**
- * Mobile-first Install & Onboarding Landing Page (/welcome).
- * Explains how to install Bits on iPhone (Share -> Add to Home Screen) & Android (Install App)
- * so Web Push notifications and full-screen standalone mode work seamlessly.
+ * Full responsive product website for bits (/welcome).
+ * Explains the concept, premise, vision, and core features with interactive phone mockups,
+ * real candid photography frames, privacy principles, and iPhone/Android PWA install steps.
  */
 export const LandingPage: React.FC<LandingPageProps> = ({
   accentColor,
@@ -23,133 +82,1137 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   onGetStarted,
   onSignIn,
 }) => {
-  const ios = isIosDevice();
+  const device = detectInstallDevice();
+  const installed = isRunningStandalone();
+  const [activeMockup, setActiveMockup] = useState<MockupScreen>('feed');
+  const [feedMuted, setFeedMuted] = useState(true);
+  const [talkPlaying, setTalkPlaying] = useState(false);
+
+  const scrollToSection = (id: string) => {
+    const el = document.getElementById(id);
+    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
 
   return (
-    <div className="h-full w-full overflow-y-auto no-scrollbar bg-[var(--bg-grouped)] text-[var(--label-primary)] px-6 pt-12 pb-10 safe-top safe-bottom flex flex-col justify-between gap-8">
-      <div className="space-y-6">
-        {/* Hero Brand Lockup */}
-        <div className="space-y-3">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[var(--warm-tint)] text-[var(--warm-accent)] text-[11.5px] font-semibold">
-            <span className="w-1.5 h-1.5 rounded-full bg-current" />
-            Close friends only · Mobile web app
-          </div>
+    <div className="min-h-full w-full bg-[var(--bg-grouped)] text-[var(--label-primary)] selection:bg-[var(--warm-accent)] selection:text-[var(--warm-accent-fg)]">
+      {/* Subtle ambient glow behind hero */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-x-0 top-0 h-[520px] opacity-35"
+        style={{
+          background:
+            'radial-gradient(ellipse 68% 48% at 50% -10%, var(--warm-tint) 0%, transparent 72%)',
+        }}
+      />
 
-          <div className="pt-1">
-            <BitsWordmark fontSize={44} accentColor={accentColor} />
-          </div>
+      {/* Sticky Apple-glass top navigation */}
+      <header className="sticky top-0 z-40 border-b border-[var(--separator)] bg-[var(--glass-chrome)] backdrop-blur-xl safe-top">
+        <div className="mx-auto max-w-6xl px-5 sm:px-8 h-16 flex items-center justify-between gap-4">
+          <a
+            href="#top"
+            onClick={(e) => {
+              e.preventDefault();
+              scrollToSection('top');
+            }}
+            className="flex items-center gap-2.5 focus:outline-none"
+            aria-label="bits home"
+          >
+            <BitsWordmark fontSize={26} accentColor={accentColor} />
+          </a>
 
-          <h1 className="font-display text-[26px] font-bold leading-[1.2] tracking-[-0.03em]">
-            A calm supplement to daily life, not an app trying to steal hours of it.
-          </h1>
-          <p className="text-[14.5px] leading-relaxed text-[var(--label-secondary)]">
-            No likes, no public followers, no infinite algorithm. Connect with real friends
-            in person, catch up in two minutes, and put your phone back down.
-          </p>
-        </div>
+          <nav aria-label="Page sections" className="hidden md:flex items-center gap-7 text-[13.5px] font-medium text-[var(--label-secondary)]">
+            <button type="button" onClick={() => scrollToSection('premise')} className="hover:text-[var(--label-primary)] transition-colors cursor-pointer">
+              The Idea
+            </button>
+            <button type="button" onClick={() => scrollToSection('features')} className="hover:text-[var(--label-primary)] transition-colors cursor-pointer">
+              Features
+            </button>
+            <button type="button" onClick={() => scrollToSection('privacy')} className="hover:text-[var(--label-primary)] transition-colors cursor-pointer">
+              Privacy
+            </button>
+            <button type="button" onClick={() => scrollToSection('install')} className="hover:text-[var(--label-primary)] transition-colors cursor-pointer">
+              Get the App
+            </button>
+          </nav>
 
-        {/* How to Get the App (iPhone + Android Home Screen PWA) */}
-        <div className="ios-card rounded-[24px] p-4 space-y-3.5">
-          <div className="flex items-center gap-2 text-[13px] font-bold text-[var(--label-primary)]">
-            <Smartphone className="w-4 h-4 text-[var(--warm-accent)]" />
-            <span>How to get bits on your phone</span>
-          </div>
-
-          <div className="space-y-2.5 text-[13px] text-[var(--label-secondary)]">
-            <div
-              className={`rounded-[16px] p-3 border ${
-                ios
-                  ? 'bg-[var(--warm-tint)] border-[var(--warm-accent)]/35 text-[var(--label-primary)]'
-                  : 'bg-[var(--bg-secondary)] border-[var(--separator)]'
-              }`}
-            >
-              <div className="flex items-center gap-2 font-semibold text-[13px] text-[var(--label-primary)]">
-                <Share className="w-3.5 h-3.5 text-[var(--warm-accent)]" />
-                <span>iPhone (Safari)</span>
-              </div>
-              <p className="mt-1 leading-snug text-[12.5px] text-[var(--label-secondary)]">
-                Tap the Safari <strong>Share</strong> button at the bottom, choose{' '}
-                <strong>Add to Home Screen</strong>, then open <strong>bits</strong> from your
-                Home Screen for full screen and notifications.
-              </p>
-            </div>
-
-            <div
-              className={`rounded-[16px] p-3 border ${
-                !ios
-                  ? 'bg-[var(--warm-tint)] border-[var(--warm-accent)]/35 text-[var(--label-primary)]'
-                  : 'bg-[var(--bg-secondary)] border-[var(--separator)]'
-              }`}
-            >
-              <div className="flex items-center gap-2 font-semibold text-[13px] text-[var(--label-primary)]">
-                <Download className="w-3.5 h-3.5 text-[var(--warm-accent)]" />
-                <span>Android (Chrome)</span>
-              </div>
-              <p className="mt-1 leading-snug text-[12.5px] text-[var(--label-secondary)]">
-                Tap Chrome&apos;s menu (<strong>⋮</strong>) → <strong>Install app</strong> (or{' '}
-                <strong>Add to Home screen</strong>) for full screen and notifications.
-              </p>
-            </div>
-          </div>
-        </div>
-
-        {/* Core Pillars */}
-        <div className="grid grid-cols-3 gap-2 text-center">
-          <div className="ios-card rounded-[18px] p-3 space-y-1">
-            <Users className="w-4 h-4 text-[var(--warm-accent)] mx-auto" />
-            <p className="text-[11.5px] font-semibold">Real friends</p>
-          </div>
-          <div className="ios-card rounded-[18px] p-3 space-y-1">
-            <Lock className="w-4 h-4 text-[var(--warm-accent)] mx-auto" />
-            <p className="text-[11.5px] font-semibold">Invite only</p>
-          </div>
-          <div className="ios-card rounded-[18px] p-3 space-y-1">
-            <Shield className="w-4 h-4 text-[var(--warm-accent)] mx-auto" />
-            <p className="text-[11.5px] font-semibold">Real moments</p>
-          </div>
-        </div>
-      </div>
-
-      {/* Primary CTAs */}
-      <div className="space-y-2.5 pt-2">
-        {canCreateAccount ? (
-          <>
+          <div className="flex items-center gap-2">
+            {canCreateAccount && (
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.96 }}
+                onClick={onGetStarted}
+                className="h-9 px-4 rounded-full bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] text-[13px] font-bold flex items-center gap-1.5 cursor-pointer shadow-sm"
+              >
+                <span>Get Started</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </motion.button>
+            )}
             <motion.button
               type="button"
-              whileTap={{ scale: 0.97 }}
-              onClick={onGetStarted}
-              className="w-full h-12 rounded-full bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] text-[15px] font-bold flex items-center justify-center gap-2 cursor-pointer shadow-md"
-            >
-              <span>Create Account</span>
-              <ArrowRight className="w-4 h-4" />
-            </motion.button>
-
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.97 }}
+              whileTap={{ scale: 0.96 }}
               onClick={onSignIn}
-              className="w-full h-11 rounded-full bg-[var(--bg-secondary)] text-[var(--label-primary)] text-[14px] font-semibold cursor-pointer"
-            >
-              I already have an account · Sign In
-            </motion.button>
-          </>
-        ) : (
-          <>
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.97 }}
-              onClick={onSignIn}
-              className="w-full h-12 rounded-full bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] text-[15px] font-bold flex items-center justify-center gap-2 cursor-pointer shadow-md"
+              className={`h-9 px-4 rounded-full text-[13px] font-semibold flex items-center gap-1.5 cursor-pointer ${
+                canCreateAccount
+                  ? 'bg-[var(--bg-secondary)] text-[var(--label-primary)]'
+                  : 'bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] font-bold shadow-sm'
+              }`}
             >
               <span>Sign In</span>
-              <ArrowRight className="w-4 h-4" />
+              {!canCreateAccount && <ArrowRight className="w-3.5 h-3.5" />}
             </motion.button>
-            <p className="text-[12.5px] text-[var(--label-secondary)] text-center">
-              New here? bits is invite-only: ask a friend for their invite.
-            </p>
-          </>
-        )}
-      </div>
+          </div>
+        </div>
+      </header>
+
+      <main id="top" className="relative z-10">
+        {/* ================================================================= */}
+        {/* 1. HERO: Editorial Premise + Interactive Live iPhone Mockup       */}
+        {/* ================================================================= */}
+        <section className="mx-auto max-w-6xl px-5 sm:px-8 pt-10 pb-16 lg:pt-20 lg:pb-24">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-10 items-center">
+            {/* Left Copy Column */}
+            <div className="lg:col-span-6 space-y-6 text-left">
+              <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[var(--warm-tint)] border border-[var(--warm-accent)]/25 text-[var(--warm-accent)] text-[12px] font-semibold">
+                <span className="w-1.5 h-1.5 rounded-full bg-current" />
+                Close friends only · Mobile web app
+              </div>
+
+              <h1 className="font-display text-[36px] sm:text-[48px] lg:text-[56px] font-bold leading-[1.06] tracking-[-0.035em]">
+                A calm supplement to daily life, not an app trying to steal hours of it.
+              </h1>
+
+              <p className="text-[16px] sm:text-[18px] leading-relaxed text-[var(--label-secondary)] max-w-xl">
+                bits is a small social space for the people you actually see in real life. No likes,
+                no public follower counts, no algorithm chasing your attention. Catch up with your
+                circle in two minutes, then put your phone back down.
+              </p>
+
+              {/* Hero CTAs */}
+              <div className="flex flex-wrap items-center gap-3 pt-1">
+                {canCreateAccount ? (
+                  <>
+                    <motion.button
+                      type="button"
+                      whileTap={{ scale: 0.97 }}
+                      onClick={onGetStarted}
+                      className="h-12 px-7 rounded-full bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] text-[15px] font-bold inline-flex items-center gap-2 cursor-pointer shadow-md"
+                    >
+                      <span>Create Account</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </motion.button>
+                    <motion.button
+                      type="button"
+                      whileTap={{ scale: 0.97 }}
+                      onClick={onSignIn}
+                      className="h-12 px-6 rounded-full bg-[var(--bg-secondary)] text-[var(--label-primary)] text-[14.5px] font-semibold cursor-pointer"
+                    >
+                      I already have an account · Sign In
+                    </motion.button>
+                  </>
+                ) : (
+                  <>
+                    <motion.button
+                      type="button"
+                      whileTap={{ scale: 0.97 }}
+                      onClick={onSignIn}
+                      className="h-12 px-7 rounded-full bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] text-[15px] font-bold inline-flex items-center gap-2 cursor-pointer shadow-md"
+                    >
+                      <span>Sign In</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </motion.button>
+                    <button
+                      type="button"
+                      onClick={() => scrollToSection('install')}
+                      className="h-12 px-6 rounded-full bg-[var(--bg-secondary)] text-[var(--label-primary)] text-[14.5px] font-semibold inline-flex items-center gap-2 cursor-pointer"
+                    >
+                      <span>How to install</span>
+                      <ArrowDown className="w-4 h-4 text-[var(--warm-accent)]" />
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {!canCreateAccount && (
+                <p className="text-[13px] text-[var(--label-secondary)] flex items-center gap-2">
+                  <Lock className="w-3.5 h-3.5 text-[var(--warm-accent)] shrink-0" />
+                  <span>New here? bits is invite-only: ask a friend in person for their invite.</span>
+                </p>
+              )}
+
+              {/* Three quick proof pills */}
+              <div className="grid grid-cols-3 gap-2.5 pt-2 max-w-md">
+                <div className="ios-card rounded-[18px] p-3 text-center space-y-1">
+                  <Users className="w-4 h-4 text-[var(--warm-accent)] mx-auto" />
+                  <p className="text-[12px] font-semibold">Real friends</p>
+                </div>
+                <div className="ios-card rounded-[18px] p-3 text-center space-y-1">
+                  <Lock className="w-4 h-4 text-[var(--warm-accent)] mx-auto" />
+                  <p className="text-[12px] font-semibold">Invite only</p>
+                </div>
+                <div className="ios-card rounded-[18px] p-3 text-center space-y-1">
+                  <Shield className="w-4 h-4 text-[var(--warm-accent)] mx-auto" />
+                  <p className="text-[12px] font-semibold">Real moments</p>
+                </div>
+              </div>
+            </div>
+
+            {/* Right Column: Interactive iPhone Mockup Stage */}
+            <div className="lg:col-span-6 flex flex-col items-center gap-5">
+              {/* Interactive Screen Switcher Pills */}
+              <div
+                role="tablist"
+                aria-label="Interactive app screens"
+                className="flex flex-wrap justify-center gap-1.5 p-1.5 rounded-full bg-[var(--bg-card)] border border-[var(--separator)] shadow-sm"
+              >
+                {MOCKUP_TABS.map((tab) => {
+                  const selected = activeMockup === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      onClick={() => setActiveMockup(tab.id)}
+                      className={`px-3.5 py-1.5 rounded-full text-[12px] font-semibold transition-colors cursor-pointer ${
+                        selected
+                          ? 'bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] shadow-xs'
+                          : 'text-[var(--label-secondary)] hover:text-[var(--label-primary)]'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Realistic iPhone Hardware Frame */}
+              <div className="relative w-full max-w-[310px] sm:max-w-[330px]">
+                {/* Ambient halo behind phone */}
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -inset-6 rounded-[64px] blur-3xl opacity-30"
+                  style={{ background: 'radial-gradient(circle, var(--warm-accent) 0%, transparent 70%)' }}
+                />
+
+                <div className="relative rounded-[48px] bg-[#141417] p-[10px] shadow-[0_28px_80px_rgba(0,0,0,0.45)] ring-1 ring-white/15">
+                  <div className="relative aspect-[9/19.2] w-full rounded-[38px] overflow-hidden bg-black text-white flex flex-col">
+                    {/* Dynamic Island + Status Bar */}
+                    <div className="pointer-events-none absolute inset-x-0 top-0 z-30 px-6 pt-3 flex items-center justify-between text-[11px] font-semibold text-white/95">
+                      <span className="tabular-nums">9:41</span>
+                      <div className="w-[82px] h-[22px] rounded-full bg-black ring-1 ring-white/10" />
+                      <span className="text-[10px] tracking-tight">5G</span>
+                    </div>
+
+                    <AnimatePresence mode="wait">
+                      {activeMockup === 'feed' && (
+                        <motion.div
+                          key="screen-feed"
+                          initial={{ opacity: 0 }}
+                          animate={{ opacity: 1 }}
+                          exit={{ opacity: 0 }}
+                          transition={{ duration: 0.18 }}
+                          onClick={() => setFeedMuted((m) => !m)}
+                          data-testid="mockup-feed-screen"
+                          className="relative flex-1 flex flex-col justify-between cursor-pointer select-none"
+                        >
+                          <img
+                            src="/landing/feed-cooking.jpg"
+                            alt="Candid kitchen moment inside the bits feed"
+                            className="absolute inset-0 w-full h-full object-cover"
+                          />
+                          <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/60 via-transparent to-black/80" />
+
+                          {/* Top Floating App Chrome */}
+                          <div className="relative z-10 pt-11 px-4 space-y-3">
+                            <div className="flex items-center justify-between">
+                              <BitsWordmark fontSize={20} accentColor="#C8F542" />
+                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#C8F542] text-[#0A0A0A] text-[10.5px] font-bold tabular-nums shadow-sm">
+                                <Camera className="w-3 h-3" />
+                                07:42
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-2">
+                              <span className="w-8 h-8 rounded-full bg-gradient-to-br from-emerald-500 to-teal-700 text-[11px] font-bold flex items-center justify-center ring-1 ring-white/30">
+                                ML
+                              </span>
+                              <div className="leading-tight">
+                                <p className="text-[12.5px] font-semibold">Maya Lin</p>
+                                <p className="text-[10.5px] text-white/80">18m ago · 0:14</p>
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Interactive Tap-to-Mute Hint Pill */}
+                          <div className="relative z-10 flex justify-center">
+                            <span className="px-3 py-1.5 rounded-full bg-black/55 backdrop-blur-md border border-white/15 text-[11px] font-medium text-white/95 inline-flex items-center gap-1.5">
+                              {feedMuted ? (
+                                <>
+                                  <VolumeX className="w-3.5 h-3.5 text-[#C8F542]" />
+                                  <span>Tap screen to unmute</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Volume2 className="w-3.5 h-3.5 text-[#C8F542]" />
+                                  <span>Sound on · Hold to pause</span>
+                                </>
+                              )}
+                            </span>
+                          </div>
+
+                          {/* Bottom Caption, Scrubber, Actions, Icon Dock */}
+                          <div className="relative z-10 px-4 pb-4 space-y-2.5">
+                            <p className="text-[12px] leading-snug text-white/95">
+                              First homemade ramen broth from scratch. Worth every hour.
+                            </p>
+
+                            {/* Scrub bar */}
+                            <div className="flex items-center gap-2">
+                              <span className="w-6 h-6 rounded-full bg-white/20 flex items-center justify-center">
+                                <Pause className="w-3 h-3 fill-current" />
+                              </span>
+                              <div className="flex-1 h-1 rounded-full bg-white/30 overflow-hidden">
+                                <div className="h-full w-[58%] rounded-full bg-white" />
+                              </div>
+                              <span className="w-6 h-6 rounded-full bg-white/20 flex items-center justify-center">
+                                {feedMuted ? <VolumeX className="w-3 h-3" /> : <Volume2 className="w-3 h-3" />}
+                              </span>
+                            </div>
+
+                            {/* Hidden Comments + Video Reply */}
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="h-8 px-3 rounded-full bg-white/18 backdrop-blur-md border border-white/20 text-[11px] font-semibold inline-flex items-center gap-1.5">
+                                <MessageCircle className="w-3.5 h-3.5" />
+                                3 comments
+                              </span>
+                              <span className="h-8 px-3 rounded-full bg-white/18 backdrop-blur-md border border-white/20 text-[11px] font-semibold inline-flex items-center gap-1.5">
+                                <Video className="w-3.5 h-3.5" />
+                                Video Reply
+                              </span>
+                            </div>
+
+                            {/* Icon-only floating dock */}
+                            <div className="pt-1 flex justify-center">
+                              <div className="px-5 py-2 rounded-full bg-black/65 backdrop-blur-xl border border-white/15 flex items-center gap-7 text-white/75">
+                                <span className="w-2 h-2 rounded-full bg-[#C8F542]" />
+                                <Users className="w-4 h-4" />
+                                <span className="w-5 h-5 rounded-full bg-white/20 text-[9px] font-bold flex items-center justify-center text-white">
+                                  RY
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        </motion.div>
+                      )}
+
+                      {activeMockup === 'prompt' && (
+                        <motion.div
+                          key="screen-prompt"
+                          initial={{ opacity: 0 }}
+                          animate={{ opacity: 1 }}
+                          exit={{ opacity: 0 }}
+                          transition={{ duration: 0.18 }}
+                          className="relative flex-1 bg-[#09090b] pt-12 px-4 pb-5 flex flex-col justify-between"
+                        >
+                          <div className="space-y-3">
+                            <div className="flex items-center justify-between">
+                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#C8F542]/18 text-[#C8F542] text-[10.5px] font-bold tabular-nums">
+                                <Clock className="w-3 h-3" />
+                                08:14 remaining
+                              </span>
+                              <span className="text-[10.5px] text-white/60">10-minute window</span>
+                            </div>
+
+                            <div className="rounded-[22px] bg-[#141418] border border-white/10 p-4 space-y-2.5 text-center">
+                              <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[#C8F542]">
+                                Today&apos;s Daily Prompt
+                              </p>
+                              <h3 className="font-display text-[17px] font-bold leading-snug">
+                                What is sitting right in front of you?
+                              </h3>
+                              <p className="text-[11px] text-white/65 leading-snug">
+                                Capture a live photo or video before time runs out to unlock your
+                                friends&apos; answers.
+                              </p>
+                              <div className="pt-1">
+                                <span className="w-full h-9 rounded-full bg-[#C8F542] text-[#0A0A0A] text-[12px] font-bold inline-flex items-center justify-center gap-1.5">
+                                  <Camera className="w-3.5 h-3.5" />
+                                  Answer Now
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* 4 Friends' Candid Moments Strip */}
+                          <div className="space-y-2">
+                            <p className="text-[10.5px] font-semibold text-white/70">
+                              4 friends answered · Clears tomorrow
+                            </p>
+                            <div className="grid grid-cols-2 gap-2">
+                              {[
+                                { img: '/landing/prompt-coffee.jpg', name: 'Sam' },
+                                { img: '/landing/prompt-walk.jpg', name: 'Priya' },
+                                { img: '/landing/prompt-dog.jpg', name: 'Devon' },
+                                { img: '/landing/prompt-desk.jpg', name: 'Maya' },
+                              ].map((item) => (
+                                <div key={item.name} className="relative aspect-[4/3] rounded-[14px] overflow-hidden border border-white/10">
+                                  <img src={item.img} alt={`${item.name}'s daily prompt answer`} className="w-full h-full object-cover" />
+                                  <span className="absolute bottom-1.5 left-1.5 px-2 py-0.5 rounded-full bg-black/60 backdrop-blur-md text-[10px] font-semibold">
+                                    {item.name}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        </motion.div>
+                      )}
+
+                      {activeMockup === 'talk' && (
+                        <motion.div
+                          key="screen-talk"
+                          initial={{ opacity: 0 }}
+                          animate={{ opacity: 1 }}
+                          exit={{ opacity: 0 }}
+                          transition={{ duration: 0.18 }}
+                          className="relative flex-1 bg-[#0b0b0e] pt-12 px-4 pb-5 flex flex-col justify-between"
+                        >
+                          <div className="flex items-center gap-2">
+                            <span className="w-8 h-8 rounded-full bg-gradient-to-br from-amber-500 to-orange-700 text-[11px] font-bold flex items-center justify-center">
+                              PK
+                            </span>
+                            <div className="leading-tight">
+                              <p className="text-[12.5px] font-semibold">Priya Kapoor</p>
+                              <p className="text-[10.5px] text-white/60">32m ago · Voice Talk</p>
+                            </div>
+                          </div>
+
+                          {/* Interactive Morphing Play <-> Waveform */}
+                          <div className="flex flex-col items-center gap-4 my-auto">
+                            <button
+                              type="button"
+                              onClick={() => setTalkPlaying((p) => !p)}
+                              aria-label={talkPlaying ? 'Pause voice talk' : 'Play voice talk'}
+                              className={`transition-all duration-300 cursor-pointer flex items-center justify-center ${
+                                talkPlaying
+                                  ? 'w-full h-16 px-4 rounded-[22px] bg-[#18181d] border border-[#C8F542]/45 gap-1'
+                                  : 'w-24 h-24 rounded-full bg-[#C8F542] text-[#0A0A0A] shadow-[0_0_40px_rgba(200,245,66,0.3)]'
+                              }`}
+                            >
+                              {talkPlaying ? (
+                                WAVE_BARS.map((h, i) => (
+                                  <span
+                                    key={i}
+                                    className="flex-1 rounded-full bg-[#C8F542] transition-all"
+                                    style={{ height: `${Math.max(18, Math.round(h * 0.55))}%`, opacity: i < 11 ? 1 : 0.35 }}
+                                  />
+                                ))
+                              ) : (
+                                <Play className="w-9 h-9 fill-current translate-x-0.5" />
+                              )}
+                            </button>
+
+                            <p className="text-[11px] font-semibold text-[#C8F542]">
+                              {talkPlaying ? '0:16 / 0:28 · Tap to pause' : 'Tap to hear the morphing player'}
+                            </p>
+
+                            <p className="text-[12.5px] leading-relaxed text-white/75 text-center px-2">
+                              &ldquo;Quick thought on the way home: we should grab tacos by the park
+                              this Friday before the rain rolls in.&rdquo;
+                            </p>
+                          </div>
+
+                          <div className="flex items-center justify-between pt-2 border-t border-white/10">
+                            <span className="h-8 px-3 rounded-full bg-white/10 text-[11px] font-semibold inline-flex items-center gap-1.5">
+                              <MessageCircle className="w-3.5 h-3.5" />
+                              4 comments
+                            </span>
+                            <span className="h-8 px-3 rounded-full bg-white/10 text-[11px] font-semibold inline-flex items-center gap-1.5">
+                              <Video className="w-3.5 h-3.5" />
+                              Video Reply
+                            </span>
+                          </div>
+                        </motion.div>
+                      )}
+
+                      {activeMockup === 'studio' && (
+                        <motion.div
+                          key="screen-studio"
+                          initial={{ opacity: 0 }}
+                          animate={{ opacity: 1 }}
+                          exit={{ opacity: 0 }}
+                          transition={{ duration: 0.18 }}
+                          className="relative flex-1 bg-[#08080a] pt-11 px-3.5 pb-4 flex flex-col justify-between gap-2.5"
+                        >
+                          <div className="flex items-center justify-between px-0.5">
+                            <span className="text-[11px] text-white/70 font-medium">Back</span>
+                            <span className="text-[11.5px] font-bold">Video Studio</span>
+                            <span className="px-2.5 py-1 rounded-full bg-[#C8F542] text-[#0A0A0A] text-[10.5px] font-bold">
+                              Publish
+                            </span>
+                          </div>
+
+                          {/* Video Preview Frame */}
+                          <div className="relative flex-1 min-h-0 rounded-[18px] overflow-hidden border border-white/12">
+                            <img src="/landing/feed-vinyl.jpg" alt="Video Studio preview with text overlay" className="w-full h-full object-cover" />
+                            <div className="absolute inset-x-4 top-[38%] flex justify-center">
+                              <span className="px-3 py-1 rounded-[10px] bg-black/55 backdrop-blur-md text-[12px] font-display font-semibold">
+                                Sunday records
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* Multi-Track Mobile Timeline */}
+                          <div className="rounded-[18px] bg-[#141418] border border-white/10 p-2.5 space-y-1.5">
+                            {[
+                              { tag: 'V1', label: 'Main clip · 0:12', w: '92%', color: 'bg-[#C8F542]/85 text-[#0A0A0A]' },
+                              { tag: 'T', label: 'Sunday records', w: '58%', color: 'bg-white/20 text-white' },
+                              { tag: 'A1', label: 'Voiceover', w: '70%', color: 'bg-sky-400/30 text-sky-200' },
+                            ].map((track) => (
+                              <div key={track.tag} className="flex items-center gap-2">
+                                <span className="w-6 text-[10px] font-mono font-bold text-white/70">{track.tag}</span>
+                                <div className="flex-1 h-5 rounded-[7px] bg-white/8 overflow-hidden p-0.5">
+                                  <div
+                                    className={`h-full rounded-[5px] px-2 flex items-center text-[9.5px] font-semibold ${track.color}`}
+                                    style={{ width: track.w }}
+                                  >
+                                    {track.label}
+                                  </div>
+                                </div>
+                              </div>
+                            ))}
+                            <div className="pt-1 flex items-center justify-around text-[10px] text-white/75">
+                              <span className="inline-flex items-center gap-1"><Layers className="w-3 h-3 text-[#C8F542]" />Overlay</span>
+                              <span className="inline-flex items-center gap-1"><Mic className="w-3 h-3 text-[#C8F542]" />Voice</span>
+                              <span className="inline-flex items-center gap-1"><Sliders className="w-3 h-3 text-[#C8F542]" />Light</span>
+                            </div>
+                          </div>
+                        </motion.div>
+                      )}
+
+                      {activeMockup === 'circle' && (
+                        <motion.div
+                          key="screen-circle"
+                          initial={{ opacity: 0 }}
+                          animate={{ opacity: 1 }}
+                          exit={{ opacity: 0 }}
+                          transition={{ duration: 0.18 }}
+                          className="relative flex-1 bg-[#0a0a0d] pt-12 px-4 pb-5 flex flex-col justify-between gap-3"
+                        >
+                          <div className="space-y-3">
+                            <div className="rounded-[20px] bg-gradient-to-br from-[#16171c] to-[#1f2128] border border-white/12 p-3.5 flex items-center justify-between gap-2">
+                              <div>
+                                <span className="text-[9.5px] font-bold uppercase tracking-[0.08em] text-[#C8F542]">
+                                  In-Person Only
+                                </span>
+                                <p className="font-display text-[14px] font-bold mt-0.5">Add a Friend</p>
+                                <p className="text-[10.5px] text-white/65">Scan or tap in person. No search bar.</p>
+                              </div>
+                              <span className="w-9 h-9 rounded-[12px] bg-[#C8F542]/15 text-[#C8F542] flex items-center justify-center shrink-0">
+                                <QrCode className="w-4.5 h-4.5" />
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-2 px-3 py-2 rounded-[14px] bg-white/5 text-[10.5px] text-white/70">
+                              <EyeOff className="w-3.5 h-3.5 text-[#C8F542] shrink-0" />
+                              <span>Follower counts hidden. Mutual friends only.</span>
+                            </div>
+
+                            <div className="rounded-[18px] bg-[#141418] border border-white/10 divide-y divide-white/8">
+                              {[
+                                { initials: 'ML', name: 'Maya Lin', mutual: '3 mutual friends', grad: 'from-emerald-500 to-teal-700' },
+                                { initials: 'ST', name: 'Sam Torres', mutual: '3 mutual friends', grad: 'from-sky-500 to-indigo-700' },
+                                { initials: 'PK', name: 'Priya Kapoor', mutual: '2 mutual friends', grad: 'from-amber-500 to-orange-700' },
+                                { initials: 'DR', name: 'Devon Reid', mutual: '2 mutual friends', grad: 'from-rose-500 to-pink-700' },
+                              ].map((f) => (
+                                <div key={f.name} className="px-3 py-2.5 flex items-center gap-2.5">
+                                  <span className={`w-8 h-8 rounded-full bg-gradient-to-br ${f.grad} text-[10.5px] font-bold flex items-center justify-center shrink-0`}>
+                                    {f.initials}
+                                  </span>
+                                  <div className="min-w-0">
+                                    <p className="text-[12px] font-semibold truncate">{f.name}</p>
+                                    <p className="text-[10px] text-white/55">{f.mutual}</p>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+
+                          <p className="text-[10px] text-center text-white/45">
+                            Your Circle · 4 close friends
+                          </p>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* ================================================================= */}
+        {/* 2. THE PREMISE & VISION                                           */}
+        {/* ================================================================= */}
+        <section id="premise" className="border-t border-[var(--separator)] bg-[var(--bg-card)]/55">
+          <div className="mx-auto max-w-6xl px-5 sm:px-8 py-16 lg:py-24 space-y-12">
+            <div className="max-w-2xl space-y-3">
+              <p className="text-[12px] font-bold uppercase tracking-[0.09em] text-[var(--warm-accent)]">
+                The Premise &amp; Vision
+              </p>
+              <h2 className="font-display text-[30px] sm:text-[40px] font-bold leading-[1.12] tracking-[-0.03em]">
+                Built to be closed, not scrolled for hours.
+              </h2>
+              <p className="text-[15.5px] sm:text-[17px] leading-relaxed text-[var(--label-secondary)]">
+                Every major social app optimizes for time on screen. bits flips the goal: see a
+                few genuine moments from the people you care about, swap a quick reply, and get
+                right back to real life.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+              {[
+                {
+                  icon: Sparkles,
+                  title: 'Friction against doomscrolling',
+                  body: 'Posts advance one intentional flick at a time with subtle resistance and end at a clear "You are all caught up" screen. No bottomless strangers feed.',
+                },
+                {
+                  icon: EyeOff,
+                  title: 'Zero vanity metrics',
+                  body: 'No like buttons, no view counts, no streaks, and no public follower totals. Profiles only show mutual friends you both know in person.',
+                },
+                {
+                  icon: Camera,
+                  title: 'Real moments over recycled content',
+                  body: 'Photos and videos come straight from your camera or Bits Studio. Comments stay tucked out of sight until you open them, with official autoplaying GIFs as the only outside media.',
+                },
+              ].map((card) => (
+                <div key={card.title} className="ios-card rounded-[26px] p-6 space-y-3">
+                  <div className="w-10 h-10 rounded-[14px] bg-[var(--warm-tint)] text-[var(--warm-accent)] flex items-center justify-center">
+                    <card.icon className="w-5 h-5" />
+                  </div>
+                  <h3 className="font-display text-[19px] font-bold tracking-[-0.02em]">{card.title}</h3>
+                  <p className="text-[14px] leading-relaxed text-[var(--label-secondary)]">{card.body}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* ================================================================= */}
+        {/* 3. MAJOR FEATURES WITH VISUAL SCREENSHOT MOCKUPS                  */}
+        {/* ================================================================= */}
+        <section id="features" className="border-t border-[var(--separator)]">
+          <div className="mx-auto max-w-6xl px-5 sm:px-8 py-16 lg:py-24 space-y-20">
+            <div className="max-w-2xl space-y-3">
+              <p className="text-[12px] font-bold uppercase tracking-[0.09em] text-[var(--warm-accent)]">
+                Major Features
+              </p>
+              <h2 className="font-display text-[30px] sm:text-[40px] font-bold leading-[1.12] tracking-[-0.03em]">
+                Everything your circle needs. Nothing it does not.
+              </h2>
+            </div>
+
+            {/* Feature Row 1: Full-Screen Feed, Gestures & Video Replies */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
+              <div className="lg:col-span-5 space-y-4">
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--warm-tint)] text-[var(--warm-accent)] text-[11.5px] font-bold">
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                  Full-Screen Feed &amp; Video Replies
+                </span>
+                <h3 className="font-display text-[26px] sm:text-[32px] font-bold leading-[1.15] tracking-[-0.025em]">
+                  Every photo and video in its true shape, controlled with one thumb.
+                </h3>
+                <p className="text-[15px] leading-relaxed text-[var(--label-secondary)]">
+                  Landscape fills edge to edge, portrait fills the full height. Tap the screen to
+                  mute or unmute, press and hold to pause, and drag the scrub bar to jump anywhere
+                  in a clip.
+                </p>
+                <p className="text-[14.5px] leading-relaxed text-[var(--label-secondary)]">
+                  Want to respond with a clip of your own? Tap <strong>Video Reply</strong>. Every
+                  video reply shows up in the feed and inside the original post&apos;s{' '}
+                  <strong>Comments</strong> drawer for friends in your circle. Mutual friends can
+                  jump straight to the original post, while anyone outside their circle stays
+                  private as <strong>&ldquo;video reply to someone.&rdquo;</strong>
+                </p>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {['Tap screen to mute', 'Hold to pause', 'Drag to scrub', 'Private Video Replies'].map((chip) => (
+                    <span
+                      key={chip}
+                      className="px-3 py-1 rounded-full bg-[var(--bg-secondary)] text-[12px] font-semibold text-[var(--label-primary)]"
+                    >
+                      {chip}
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              {/* Dual Phone Screenshot Visual */}
+              <div className="lg:col-span-7 grid grid-cols-2 gap-4 sm:gap-6">
+                <div className="rounded-[28px] bg-[#141417] p-2 shadow-xl ring-1 ring-white/10">
+                  <div className="relative aspect-[9/15] rounded-[22px] overflow-hidden bg-black text-white">
+                    <img src="/landing/feed-vinyl.jpg" alt="Video post with tactile scrub bar in bits" className="w-full h-full object-cover" />
+                    <div className="absolute inset-0 bg-gradient-to-b from-black/50 via-transparent to-black/80" />
+                    <div className="absolute top-3 left-3 right-3 flex items-center gap-2">
+                      <span className="w-7 h-7 rounded-full bg-gradient-to-br from-sky-500 to-indigo-700 text-[10px] font-bold flex items-center justify-center">
+                        ST
+                      </span>
+                      <div className="leading-tight">
+                        <p className="text-[11.5px] font-semibold">Sam Torres</p>
+                        <p className="text-[10px] text-white/75">24m ago · 0:18</p>
+                      </div>
+                    </div>
+                    <div className="absolute bottom-3 inset-x-3 space-y-2">
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-black/55 backdrop-blur-md border border-white/15 text-[10px] font-medium">
+                        <CornerDownRight className="w-3 h-3 text-[#C8F542]" />
+                        Video reply to Maya
+                      </span>
+                      <div className="h-1.5 rounded-full bg-white/25 overflow-hidden">
+                        <div className="h-full w-2/3 rounded-full bg-[#C8F542]" />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="rounded-[28px] bg-[#141417] p-2 shadow-xl ring-1 ring-white/10 translate-y-4">
+                  <div className="relative aspect-[9/15] rounded-[22px] overflow-hidden bg-black text-white">
+                    <img src="/landing/feed-cooking.jpg" alt="Hold to pause view in the bits feed" className="w-full h-full object-cover" />
+                    <div className="absolute inset-0 bg-gradient-to-b from-black/55 via-transparent to-black/75" />
+                    <div className="absolute top-3 left-1/2 -translate-x-1/2 px-2.5 py-1 rounded-full bg-black/60 backdrop-blur-md border border-white/15 text-[10px] font-semibold inline-flex items-center gap-1">
+                      <Pause className="w-2.5 h-2.5 fill-current" />
+                      Paused
+                    </div>
+                    <div className="absolute bottom-3 inset-x-3 space-y-2">
+                      <p className="text-[11px] text-white/90 leading-snug">
+                        Sunday night ramen broth finally hit the spot.
+                      </p>
+                      <div className="flex items-center justify-between text-[10px] font-semibold">
+                        <span className="px-2.5 py-1 rounded-full bg-white/15">3 comments</span>
+                        <span className="px-2.5 py-1 rounded-full bg-white/15">Video Reply</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Feature Row 2: The Random 10-Minute Daily Prompt */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
+              <div className="lg:col-span-7 order-2 lg:order-1 grid grid-cols-2 gap-3.5 sm:gap-4">
+                {[
+                  { img: '/landing/prompt-coffee.jpg', name: 'Sam', time: '2m after ping' },
+                  { img: '/landing/prompt-walk.jpg', name: 'Priya', time: '4m after ping' },
+                  { img: '/landing/prompt-dog.jpg', name: 'Devon', time: '6m after ping' },
+                  { img: '/landing/prompt-desk.jpg', name: 'Maya', time: '8m after ping' },
+                ].map((shot) => (
+                  <div key={shot.name} className="relative aspect-[4/3] rounded-[22px] overflow-hidden border border-[var(--separator)] shadow-md bg-black text-white">
+                    <img src={shot.img} alt={`${shot.name} daily prompt photo`} className="w-full h-full object-cover" />
+                    <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-black/80 to-transparent flex items-end justify-between">
+                      <span className="text-[12.5px] font-bold">{shot.name}</span>
+                      <span className="text-[10.5px] text-white/80">{shot.time}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="lg:col-span-5 order-1 lg:order-2 space-y-4">
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--warm-tint)] text-[var(--warm-accent)] text-[11.5px] font-bold">
+                  <Clock className="w-3.5 h-3.5" />
+                  Random 10-Minute Daily Prompt
+                </span>
+                <h3 className="font-display text-[26px] sm:text-[32px] font-bold leading-[1.15] tracking-[-0.025em]">
+                  One surprise question a day. Ten minutes to answer. If it is over, it is over.
+                </h3>
+                <p className="text-[15px] leading-relaxed text-[var(--label-secondary)]">
+                  Instead of 24-hour stories, bits pings your circle at a random moment outside
+                  weekday work hours: <em>&ldquo;Time to share a bit of yourself.&rdquo;</em> You
+                  only see the question once you open the app.
+                </p>
+                <ul className="space-y-2 text-[14px] text-[var(--label-secondary)]">
+                  <li className="flex items-start gap-2">
+                    <Check className="w-4 h-4 text-[var(--warm-accent)] shrink-0 mt-0.5" />
+                    <span>Live camera photo or video only, never added to your permanent profile.</span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <Check className="w-4 h-4 text-[var(--warm-accent)] shrink-0 mt-0.5" />
+                    <span>No posting late: missed the window? You can still see friends&apos; answers and react with a photo or video.</span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <Check className="w-4 h-4 text-[var(--warm-accent)] shrink-0 mt-0.5" />
+                    <span>Every answer and reaction clears automatically when the next prompt arrives.</span>
+                  </li>
+                </ul>
+              </div>
+            </div>
+
+            {/* Feature Row 3: Voice Talk, Hidden Comments & Mobile Video Studio */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              <div className="ios-card rounded-[28px] p-6 sm:p-8 space-y-4 flex flex-col justify-between">
+                <div className="space-y-3">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--warm-tint)] text-[var(--warm-accent)] text-[11.5px] font-bold">
+                    <Mic className="w-3.5 h-3.5" />
+                    Talk &amp; Hidden Comments
+                  </span>
+                  <h3 className="font-display text-[24px] font-bold tracking-[-0.025em]">
+                    Text, 60-second voice memos, and tucked-away conversations.
+                  </h3>
+                  <p className="text-[14.5px] leading-relaxed text-[var(--label-secondary)]">
+                    Start a Talk with words, a voice note, or both. Voice-only Talks feature a
+                    tactile play button that flattens into a scrubbable waveform with automatic
+                    captions underneath. Comments stay hidden inside an 80% drawer with nested
+                    replies, @mentions, voice comments, and official autoplaying GIFs.
+                  </p>
+                </div>
+
+                {/* Mini Comments Preview Card */}
+                <div className="rounded-[20px] bg-[var(--bg-secondary)] p-4 space-y-2.5 text-[13px]">
+                  <div className="flex items-start gap-2.5">
+                    <span className="w-7 h-7 rounded-full bg-emerald-600 text-white text-[10px] font-bold flex items-center justify-center shrink-0">
+                      ML
+                    </span>
+                    <div className="min-w-0">
+                      <p className="font-semibold text-[12.5px]">Maya Lin <span className="font-normal text-[var(--label-tertiary)]">· 6m</span></p>
+                      <p className="text-[var(--label-secondary)]">Count me in for Friday! Bringing @sam too.</p>
+                    </div>
+                  </div>
+                  <div className="pl-9 flex items-start gap-2">
+                    <span className="w-6 h-6 rounded-full bg-sky-600 text-white text-[9.5px] font-bold flex items-center justify-center shrink-0">
+                      ST
+                    </span>
+                    <p className="text-[12.5px] text-[var(--label-secondary)]">
+                      <strong className="text-[var(--label-primary)]">Sam Torres</strong> See you at 6:30!
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="ios-card rounded-[28px] p-6 sm:p-8 space-y-4 flex flex-col justify-between">
+                <div className="space-y-3">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--warm-tint)] text-[var(--warm-accent)] text-[11.5px] font-bold">
+                    <Film className="w-3.5 h-3.5" />
+                    On-Device Video Studio
+                  </span>
+                  <h3 className="font-display text-[24px] font-bold tracking-[-0.025em]">
+                    Simple touch editing, processed right on your phone.
+                  </h3>
+                  <p className="text-[14.5px] leading-relaxed text-[var(--label-secondary)]">
+                    Trim clips with your thumb, layer a second clip or photo, add a clean text
+                    overlay, and record a voiceover that follows the timeline. Only brightness and
+                    contrast sliders: no over-engineered filters. Export to your device or publish
+                    straight to your circle.
+                  </p>
+                </div>
+
+                {/* Mini Timeline Visual */}
+                <div className="rounded-[20px] bg-[var(--bg-secondary)] p-4 space-y-2">
+                  <div className="flex items-center justify-between text-[11.5px] font-semibold text-[var(--label-secondary)]">
+                    <span>Multi-track mobile timeline</span>
+                    <span className="text-[var(--warm-accent)]">Processed on device</span>
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className="h-6 rounded-[8px] bg-[var(--warm-accent)]/85 text-[var(--warm-accent-fg)] px-2.5 flex items-center text-[11px] font-bold w-[90%]">
+                      V1 · Camera Clip (trimmed)
+                    </div>
+                    <div className="h-6 rounded-[8px] bg-[var(--bg-card)] border border-[var(--separator)] px-2.5 flex items-center text-[11px] font-semibold w-[64%]">
+                      T · Text Overlay + Brightness &amp; Contrast
+                    </div>
+                    <div className="h-6 rounded-[8px] bg-[var(--warm-tint)] text-[var(--warm-accent)] px-2.5 flex items-center text-[11px] font-semibold w-[74%]">
+                      A1 · Voiceover Track
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* ================================================================= */}
+        {/* 4. PRIVACY & ARCHITECTURE BENTO                                   */}
+        {/* ================================================================= */}
+        <section id="privacy" className="border-t border-[var(--separator)] bg-[var(--bg-card)]/55">
+          <div className="mx-auto max-w-6xl px-5 sm:px-8 py-16 lg:py-24 space-y-10">
+            <div className="max-w-2xl space-y-3">
+              <p className="text-[12px] font-bold uppercase tracking-[0.09em] text-[var(--warm-accent)]">
+                Privacy &amp; Respect
+              </p>
+              <h2 className="font-display text-[30px] sm:text-[40px] font-bold leading-[1.12] tracking-[-0.03em]">
+                Private by design, down to the database.
+              </h2>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              {[
+                {
+                  icon: KeyRound,
+                  title: 'No email or phone number',
+                  text: 'Sign up with a handle and password. Save a one-time Recovery Code in Notes to reset your password anytime.',
+                },
+                {
+                  icon: Shield,
+                  title: 'Circle-locked media',
+                  text: 'Every photo, video, and voice memo is authenticated and restricted strictly to your mutual friends.',
+                },
+                {
+                  icon: BellOff,
+                  title: 'Quiet notifications',
+                  text: 'Only direct replies, @mentions, video replies, new friends, and the Daily Prompt. Per-friend post switches are optional.',
+                },
+                {
+                  icon: Lock,
+                  title: 'Clean deletions',
+                  text: 'Delete a post, comment, or your entire account and its files and words are scrubbed instead of kept around.',
+                },
+              ].map((item) => (
+                <div key={item.title} className="ios-card rounded-[24px] p-5 space-y-2.5">
+                  <div className="w-9 h-9 rounded-[12px] bg-[var(--warm-tint)] text-[var(--warm-accent)] flex items-center justify-center">
+                    <item.icon className="w-4.5 h-4.5" />
+                  </div>
+                  <h3 className="font-display text-[16.5px] font-bold">{item.title}</h3>
+                  <p className="text-[13.5px] leading-relaxed text-[var(--label-secondary)]">{item.text}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* ================================================================= */}
+        {/* 5. HOW TO GET BITS ON YOUR PHONE (Auto-Detected iPhone / Android) */}
+        {/* ================================================================= */}
+        <section id="install" className="border-t border-[var(--separator)]">
+          <div className="mx-auto max-w-4xl px-5 sm:px-8 py-16 lg:py-24 space-y-8">
+            <div className="text-center space-y-3 max-w-xl mx-auto">
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--warm-tint)] text-[var(--warm-accent)] text-[12px] font-bold">
+                <Smartphone className="w-3.5 h-3.5" />
+                Mobile-First Web App
+              </span>
+              <h2 className="font-display text-[30px] sm:text-[38px] font-bold tracking-[-0.03em]">
+                How to get bits on your phone
+              </h2>
+              <p className="text-[15px] text-[var(--label-secondary)] leading-relaxed">
+                Install bits directly to your Home Screen for full-screen video, instant camera
+                capture, and push notifications.
+              </p>
+            </div>
+
+            {/* Live Device Detection Banner */}
+            <div
+              data-testid="install-device-banner"
+              className="ios-card rounded-[22px] p-4 sm:p-5 border border-[var(--warm-accent)]/35 bg-[var(--warm-tint)] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3"
+            >
+              <div className="flex items-start gap-3">
+                <span className="w-10 h-10 rounded-[14px] bg-[var(--bg-card)] text-[var(--warm-accent)] flex items-center justify-center shrink-0 shadow-2xs">
+                  {device === 'desktop' ? (
+                    <Laptop className="w-5 h-5" />
+                  ) : (
+                    <Smartphone className="w-5 h-5" />
+                  )}
+                </span>
+                <div className="space-y-0.5">
+                  <p className="text-[14px] font-bold text-[var(--label-primary)]">
+                    {installed
+                      ? 'Already installed on your Home Screen'
+                      : device === 'ios'
+                        ? 'Detected: iPhone'
+                        : device === 'android'
+                          ? 'Detected: Android phone'
+                          : 'Viewing on a computer'}
+                  </p>
+                  <p className="text-[13px] text-[var(--label-secondary)] leading-snug">
+                    {installed
+                      ? 'You are running bits as a full-screen web app. Sign in below whenever you are ready.'
+                      : device === 'ios'
+                        ? 'Follow the Safari steps highlighted below to add bits to your Home Screen and enable iOS notifications.'
+                        : device === 'android'
+                          ? 'Follow the Chrome steps highlighted below to install bits to your Home Screen and enable notifications.'
+                          : 'bits is built strictly for phones. Open this page in Safari on iPhone or Chrome on Android, then follow the steps below.'}
+                  </p>
+                </div>
+              </div>
+              <span className="shrink-0 px-3 py-1 rounded-full bg-[var(--bg-card)] text-[var(--warm-accent)] text-[11.5px] font-bold border border-[var(--warm-accent)]/25">
+                {installed
+                  ? 'Ready'
+                  : device === 'ios'
+                    ? 'iPhone guide'
+                    : device === 'android'
+                      ? 'Android guide'
+                      : 'Phone required'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {/* iPhone (Safari) Card */}
+              <div
+                data-testid="install-card-ios"
+                data-detected={device === 'ios' ? 'true' : 'false'}
+                className={`ios-card rounded-[24px] p-6 space-y-4 border transition-colors ${
+                  device === 'ios'
+                    ? 'order-first border-[var(--warm-accent)]/55 bg-[var(--warm-tint)] shadow-md'
+                    : 'border-[var(--separator)]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 font-display font-bold text-[17px] text-[var(--label-primary)]">
+                    <span className="w-9 h-9 rounded-[12px] bg-[var(--bg-card)] text-[var(--warm-accent)] flex items-center justify-center shadow-2xs">
+                      <Share className="w-4.5 h-4.5" />
+                    </span>
+                    <span>iPhone (Safari)</span>
+                  </div>
+                  {device === 'ios' && (
+                    <span className="px-2.5 py-0.5 rounded-full bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] text-[11px] font-bold">
+                      Your device
+                    </span>
+                  )}
+                </div>
+                <ol className="space-y-2.5 text-[13.5px] text-[var(--label-secondary)] leading-relaxed">
+                  <li className="flex items-start gap-2.5">
+                    <span className="w-5 h-5 rounded-full bg-[var(--bg-card)] border border-[var(--separator)] text-[11px] font-bold text-[var(--label-primary)] flex items-center justify-center shrink-0 mt-0.5">
+                      1
+                    </span>
+                    <span>
+                      Open <strong>bits</strong> in <strong>Safari</strong> (iOS requires Safari for
+                      Home Screen web apps and notifications).
+                    </span>
+                  </li>
+                  <li className="flex items-start gap-2.5">
+                    <span className="w-5 h-5 rounded-full bg-[var(--bg-card)] border border-[var(--separator)] text-[11px] font-bold text-[var(--label-primary)] flex items-center justify-center shrink-0 mt-0.5">
+                      2
+                    </span>
+                    <span>
+                      Tap the <Share className="inline w-3.5 h-3.5 text-[var(--warm-accent)] -mt-0.5" />{' '}
+                      <strong>Share</strong> button at the bottom of Safari.
+                    </span>
+                  </li>
+                  <li className="flex items-start gap-2.5">
+                    <span className="w-5 h-5 rounded-full bg-[var(--bg-card)] border border-[var(--separator)] text-[11px] font-bold text-[var(--label-primary)] flex items-center justify-center shrink-0 mt-0.5">
+                      3
+                    </span>
+                    <span>
+                      Scroll down, tap <PlusSquare className="inline w-3.5 h-3.5 text-[var(--warm-accent)] -mt-0.5" />{' '}
+                      <strong>Add to Home Screen</strong>, then open <strong>bits</strong> from your
+                      Home Screen.
+                    </span>
+                  </li>
+                </ol>
+              </div>
+
+              {/* Android (Chrome) Card */}
+              <div
+                data-testid="install-card-android"
+                data-detected={device === 'android' ? 'true' : 'false'}
+                className={`ios-card rounded-[24px] p-6 space-y-4 border transition-colors ${
+                  device === 'android'
+                    ? 'order-first border-[var(--warm-accent)]/55 bg-[var(--warm-tint)] shadow-md'
+                    : 'border-[var(--separator)]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 font-display font-bold text-[17px] text-[var(--label-primary)]">
+                    <span className="w-9 h-9 rounded-[12px] bg-[var(--bg-card)] text-[var(--warm-accent)] flex items-center justify-center shadow-2xs">
+                      <Download className="w-4.5 h-4.5" />
+                    </span>
+                    <span>Android (Chrome)</span>
+                  </div>
+                  {device === 'android' && (
+                    <span className="px-2.5 py-0.5 rounded-full bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] text-[11px] font-bold">
+                      Your device
+                    </span>
+                  )}
+                </div>
+                <ol className="space-y-2.5 text-[13.5px] text-[var(--label-secondary)] leading-relaxed">
+                  <li className="flex items-start gap-2.5">
+                    <span className="w-5 h-5 rounded-full bg-[var(--bg-card)] border border-[var(--separator)] text-[11px] font-bold text-[var(--label-primary)] flex items-center justify-center shrink-0 mt-0.5">
+                      1
+                    </span>
+                    <span>
+                      Open <strong>bits</strong> in <strong>Chrome</strong> on your Android phone.
+                    </span>
+                  </li>
+                  <li className="flex items-start gap-2.5">
+                    <span className="w-5 h-5 rounded-full bg-[var(--bg-card)] border border-[var(--separator)] text-[11px] font-bold text-[var(--label-primary)] flex items-center justify-center shrink-0 mt-0.5">
+                      2
+                    </span>
+                    <span>
+                      Tap Chrome&apos;s menu button (
+                      <MoreVertical className="inline w-3.5 h-3.5 text-[var(--warm-accent)] -mt-0.5" />
+                      ) in the top right corner.
+                    </span>
+                  </li>
+                  <li className="flex items-start gap-2.5">
+                    <span className="w-5 h-5 rounded-full bg-[var(--bg-card)] border border-[var(--separator)] text-[11px] font-bold text-[var(--label-primary)] flex items-center justify-center shrink-0 mt-0.5">
+                      3
+                    </span>
+                    <span>
+                      Tap <strong>Install app</strong> (or <strong>Add to Home screen</strong>),
+                      then launch <strong>bits</strong> from your Home Screen.
+                    </span>
+                  </li>
+                </ol>
+              </div>
+            </div>
+
+            {/* Final CTA Banner */}
+            <div className="ios-card rounded-[30px] p-7 sm:p-10 text-center space-y-5">
+              <div className="flex justify-center">
+                <BitsWordmark fontSize={36} accentColor={accentColor} />
+              </div>
+              <p className="text-[15px] text-[var(--label-secondary)] max-w-md mx-auto">
+                Ready to check in with your circle?
+              </p>
+
+              <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
+                {canCreateAccount ? (
+                  <>
+                    <motion.button
+                      type="button"
+                      whileTap={{ scale: 0.97 }}
+                      onClick={onGetStarted}
+                      className="w-full sm:w-auto h-12 px-8 rounded-full bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] text-[15px] font-bold inline-flex items-center justify-center gap-2 cursor-pointer shadow-md"
+                    >
+                      <span>Join bits</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </motion.button>
+                    <motion.button
+                      type="button"
+                      whileTap={{ scale: 0.97 }}
+                      onClick={onSignIn}
+                      className="w-full sm:w-auto h-12 px-7 rounded-full bg-[var(--bg-secondary)] text-[var(--label-primary)] text-[14.5px] font-semibold cursor-pointer"
+                    >
+                      Sign In
+                    </motion.button>
+                  </>
+                ) : (
+                  <motion.button
+                    type="button"
+                    whileTap={{ scale: 0.97 }}
+                    onClick={onSignIn}
+                    className="w-full sm:w-auto h-12 px-8 rounded-full bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] text-[15px] font-bold inline-flex items-center justify-center gap-2 cursor-pointer shadow-md"
+                  >
+                    <span>Sign In to bits</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </motion.button>
+                )}
+              </div>
+
+              {!canCreateAccount && (
+                <p className="text-[12.5px] text-[var(--label-tertiary)]">
+                  Need an invite? Ask a friend in person for their invite link or QR code.
+                </p>
+              )}
+            </div>
+          </div>
+        </section>
+      </main>
+
+      {/* Minimal Footer */}
+      <footer className="border-t border-[var(--separator)] py-8 px-5 sm:px-8 safe-bottom">
+        <div className="mx-auto max-w-6xl flex flex-col sm:flex-row items-center justify-between gap-3 text-[12.5px] text-[var(--label-tertiary)]">
+          <div className="flex items-center gap-3">
+            <BitsWordmark fontSize={18} accentColor={accentColor} />
+            <span>A calm supplement to daily life.</span>
+          </div>
+          <span>Close friends · Mobile web app · Zero ads</span>
+        </div>
+      </footer>
     </div>
   );
 };

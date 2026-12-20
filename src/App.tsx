@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AnimatePresence, motion } from 'framer-motion';
+import { AnimatePresence, motion, MotionConfig } from 'framer-motion';
 import {
   ArrowUp,
   Camera,
@@ -83,7 +83,7 @@ import { CommentOutbox, useNotice } from './utils/commentOutbox';
 import { clearDrafts, getDraft, openDrafts } from './utils/drafts';
 import { clearPostDraft, hasPostDraft, postDraftSlot } from './utils/postDrafts';
 import { withoutComments } from './utils/sentPost';
-import { freshPosts, freshPrompt } from './utils/timeLabels';
+import { freshPosts, freshPrompt, isPostOlder } from './utils/timeLabels';
 import { keepTrying, Trying, useTrying } from './utils/tryAgain';
 import { uploadLocalMediaIfNeeded } from './utils/uploadMedia';
 import { useRefresh } from './utils/useRefresh';
@@ -412,7 +412,9 @@ export function App() {
     const known = new Map(postsRef.current.map((p) => [p.id, p]));
     const newest = page.posts.map((p) => ({
       ...p,
+      isOlder: isPostOlder(p),
       replies: known.get(p.id)?.replies ?? [],
+      videoReplies: known.get(p.id)?.videoReplies ?? [],
       commentsLoaded: known.get(p.id)?.commentsLoaded ?? false,
     }));
     if (page.hasMore && page.posts.some((p) => known.has(p.id))) {
@@ -430,7 +432,7 @@ export function App() {
   const checkForNewBits = useCallback(async () => {
     const page = await bitsApi.getFeed(null, FEED_PAGE);
     const known = new Set(postsRef.current.map((p) => p.id));
-    const looksAtEmptyDay = prevSlideRef.current === 0 && !postsRef.current.some((p) => !p.isOlder);
+    const looksAtEmptyDay = prevSlideRef.current === 0 && !postsRef.current.some((p) => !isPostOlder(p));
     if (looksAtEmptyDay || page.posts.every((p) => known.has(p.id))) {
       applyNewestPage(page);
     } else {
@@ -468,7 +470,9 @@ export function App() {
       }
       changePost(id, (p) => ({
         ...post,
+        isOlder: isPostOlder(post),
         replies: open?.comments ?? p.replies,
+        videoReplies: open ? (open.videoReplies ?? []) : p.videoReplies,
         commentsLoaded: open ? true : p.commentsLoaded,
       }));
     },
@@ -725,9 +729,12 @@ export function App() {
     const ask = () => void (asking = keepTrying(poll, { shortestMs: 5000 }));
     ask();
 
-    // Coming back to the app after a while: catch up right away, comment counts included
+    // Coming back to the app after a while: re-check today's cutoff immediately, then catch up from server
     const onVisible = () => {
-      if (document.visibilityState !== 'visible' || Date.now() - lastRefreshRef.current < 20_000) return;
+      if (document.visibilityState !== 'visible') return;
+      setPosts(freshPosts);
+      setDailyPrompt(freshPrompt);
+      if (Date.now() - lastRefreshRef.current < 20_000) return;
       refreshAll(currentUser).catch(() => {});
     };
     document.addEventListener('visibilitychange', onVisible);
@@ -762,8 +769,8 @@ export function App() {
   friendsMapRef.current = friendsMap;
 
   const you = currentUser ? friendsMap[currentUser.id] ?? apiUserToFriend(currentUser, true) : null;
-  const todayPosts = useMemo(() => posts.filter((p) => !p.isOlder), [posts]);
-  const olderPosts = useMemo(() => posts.filter((p) => p.isOlder), [posts]);
+  const todayPosts = useMemo(() => posts.filter((p) => !isPostOlder(p)), [posts]);
+  const olderPosts = useMemo(() => posts.filter((p) => isPostOlder(p)), [posts]);
 
   // Feed slides: [Today's bits] -> ["You're all caught up" checkpoint] -> [Older posts]
   const caughtUpSlideIdx = todayPosts.length;
@@ -965,12 +972,14 @@ export function App() {
       bitsApi.markActivityRead({ postId: post.id }).then((res) => setUnread(res.unread), () => {});
     }
     try {
-      const { comments } = await bitsApi.getComments(post.id);
+      const { comments, videoReplies } = await bitsApi.getComments(post.id);
       outbox.saw(post.id, comments);
+      const nextVideoReplies = videoReplies ?? [];
       changePost(post.id, (p) => ({
         ...p,
         replies: comments,
-        commentCount: comments.length,
+        videoReplies: nextVideoReplies,
+        commentCount: comments.length + nextVideoReplies.length,
         commentsLoaded: true,
       }));
     } catch (err) {
@@ -984,13 +993,23 @@ export function App() {
   }, [changePost, outbox, removePost, showToast]);
 
   outbox.events = {
-    listed: (postId, comments) =>
-      changePost(postId, (p) => ({ ...p, replies: comments, commentCount: comments.length, commentsLoaded: true })),
+    listed: (postId, comments, videoReplies) =>
+      changePost(postId, (p) => {
+        const nextVideoReplies = videoReplies ?? p.videoReplies ?? [];
+        return {
+          ...p,
+          replies: comments,
+          videoReplies: nextVideoReplies,
+          commentCount: comments.length + nextVideoReplies.length,
+          commentsLoaded: true,
+        };
+      }),
     posted: (postId, comment, { name, standsAlone }) => {
       changePost(postId, (p) => {
         if (!p.commentsLoaded || p.replies.some((r) => r.id === comment.id)) return p; // the live update was faster
         const replies = [...p.replies, comment];
-        return { ...p, replies, commentCount: Math.max(p.commentCount ?? 0, replies.length) };
+        const vrCount = p.videoReplies?.length ?? 0;
+        return { ...p, replies, commentCount: Math.max(p.commentCount ?? 0, replies.length + vrCount) };
       });
       if (standsAlone) showToast('The comment you answered was just deleted, so yours stands on its own.');
       else if (commentsPostId !== postId) showToast(`Your ${name} is posted`);
@@ -1003,12 +1022,16 @@ export function App() {
   const handleCommentDeleted = (postId: string, commentId: string, commentCount?: number) =>
     changePost(postId, (p) => {
       const replies = p.replies.filter((r) => r.id !== commentId);
-      return { ...p, replies, commentCount: commentCount ?? replies.length };
+      const vrCount = p.videoReplies?.length ?? 0;
+      return { ...p, replies, commentCount: commentCount ?? replies.length + vrCount };
     });
 
   /** Puts a post that was just shared at the top of the feed and shows it. */
   const showOwnNewPost = (post: SentPost, message: string | null) => {
     setPosts((prev) => [withoutComments(post), ...prev.filter((p) => p.id !== post.id)]);
+    if (post.type === 'video-reply' && post.replyingTo?.postId) {
+      reloadPost(post.replyingTo.postId).catch(() => {});
+    }
     setPushedScreens([]);
     setActiveTab('today');
     setDockVisible(true);
@@ -1137,7 +1160,13 @@ export function App() {
   const circleRef = useRef<HTMLDivElement>(null);
 
   const handlePostEdited = (post: SentPost) =>
-    changePost(post.id, (p) => ({ ...post, replies: p.replies, commentsLoaded: p.commentsLoaded }));
+    changePost(post.id, (p) => ({
+      ...post,
+      isOlder: isPostOlder(post),
+      replies: p.replies,
+      videoReplies: p.videoReplies,
+      commentsLoaded: p.commentsLoaded,
+    }));
 
   /** You are no longer friends: straight back to the circle, with nothing of theirs left anywhere. */
   const handleFriendRemoved = (friend: Friend) => {
@@ -1207,6 +1236,23 @@ export function App() {
       showToast(noAccess(err) ? GONE : messageOf(err));
     }
   }, [openPost, showToast]);
+
+  const handleOpenVideoReply = useCallback(async (postId: string) => {
+    const existing = postsRef.current.find((p) => p.id === postId) ?? openedPostsRef.current[postId];
+    if (existing) {
+      openPost(existing);
+      refreshPost(postId).catch(() => {});
+      return;
+    }
+    const screens = pushedScreensRef.current;
+    try {
+      const res = await bitsApi.getPost(postId);
+      if (pushedScreensRef.current !== screens) return;
+      openPost(withoutComments(res.post));
+    } catch (err) {
+      showToast(noAccess(err) ? GONE : messageOf(err));
+    }
+  }, [openPost, refreshPost, showToast]);
 
   /** What is opened from a notification is no longer new in the activity list. */
   const markSeen = useCallback(async (link: AppLink) => {
@@ -1644,49 +1690,55 @@ export function App() {
     );
   }
 
-  // Unauthenticated -> Install Landing Page OR Sign Up (with Notes Recovery Code) / Sign In / Forgot Password
+  // Unauthenticated -> Full Responsive Landing Website OR Mobile-Only Sign Up / Sign In / Forgot Password
   if (!currentUser || !you) {
+    if (unauthedScreen === 'landing' && !pendingSignupInvite) {
+      return (
+        <MotionConfig reducedMotion="user">
+          <div className="fixed inset-0 w-full h-full overflow-y-auto overflow-x-hidden bg-[var(--bg-grouped)] text-[var(--label-primary)]">
+            {toastLayer}
+            <LandingPage
+              accentColor={darkMode ? activePalette.accentDark : activePalette.accentLight}
+              canCreateAccount={firstAccount || readWaitlistClaim() !== null}
+              onGetStarted={() => {
+                setAuthInitialMode('register');
+                setUnauthedScreen('auth');
+              }}
+              onSignIn={() => {
+                setAuthInitialMode('login');
+                setUnauthedScreen('auth');
+              }}
+            />
+          </div>
+        </MotionConfig>
+      );
+    }
     return (
       <MobileShell surfaceMode={surfaceMode}>
         {toastLayer}
-        {unauthedScreen === 'landing' && !pendingSignupInvite ? (
-          <LandingPage
-            accentColor={darkMode ? activePalette.accentDark : activePalette.accentLight}
-            canCreateAccount={firstAccount || readWaitlistClaim() !== null}
-            onGetStarted={() => {
-              setAuthInitialMode('register');
-              setUnauthedScreen('auth');
-            }}
-            onSignIn={() => {
-              setAuthInitialMode('login');
-              setUnauthedScreen('auth');
-            }}
-          />
-        ) : (
-          <AuthView
-            initialMode={authInitialMode}
-            accentColor={darkMode ? activePalette.accentDark : activePalette.accentLight}
-            firstAccount={firstAccount}
-            inviteContext={pendingSignupInvite}
-            note={signInNote}
-            onBackToLanding={() => {
-              setPendingSignupInvite(null);
-              setUnauthedScreen('landing');
-            }}
-            onAuthComplete={async (user, connectedWith) => {
-              // Hydrate User B's data BEFORE rendering authenticated shell (zero cross-user flash! Fixes H-P2-5)
-              await hydrateUserData(user);
-              setCurrentUser(user);
-              setSignInNote(null);
-              setPendingSignupInvite(null);
-              if (connectedWith) {
-                window.history.replaceState({}, '', '/');
-                setNfcInviteCode(null);
-                showToast(`You and ${connectedWith.displayName} are friends now`);
-              } // otherwise an invite is still open, and says what is the matter with it
-            }}
-          />
-        )}
+        <AuthView
+          initialMode={authInitialMode}
+          accentColor={darkMode ? activePalette.accentDark : activePalette.accentLight}
+          firstAccount={firstAccount}
+          inviteContext={pendingSignupInvite}
+          note={signInNote}
+          onBackToLanding={() => {
+            setPendingSignupInvite(null);
+            setUnauthedScreen('landing');
+          }}
+          onAuthComplete={async (user, connectedWith) => {
+            // Hydrate User B's data BEFORE rendering authenticated shell (zero cross-user flash! Fixes H-P2-5)
+            await hydrateUserData(user);
+            setCurrentUser(user);
+            setSignInNote(null);
+            setPendingSignupInvite(null);
+            if (connectedWith) {
+              window.history.replaceState({}, '', '/');
+              setNfcInviteCode(null);
+              showToast(`You and ${connectedWith.displayName} are friends now`);
+            } // otherwise an invite is still open, and says what is the matter with it
+          }}
+        />
       </MobileShell>
     );
   }
@@ -2196,6 +2248,7 @@ export function App() {
                 activeCommentsAuthor?.isYou ? 'your' : activeCommentsAuthor?.firstName ?? 'your friend'
               }
               replies={activeCommentsPost.replies}
+              videoReplies={activeCommentsPost.videoReplies}
               loading={commentsLoading}
               loadError={commentsError}
               onRetryLoad={() => void handleOpenComments(activeCommentsPost, commentsOpening.commentId)}
@@ -2206,6 +2259,7 @@ export function App() {
               allowVideoReply
               onClose={() => setCommentsPostId(null)}
               onSelectFriend={handleSelectFriend}
+              onOpenVideoReply={(replyPostId) => void handleOpenVideoReply(replyPostId)}
               onDeleted={(id, count) => handleCommentDeleted(activeCommentsPost.id, id, count)}
               onStartVideoReply={() =>
                 setComposeContext({
@@ -2259,8 +2313,10 @@ export function App() {
               onClose={() => setMenu(null)}
               onEdited={handlePostEdited}
               onDeleted={(id) => {
+                const parentId = menuPost.type === 'video-reply' ? menuPost.replyingTo?.postId : undefined;
                 outbox.postGone(id, true);
                 removePost(id);
+                if (parentId) reloadPost(parentId).catch(() => {});
                 showToast('Deleted');
               }}
               onShowToast={showToast}

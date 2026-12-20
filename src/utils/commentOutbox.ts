@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
 import { bitsApi, BitsApiError } from '../api/client';
-import { CommentGif, Reply } from '../types';
+import { CommentGif, Reply, VideoReplySummary } from '../types';
 import { inTime, isUnclear, pause } from './attempt';
 import { draftKeys, getDraft, setDraft } from './drafts';
 import { plainError } from './plainError';
@@ -77,7 +77,7 @@ interface Job {
 /** What the rest of the app does when something happens to a comment. */
 export interface OutboxEvents {
   /** The comments as they are now */
-  listed: (postId: string, comments: Reply[]) => void;
+  listed: (postId: string, comments: Reply[], videoReplies?: VideoReplySummary[]) => void;
   posted: (postId: string, comment: Reply, about: { name: string; standsAlone: boolean }) => void;
   deleted: (postId: string, commentId: string) => void;
   /** The post is deleted, or not for you any more. Leads to `postGone`. */
@@ -393,9 +393,9 @@ export class CommentOutbox {
   }
 
   private async load(postId: string): Promise<Reply[]> {
-    const { comments } = await inTime(() => bitsApi.getComments(postId));
+    const { comments, videoReplies } = await inTime(() => bitsApi.getComments(postId));
     this.saw(postId, comments);
-    this.events?.listed(postId, comments);
+    this.events?.listed(postId, comments, videoReplies);
     return comments;
   }
 

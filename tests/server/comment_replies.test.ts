@@ -447,4 +447,62 @@ describe('Posts that name or answer somebody the reader does not know', () => {
     expect(res.body.post.replyingTo).toEqual({ originalInCircle: false });
     for (const secret of [dans, w.dan.id, 'dan']) expect(res.text.toLowerCase()).not.toContain(secret.toLowerCase());
   });
+
+  it('shows circle-visible video replies inside Comments, hides strangers video replies, and redacts stranger mentions', async () => {
+    const anasPost = await w.post(w.ana, { type: 'discussion', text: 'Anyone up for ramen?' });
+    const bensReply = await w.post(w.ben, {
+      type: 'video-reply',
+      mediaKey: await w.upload(w.ben, 'photo'),
+      videoKey: await w.upload(w.ben, 'video'),
+      durationSec: 11,
+      caption: 'Heading over with @dan and @ana',
+      replyingToPostId: anasPost,
+    });
+    // Dan is only connected to Ben, so let's connect Dan to Ana (still a stranger to Cleo)
+    await w.befriend(w.ana, w.dan);
+    const dansReply = await w.post(w.dan, {
+      type: 'video-reply',
+      videoKey: await w.upload(w.dan, 'video'),
+      durationSec: 7,
+      caption: 'Count me in!',
+      replyingToPostId: anasPost,
+    });
+
+    // Ana knows both Ben and Dan -> sees both video replies in Comments and commentCount === 2
+    const anaPostRes = await w.call(w.ana, 'get', `/api/posts/${anasPost}`).expect(200);
+    expect(anaPostRes.body.post.commentCount).toBe(2);
+    const anaComments = await w.call(w.ana, 'get', `/api/posts/${anasPost}/comments`).expect(200);
+    expect(anaComments.body.videoReplies.map((v: { id: string }) => v.id)).toEqual([bensReply, dansReply]);
+    expect(anaComments.body.videoReplies[0].caption).toBe('Heading over with @dan and @ana');
+    expect(anaComments.body.videoReplies[0].durationSec).toBe(11);
+
+    // Cleo knows Ana and Ben, NOT Dan -> sees ONLY Ben's video reply, commentCount === 1, and @dan is redacted
+    const cleoPostRes = await w.call(w.cleo, 'get', `/api/posts/${anasPost}`).expect(200);
+    expect(cleoPostRes.body.post.commentCount).toBe(1);
+    const cleoComments = await w.call(w.cleo, 'get', `/api/posts/${anasPost}/comments`).expect(200);
+    expect(cleoComments.body.videoReplies.map((v: { id: string }) => v.id)).toEqual([bensReply]);
+    expect(cleoComments.body.videoReplies[0].caption).toBe('Heading over with @someone and @ana');
+    expect(cleoComments.text.toLowerCase()).not.toContain('dan');
+    expect(cleoComments.text).not.toContain(dansReply);
+
+    // Deleting Ben's video reply immediately removes it from Comments and drops Cleo's commentCount to 0
+    await w.call(w.ben, 'delete', `/api/posts/${bensReply}`).expect(200);
+    const afterDelete = await w.call(w.cleo, 'get', `/api/posts/${anasPost}/comments`).expect(200);
+    expect(afterDelete.body.videoReplies).toEqual([]);
+    const postAfterDelete = await w.call(w.cleo, 'get', `/api/posts/${anasPost}`).expect(200);
+    expect(postAfterDelete.body.post.commentCount).toBe(0);
+  });
+
+  it('marks posts from yesterday as isOlder even if posted less than 18 hours ago', async () => {
+    const yesterdayPost = await w.post(w.ben, { type: 'discussion', text: 'Posted last night' });
+    const todayPost = await w.post(w.ben, { type: 'discussion', text: 'Posted today' });
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    w.srv.db.prepare('UPDATE posts SET created_at = ? WHERE id = ?').run(startOfToday - 60_000, yesterdayPost);
+
+    const feed = await w.call(w.ana, 'get', '/api/feed').expect(200);
+    const byId = (id: string) => feed.body.posts.find((p: { id: string }) => p.id === id);
+    expect(byId(yesterdayPost).isOlder).toBe(true);
+    expect(byId(todayPost).isOlder).toBe(false);
+  });
 });

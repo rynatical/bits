@@ -1,6 +1,6 @@
 import { FeedPost } from '../../src/types.ts';
 import { isTooLong, TEXT_LIMITS } from '../../src/utils/textLimits.ts';
-import { timeAgo } from '../../src/utils/timeLabels.ts';
+import { isFromEarlierDay, startOfToday, timeAgo } from '../../src/utils/timeLabels.ts';
 
 /**
  * Stands in for the server in tests of the whole app. Tests say what there is (`server.posts` and so on);
@@ -28,13 +28,20 @@ type Seed = Record<string, any>;
 const HOUR = 3_600_000;
 
 /** An hour old, or from yesterday with `isOlder`. The higher the number in the id, the newer. */
-export const post = (id: string, over: Partial<PostSeed>): PostSeed => ({
-  id,
-  authorId: 'kim',
-  type: 'photo',
-  createdAt: Date.now() - (over.isOlder ? 30 * HOUR : HOUR) + (Number(id.slice(1)) || 0) * 1000,
-  ...over,
-});
+export const post = (id: string, over: Partial<PostSeed>): PostSeed => {
+  const offset = (Number(id.slice(1)) || 0) * 1000;
+  const todayStart = startOfToday();
+  const createdAt = over.isOlder
+    ? todayStart - 6 * HOUR + offset
+    : Math.max(todayStart + 60_000, Date.now() - HOUR) + offset;
+  return {
+    id,
+    authorId: 'kim',
+    type: 'photo',
+    createdAt,
+    ...over,
+  };
+};
 export const talk = (id: string, text: string, over: Partial<PostSeed> = {}): PostSeed =>
   post(id, { type: 'discussion', text, ...over });
 
@@ -118,10 +125,21 @@ const isKnown = (item: Seed) => Boolean(known(item.authorId));
 let made = 0;
 const newId = (what: string) => `${what}${++made + 100}`;
 
-const allPosts = (): PostSeed[] =>
-  [...server.posts, ...server.elsewhere.map((p) => ({ ...p, createdAt: p.createdAt! - 2 * HOUR }))].sort(
-    (a, b) => b.createdAt! - a.createdAt!
-  );
+const allPosts = (): PostSeed[] => {
+  const todayStart = startOfToday();
+  const oldestFirst = server.posts.reduce((min, p) => Math.min(min, p.createdAt!), Date.now());
+  return [
+    ...server.posts,
+    ...server.elsewhere.map((p, i) => {
+      const shifted = p.createdAt! - 2 * HOUR;
+      const createdAt =
+        p.isOlder || shifted >= todayStart
+          ? shifted
+          : Math.max(todayStart + 1, oldestFirst - (i + 1) * 1000);
+      return { ...p, createdAt };
+    }),
+  ].sort((a, b) => b.createdAt! - a.createdAt!);
+};
 const findPost = (id = '') => allPosts().find((p) => p.id === id);
 
 /** What the real server says about a post that is not there, or not for you. */
@@ -169,7 +187,7 @@ const postAnswer = (p: PostSeed) => ({
   timestamp: timeAgo(p.createdAt!),
   createdAt: p.createdAt,
   editedAt: p.editedAt,
-  isOlder: Date.now() - p.createdAt! > 18 * HOUR,
+  isOlder: isFromEarlierDay(p.createdAt!),
   text: p.text,
   caption: p.caption,
   mediaUrl: p.mediaUrl,
@@ -179,7 +197,7 @@ const postAnswer = (p: PostSeed) => ({
   voiceMemo: p.voiceMemo,
   videoEdit: p.videoEdit,
   replyingTo: originalOf(p),
-  commentCount: (server.comments[p.id] ?? []).filter(isKnown).length,
+  commentCount: (server.comments[p.id] ?? []).filter(isKnown).length + videoRepliesOf(p.id).length,
   isOwnPost: p.authorId === server.me.id,
 });
 
@@ -228,6 +246,29 @@ function commentAnswer(c: Seed, i: number, all: Seed[]) {
   };
 }
 const commentsOf = (postId: string) => (server.comments[postId] ?? []).map(commentAnswer).filter(isKnown);
+const videoRepliesOf = (postId: string) => {
+  const handles = [server.me, ...server.circle].map((p) => p.handle);
+  return allPosts()
+    .filter((p) => p.type === 'video-reply' && p.replyingTo?.postId === postId && isKnown(p))
+    .sort((a, b) => a.createdAt! - b.createdAt!)
+    .map((p) => {
+      const typed = [...String(p.caption ?? '').matchAll(/(?<![a-z0-9_])@([a-z0-9_]{2,24})/gi)].map((m) =>
+        m[1].toLowerCase()
+      );
+      return {
+        id: p.id,
+        authorId: p.authorId,
+        mediaUrl: p.mediaUrl,
+        proxyDataUrl: p.proxyDataUrl,
+        videoUrl: p.videoUrl,
+        durationSec: p.durationSec,
+        caption: p.caption,
+        mentions: [...new Set(typed)].filter((handle) => handles.includes(handle)),
+        createdAt: p.createdAt!,
+        timestamp: timeAgo(p.createdAt!),
+      };
+    });
+};
 
 const promptReply = (r: Seed) => {
   const createdAt = r.createdAt ?? Date.now() - 60_000;
@@ -604,6 +645,7 @@ export const routes: Record<string, (asked: Asked) => Answer> = {
     };
     server.posts = [created, ...server.posts];
     happens('feed.new_post', { postId: created.id, authorId: server.me.id });
+    if (original) happens('post.comments', { postId: original.id, authorId: original.authorId });
     return ok({ post: postAnswer(created) }, 201);
   },
   'PATCH /api/posts/:id': ({ id, body }) => {
@@ -620,18 +662,26 @@ export const routes: Record<string, (asked: Asked) => Answer> = {
     if (next !== (found![field] ?? '')) {
       changePost(id, (p) => [{ ...p, [field]: next || undefined, editedAt: Date.now() }]);
       happens('post.updated', { postId: id, authorId: server.me.id });
+      if (found!.type === 'video-reply' && found!.replyingTo?.postId && found!.replyingTo.authorId) {
+        happens('post.comments', { postId: found!.replyingTo.postId, authorId: found!.replyingTo.authorId });
+      }
     }
     return ok({ post: postAnswer(findPost(id)!) });
   },
   'DELETE /api/posts/:id': ({ id }) => {
-    const refused = notYours(findPost(id), 'Post');
+    const found = findPost(id);
+    const refused = notYours(found, 'Post');
     if (refused) return refused;
     changePost(id, () => []);
     happens('post.deleted', { postId: id, authorId: server.me.id });
+    if (found!.type === 'video-reply' && found!.replyingTo?.postId && found!.replyingTo.authorId) {
+      happens('post.comments', { postId: found!.replyingTo.postId, authorId: found!.replyingTo.authorId });
+    }
     return ok({ ok: true });
   },
 
-  'GET /api/posts/:id/comments': ({ id }) => noPost(id) ?? ok({ comments: commentsOf(id) }),
+  'GET /api/posts/:id/comments': ({ id }) =>
+    noPost(id) ?? ok({ comments: commentsOf(id), videoReplies: videoRepliesOf(id) }),
   'POST /api/posts/:id/comments': ({ id, body }) => {
     const refused = noPost(id);
     if (refused) return refused;
@@ -675,7 +725,7 @@ export const routes: Record<string, (asked: Asked) => Answer> = {
     const refused = notYours(server.comments[id]?.find((c) => c.id === other), 'Comment');
     if (refused) return refused;
     deleteComment(id, other);
-    return ok({ ok: true, commentCount: commentsOf(id).length });
+    return ok({ ok: true, commentCount: commentsOf(id).length + videoRepliesOf(id).length });
   },
 
   'GET /api/prompt/today': () => {

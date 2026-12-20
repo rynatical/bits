@@ -341,4 +341,24 @@ describe('the original behind a video reply', () => {
     expect(pushed()).toHaveLength(1);
     expect(within(top()).queryByText('Original Bit')).toBeNull();
   });
+
+  it('shows video replies inside the original post comments and opens the video reply when tapped', async () => {
+    // Open Kim's video reply -> jump to Sam's original post -> open Comments on Sam's post
+    await openKim();
+    await tap(button(/Same here/, top()));
+    await tap(button(/View original/, top()));
+    const original = top();
+    expect(within(original).getByText('My street')).toBeInTheDocument();
+
+    // Comments button immediately reflects the video reply in commentCount
+    await tap(button(/1 comment/i, original));
+    const videoReplyCard = screen.getByTestId('comment-video-reply-reply');
+    expect(videoReplyCard).toBeInTheDocument();
+    expect(within(screen.getByRole('dialog', { name: 'Comments' })).getByText('Same here')).toBeInTheDocument();
+
+    // Tapping the video reply card closes Comments and opens Kim's video reply post
+    await tap(videoReplyCard);
+    expect(screen.queryByRole('dialog', { name: 'Comments' })).toBeNull();
+    expect(within(top()).getByText('Same here')).toBeInTheDocument();
+  });
 });

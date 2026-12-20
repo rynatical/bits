@@ -34,7 +34,7 @@ import {
   verifySecretAsync,
 } from './auth.ts';
 import { AVATAR_AUTH_SOURCE, mountAvatarRoutes } from './avatars.ts';
-import { countVisibleComments, findReplyTarget, listComments } from './comments.ts';
+import { countVisibleComments, findReplyTarget, listComments, listVideoReplies } from './comments.ts';
 import {
   decryptPayloadAead,
   deserializeHybridKeyPair,
@@ -1577,7 +1577,9 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     }
 
     const createdAt = Number(row.created_at);
-    const isOlder = Date.now() - createdAt > 18 * 3600 * 1000;
+    const nowDate = new Date();
+    const startOfLocalToday = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime();
+    const isOlder = createdAt < startOfLocalToday;
 
     return {
       id: row.id as string,
@@ -1848,6 +1850,9 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     announcePost(db, push, shared, req.user!, replyingToAuthorId).catch(notSent);
 
     bus.publish('feed.new_post', { postId: id, authorId: req.user!.id });
+    if (replyingToPostId && replyingToAuthorId) {
+      bus.publish('post.comments', { postId: replyingToPostId, authorId: replyingToAuthorId }, [req.user!.id]);
+    }
     if (voiceMemoJson && !text) captions.sweep();
 
     const created = db.prepare('SELECT * FROM posts WHERE id = ?').get(id) as Record<string, unknown>;
@@ -1871,14 +1876,24 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       return;
     }
 
-    // Fixes H-P2-4: only comments from the viewer's own circle, and nothing about anybody else in them
-    res.json({ comments: commentsForViewer(post.id, req.user!.id) });
+    // Fixes H-P2-4: only comments and video replies from the viewer's own circle, and nothing about anybody else in them
+    res.json({
+      comments: commentsForViewer(post.id, req.user!.id),
+      videoReplies: videoRepliesForViewer(post.id, req.user!.id),
+    });
   });
 
   function commentsForViewer(postId: string, viewerId: string, onlyId?: string) {
     return listComments(db, postId, viewerId, onlyId).map((c) => ({
       ...c,
       timestamp: relativeTimeLabel(c.createdAt),
+    }));
+  }
+
+  function videoRepliesForViewer(postId: string, viewerId: string) {
+    return listVideoReplies(db, postId, viewerId).map((v) => ({
+      ...v,
+      timestamp: relativeTimeLabel(v.createdAt),
     }));
   }
 
