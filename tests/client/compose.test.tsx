@@ -134,6 +134,138 @@ describe('ComposeSheet only ever posts something the person captured', () => {
   });
 });
 
+describe('ComposeSheet keeps what is in every tab until it is posted or discarded', () => {
+  const tap = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }));
+  const dialog = () => screen.queryByRole('alertdialog');
+  const type = (text: string) => fireEvent.change(screen.getByRole('textbox'), { target: { value: text } });
+  const take = async (container: HTMLElement, kind: 'photo' | 'video') => {
+    pickFile(container, `${kind === 'photo' ? 'image' : 'video'}/*`, new File(['x'], 'mine', { type: 'text/plain' }));
+    await screen.findByRole('textbox', { name: 'Caption' });
+  };
+
+  beforeEach(() => {
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockReturnValue(undefined);
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockReturnValue(undefined);
+    vi.spyOn(mediaAuth, 'verifyMediaAuthenticity').mockResolvedValue({ ok: true, source: 'phone-camera' });
+    vi.spyOn(mediaAuth, 'downscaleImageTo720p').mockResolvedValue('data:image/jpeg;base64,/9j/real');
+    vi.spyOn(mediaAuth, 'readCapturedVideo').mockResolvedValue({ posterUrl: 'data:image/jpeg;base64,/9j/p', durationSec: 9 });
+  });
+
+  it('asks before a photo is posted without the Talk that is waiting, and "Keep editing" loses nothing', async () => {
+    const { container, onPublishPhoto, onClose } = renderCompose('discussion');
+    type('A long thought');
+    tap('Photo');
+    await take(container, 'photo');
+    tap(/^Post/);
+
+    expect(dialog()).toHaveAccessibleName('Discard your Talk?');
+    expect(dialog()).toHaveTextContent("Only this photo gets posted. Your Talk won't be kept.");
+    expect(onPublishPhoto).not.toHaveBeenCalled();
+    tap('Keep editing');
+    await waitFor(() => expect(dialog()).toBeNull());
+    tap('Talk');
+    expect(screen.getByRole('textbox')).toHaveValue('A long thought');
+
+    tap('Photo');
+    tap(/^Post/);
+    tap('Post and discard');
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(onPublishPhoto).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks for a voice memo too, also one that was still being recorded', async () => {
+    const mic = installFakeMicrophone();
+    const { container, onPublishPhoto } = renderCompose('discussion');
+    tap(/Record Voice Memo/i);
+    await screen.findByText(/Tap to stop/i);
+    mic.advance(3000);
+    tap('Photo'); // ends the recording and keeps it
+    await act(async () => {});
+    mic.restore();
+    await take(container, 'photo');
+    tap(/^Post/);
+    expect(dialog()).toHaveAccessibleName('Discard your Talk?');
+    expect(onPublishPhoto).not.toHaveBeenCalled();
+  });
+
+  it('names everything that would go, and asks once: not again after a failure', async () => {
+    const onPublishDiscussion = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const { container, onClose } = renderCompose('photo', { onPublishDiscussion });
+    await take(container, 'photo');
+    fireEvent.change(captionBox()!, { target: { value: 'Lake' } });
+    tap('Video');
+    await take(container, 'video');
+    tap('Talk');
+    type('Hello');
+    tap('Post');
+    expect(dialog()).toHaveAccessibleName('Discard your photo and video?');
+    expect(dialog()).toHaveTextContent("Only this Talk gets posted. Your photo and video won't be kept.");
+    tap('Post and discard');
+    await waitFor(() => expect(onPublishDiscussion).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(postButton().disabled).toBe(false));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole('textbox')).toHaveValue('Hello');
+    tap('Post');
+    expect(dialog()).toBeNull();
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  });
+
+  it('asks before the studio too, which only takes the video', async () => {
+    const { container, onOpenVideoStudio } = renderCompose('discussion');
+    type('A long thought');
+    tap('Video');
+    await take(container, 'video');
+    tap(/Video Studio/);
+    expect(dialog()).toHaveAccessibleName('Discard your Talk?');
+    expect(dialog()).toHaveTextContent("Only this video goes on to the studio. Your Talk won't be kept.");
+    expect(onOpenVideoStudio).not.toHaveBeenCalled();
+    tap('Discard and go on');
+    expect(onOpenVideoStudio).toHaveBeenCalledTimes(1);
+  });
+
+  it('posts at once when the other tabs are empty', async () => {
+    const { container, onClose } = renderCompose('discussion');
+    tap('Photo');
+    await take(container, 'photo');
+    tap(/^Post/);
+    expect(dialog()).toBeNull();
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  });
+});
+
+describe('ComposeSheet shows the room that is left instead of cutting', () => {
+  it('in a Talk', () => {
+    const { onPublishDiscussion } = renderCompose('discussion');
+    const type = (length: number) =>
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'x'.repeat(length) } });
+    type(900);
+    expect(screen.queryByText(/characters? (left|too many)/)).toBeNull();
+    type(1190);
+    expect(screen.getByText('10 characters left')).toBeInTheDocument();
+    expect(postButton().disabled).toBe(false);
+    type(1201);
+    expect(screen.getByText('1 character too many')).toBeInTheDocument();
+    expect(screen.getByRole('textbox')).toHaveValue('x'.repeat(1201)); // nothing is cut
+    expect(postButton().disabled).toBe(true);
+    fireEvent.click(postButton());
+    expect(onPublishDiscussion).not.toHaveBeenCalled();
+  });
+
+  it('in a caption', async () => {
+    vi.spyOn(mediaAuth, 'verifyMediaAuthenticity').mockResolvedValue({ ok: true, source: 'phone-camera' });
+    vi.spyOn(mediaAuth, 'downscaleImageTo720p').mockResolvedValue('data:image/jpeg;base64,/9j/real');
+    const { container } = renderCompose('photo');
+    pickFile(container, 'image/*', new File(['x'], 'photo.heic', { type: 'text/plain' }));
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Caption' }), { target: { value: 'x'.repeat(402) } });
+    expect(screen.getByText('2 characters too many')).toBeInTheDocument();
+    expect(postButton().disabled).toBe(true);
+    fireEvent.change(captionBox()!, { target: { value: 'x'.repeat(400) } });
+    expect(screen.getByText('0 characters left')).toBeInTheDocument();
+    expect(postButton().disabled).toBe(false);
+  });
+});
+
 describe('ComposeSheet opens the camera by itself', () => {
   const open: { video: boolean; audio: boolean; stopped: boolean }[] = [];
   const getUserMedia = vi.fn(async (wanted: MediaStreamConstraints) => {
