@@ -56,7 +56,14 @@ export function useSend() {
     }
   }, []);
 
-  return { status, send };
+  /** What was being sent has been thrown away. */
+  const forget = useCallback(() => {
+    attempt.current = null;
+    finished.current.clear();
+    setStatus({ kind: 'idle' });
+  }, []);
+
+  return { status, send, forget };
 }
 
 function newClientId(): string {

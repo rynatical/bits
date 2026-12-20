@@ -40,6 +40,7 @@ export function settleAddress(): void {
 
 function settle(): void {
   settling = false;
+  if (typeof window === 'undefined') return; // a test is over before its last step
   if (moving !== undefined) return; // comes back here when it has arrived
   at = here();
   const want = layers.length;
@@ -63,6 +64,7 @@ function move(by: number): void {
   moving = window.setTimeout(() => {
     // The browser has no such step, as in a restored window: go on from where we are
     moving = undefined;
+    if (typeof window === 'undefined') return;
     if (by > 0) steps.length = at;
     else window.history.replaceState({ bits: layers.length }, '', address());
     settleAddress();

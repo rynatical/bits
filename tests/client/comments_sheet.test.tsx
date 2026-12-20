@@ -1,0 +1,291 @@
+// @vitest-environment jsdom
+import React from 'react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MotionGlobalConfig } from 'framer-motion';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { bitsApi } from '../../src/api/client.ts';
+import { CommentsSheet } from '../../src/components/CommentsSheet.tsx';
+import { Friend, Reply } from '../../src/types.ts';
+import { clearDrafts } from '../../src/utils/drafts.ts';
+import { installFakeMicrophone } from './fakeMedia.ts';
+
+const person = (id: string, name: string): Friend => ({
+  id, handle: id, name, firstName: name.split(' ')[0], initials: name.slice(0, 2), bio: '', avatarGradient: '#333',
+  metViaNfcDate: '', mutualFriendIds: [], isYou: id === 'me',
+});
+const people = { me: person('me', 'Sam'), maya: person('maya', 'Maya'), ben: person('ben', 'Benjamin-Alexander-the-Third') };
+const comment = (id: string, over: Partial<Reply> = {}): Reply => ({
+  id, authorId: 'maya', type: 'text', text: `Words of ${id}`, timestamp: '5m ago', threadId: id, ...over,
+});
+const GIF = { provider: 'giphy', id: 'g', mp4Url: 'https://media.giphy.com/g.mp4', width: 200, height: 120, title: 'A wave' } as const;
+const inThread = (top: string, answered: string, authorId: string): Partial<Reply> => ({
+  threadId: top, replyTo: { kind: 'visible', commentId: answered, authorId },
+});
+
+type Props = React.ComponentProps<typeof CommentsSheet>;
+function open(replies: Reply[], over: Partial<Props> = {}) {
+  const props: Props = {
+    postId: 'p1', authorFirstName: 'Maya', replies, friendsMap: people, currentUserId: 'me', onClose: vi.fn(),
+    onSelectFriend: vi.fn(), onAddReply: vi.fn().mockResolvedValue(true), onDeleted: vi.fn(), onShowToast: vi.fn(), ...over,
+  };
+  const view = render(<CommentsSheet {...props} />);
+  return { props, change: (next: Partial<Props>) => view.rerender(<CommentsSheet {...props} {...next} />) };
+}
+const row = (id: string) => document.querySelector<HTMLElement>(`[data-row="${id}"]`)!;
+const list = () => screen.getByTestId('comment-list');
+const box = () => screen.getByPlaceholderText(/Add a comment|Reply to/i);
+const tap = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }));
+
+beforeAll(() => void (MotionGlobalConfig.skipAnimations = true));
+afterAll(() => void (MotionGlobalConfig.skipAnimations = false));
+beforeEach(() => {
+  Element.prototype.scrollTo = vi.fn() as never;
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+  vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+  vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+  clearDrafts();
+});
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
+
+describe('one comment', () => {
+  const kinds: [string, Partial<Reply>, () => HTMLElement][] = [
+    ['text', {}, () => screen.getByText('Words of c1')],
+    ['a GIF', { type: 'gif', text: undefined, gif: GIF }, () => screen.getByLabelText('A wave')],
+    ['a recording', { type: 'audio', text: undefined, audioUrl: '/media/a.m4a', audioDurationSec: 3 },
+      () => screen.getByRole('button', { name: 'Play voice recording' })],
+    ['a lost recording', { type: 'audio', text: undefined }, () => screen.getByText('This recording is not available.')],
+  ];
+  const labels: [string, Reply['replyTo'], string | null][] = [
+    ['nobody', undefined, null],
+    ['a friend', { kind: 'visible', commentId: 'x', authorId: 'ben' }, 'replying to Benjamin-Alexander-the-Third'],
+    ['someone', { kind: 'hidden' }, 'replying to someone'],
+    ['a deleted comment', { kind: 'deleted' }, 'replying to a deleted comment'],
+  ];
+  const all = kinds.flatMap((k) => labels.flatMap((l) => ['maya', 'me'].map((by) => [k[0], l[0], by, k, l] as const)));
+
+  it.each(all)('%s, answering %s, by %s: every part in its place', (_kind, _label, by, [, over, content], [, replyTo, label]) => {
+    open([comment('c1', { ...over, authorId: by, replyTo })]);
+    const inRow = within(row('c1'));
+    const name = by === 'me' ? 'You' : 'Maya';
+    const parts = [
+      inRow.getByRole('button', { name: by === 'me' ? 'View Sam' : 'View Maya' }),
+      inRow.getByRole('button', { name }),
+      inRow.getByText('5m ago'),
+      ...(label ? [inRow.getByText((_, el) => el?.textContent === label && el.matches('button, span:not(button span)'))] : []),
+      content(),
+      inRow.getByRole('button', { name: 'Reply' }),
+    ];
+    for (let i = 1; i < parts.length; i++) {
+      expect(parts[i - 1].compareDocumentPosition(parts[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+    if (!label) expect(inRow.queryByText(/replying to/)).toBeNull();
+
+    // The same room between the parts for every kind, and the menu's place is there even without a menu
+    expect(inRow.getByTestId('comment-content').className).toBe('mt-1 flex');
+    expect(inRow.getByTestId('comment-menu-place').className).toContain('w-8');
+    expect(inRow.queryAllByRole('button', { name: 'Comment options' })).toHaveLength(by === 'me' ? 1 : 0);
+  });
+
+  it('looks the same one step further in, with a smaller picture', () => {
+    open([comment('c1'), comment('c2', inThread('c1', 'c1', 'maya'))]);
+    const classesOf = (id: string, name: string) =>
+      within(row(id)).getByRole('button', { name }).className + screen.getByText(`Words of ${id}`).className;
+    expect(classesOf('c2', 'Maya')).toBe(classesOf('c1', 'Maya'));
+    expect(within(row('c1')).getByRole('button', { name: 'View Maya' }).className).toContain('w-8');
+    expect(within(row('c2')).getByRole('button', { name: 'View Maya' }).className).toContain('w-6');
+  });
+
+  it('keeps room for a GIF before it has loaded', () => {
+    open([comment('c1', { type: 'gif', gif: GIF })]);
+    expect(screen.getByLabelText('A wave').closest<HTMLElement>('[style*="aspect-ratio"]')?.style.aspectRatio).toBe('200 / 120');
+  });
+});
+
+describe('conversations', () => {
+  it('leads from an answer to what was answered, and marks it for a moment', async () => {
+    open([comment('c1'), comment('c2', { ...inThread('c1', 'c1', 'maya'), authorId: 'ben' })]);
+    tap('replying to Maya');
+    await waitFor(() => expect(row('c1').dataset.lit).toBe('true'));
+    expect(row('c2').dataset.lit).toBeUndefined();
+    await waitFor(() => expect(row('c1').dataset.lit).toBeUndefined(), { timeout: 4000 });
+  });
+
+  it('does not fold away what somebody is reading when a third answer comes in', () => {
+    const thread = ['r1', 'r2', 'r3'].map((id) => comment(id, inThread('c1', 'c1', 'maya')));
+    const { change } = open([comment('c1'), ...thread.slice(0, 2)]);
+    expect(screen.getByText('Words of r2')).toBeInTheDocument();
+    change({ replies: [comment('c1'), ...thread] });
+    expect(screen.getByText('Words of r2')).toBeInTheDocument();
+    expect(screen.getByText('Words of r3')).toBeInTheDocument();
+  });
+
+  it('keeps answers to somebody outside the circle together, the first of them on top', () => {
+    open([
+      comment('h1', { threadId: 'hidden', replyTo: { kind: 'hidden' } }),
+      comment('c1'),
+      comment('h2', { threadId: 'hidden', authorId: 'ben', replyTo: { kind: 'visible', commentId: 'h1', authorId: 'maya' } }),
+    ]);
+    expect([...document.querySelectorAll<HTMLElement>('[data-row]')].map((el) => el.dataset.row)).toEqual(['h1', 'h2', 'c1']);
+    expect(screen.queryByRole('button', { name: 'replying to someone' })).toBeNull();
+  });
+
+  it('sends which comment is being answered, and says so above the field', async () => {
+    const { props } = open([comment('c1'), comment('c2', { ...inThread('c1', 'c1', 'maya'), authorId: 'ben', replyToCommentId: 'c1' })]);
+    fireEvent.click(within(row('c2')).getByRole('button', { name: 'Reply' }));
+    expect(screen.getByText('Replying to')).toBeInTheDocument();
+    expect(box()).toHaveValue(''); // the microphone stays at hand
+    fireEvent.change(box(), { target: { value: 'Agreed' } });
+    tap('Post comment');
+    await waitFor(() =>
+      expect(props.onAddReply).toHaveBeenCalledWith(
+        expect.objectContaining({ replyToCommentId: 'c1', answersCommentId: 'c2', text: 'Agreed' })
+      )
+    );
+  });
+});
+
+describe('a comment opened from a notification', () => {
+  const answers = ['r1', 'r2', 'r3', 'r4'].map((id) => comment(id, inThread('c1', 'c1', 'maya')));
+
+  it('is unfolded, scrolled to and marked once the comments are there', async () => {
+    const { change } = open([], { loading: true, showCommentId: 'r3' });
+    expect(Element.prototype.scrollTo).not.toHaveBeenCalled();
+    change({ loading: false, showCommentId: 'r3', replies: [comment('c1'), ...answers] });
+    await waitFor(() => expect(row('r3').dataset.lit).toBe('true'));
+    expect(Element.prototype.scrollTo).toHaveBeenCalled();
+  });
+
+  it('says so when it is gone, without saying whose it was', async () => {
+    const { props } = open([comment('c1')], { showCommentId: 'gone' });
+    await waitFor(() => expect(props.onShowToast).toHaveBeenCalledWith("This comment isn't available any more."));
+  });
+});
+
+describe('the place in the list', () => {
+  beforeEach(() => {
+    // Every row is 60 high
+    const place = (el: Element) => [...document.querySelectorAll('[data-row]')].indexOf(el) * 60;
+    vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.dataset.row ? place(this) : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(60);
+  });
+  const ten = Array.from({ length: 10 }, (_, i) => comment(`c${i}`));
+
+  it('stays when an answer comes in further up', () => {
+    const { change } = open(ten);
+    list().scrollTop = 250;
+    fireEvent.scroll(list());
+    change({ replies: [...ten, comment('late', inThread('c1', 'c1', 'maya'))] });
+    expect(list().scrollTop).toBe(310);
+  });
+
+  it('stays when something comes in further down, and at the very top', () => {
+    const { change } = open(ten);
+    change({ replies: [...ten, comment('late')] });
+    expect(list().scrollTop).toBe(0);
+    list().scrollTop = 250;
+    fireEvent.scroll(list());
+    change({ replies: [...ten, comment('late'), comment('later')] });
+    expect(list().scrollTop).toBe(250);
+  });
+
+  it('goes to your own comment once it is posted, and not to one of a friend', async () => {
+    const { change, props } = open(ten);
+    change({ replies: [...ten, comment('theirs')] });
+    expect(Element.prototype.scrollTo).not.toHaveBeenCalled();
+    fireEvent.change(box(), { target: { value: 'Mine' } });
+    tap('Post comment');
+    await waitFor(() => expect(props.onAddReply).toHaveBeenCalled());
+    change({ replies: [...ten, comment('theirs'), comment('mine', { authorId: 'me' })] });
+    await waitFor(() => expect(Element.prototype.scrollTo).toHaveBeenCalledTimes(1));
+  });
+});
+
+describe('writing a comment', () => {
+  /** What is in the row at the bottom, from left to right. */
+  const composer = () =>
+    [...screen.getByTestId('composer-row').querySelectorAll('button, input')].map(
+      (el) => el.getAttribute('aria-label') ?? el.tagName.toLowerCase()
+    );
+
+  it('keeps the same three places while typing and answering', () => {
+    vi.stubEnv('VITE_GIPHY_API_KEY', 'test-key');
+    open([comment('c1')]);
+    expect(composer()).toEqual(['Open GIF keyboard', 'input', 'Record voice comment']);
+    fireEvent.click(within(row('c1')).getByRole('button', { name: 'Reply' }));
+    expect(composer()).toEqual(['Open GIF keyboard', 'input', 'Record voice comment']);
+    expect(screen.getByTestId('composer-row')).not.toHaveTextContent('Replying');
+    fireEvent.change(box(), { target: { value: 'Hi' } });
+    expect(composer()).toEqual(['Open GIF keyboard', 'input', 'Post comment']);
+  });
+
+  it('keeps them while recording and with a recording that could not be sent', async () => {
+    URL.createObjectURL = vi.fn(() => 'blob:http://localhost/voice');
+    URL.revokeObjectURL = vi.fn();
+    const mic = installFakeMicrophone();
+    const { props } = open([], { onAddReply: vi.fn().mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValue(true) });
+    tap('Record voice comment');
+    const stop = await screen.findByRole('button', { name: 'Stop voice comment' });
+    await act(async () => mic.advance(4000));
+    expect(composer()).toEqual(['input', 'Stop voice comment']);
+    expect(stop.textContent).toBe(''); // the time is above the row
+    await waitFor(() => expect(screen.getByText(/Recording/)).toHaveTextContent('Recording 0:04'));
+
+    fireEvent.click(stop);
+    expect(await screen.findByText(/^No connection/)).toBeInTheDocument();
+    expect(composer()).toEqual(['input', 'Record voice comment']);
+    expect(within(screen.getByTestId('composer-row')).queryByRole('button', { name: 'Play voice recording' })).toBeNull();
+    tap('Try again');
+    await waitFor(() => expect(screen.queryByText(/^No connection/)).toBeNull());
+    const [first, second] = vi.mocked(props.onAddReply).mock.calls.map(([sent]) => sent.job.clientId);
+    expect(second).toBe(first); // so it can never be there twice
+    mic.restore();
+  });
+
+  it('keeps the words, says what went wrong and tries again', async () => {
+    const { props } = open([], { onAddReply: vi.fn().mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValue(true) });
+    fireEvent.change(box(), { target: { value: 'Hello' } });
+    tap('Post comment');
+    expect(await screen.findByText(/^No connection/)).toBeInTheDocument();
+    expect(box()).toHaveValue('Hello');
+    tap('Try again');
+    await waitFor(() => expect(box()).toHaveValue(''));
+    expect(props.onAddReply).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('the list itself', () => {
+  it('lets you delete your own comment, after a question', async () => {
+    const remove = vi.spyOn(bitsApi, 'deleteComment').mockResolvedValue({ commentCount: 1 } as never);
+    const { props } = open([comment('c1'), comment('c2', { authorId: 'me' })]);
+    tap('Comment options');
+    tap('Delete comment');
+    expect(remove).not.toHaveBeenCalled();
+    tap('Delete');
+    await waitFor(() => expect(props.onDeleted).toHaveBeenCalledWith('c2', 1));
+    expect(remove).toHaveBeenCalledWith('p1', 'c2');
+  });
+
+  it('can be loaded again, and stays on screen while that happens', () => {
+    const refresh = { phase: 'refreshing' as const, message: 'Refreshing', refresh: vi.fn() };
+    open([comment('c1')], { refresh });
+    tap('Comments, refresh');
+    expect(refresh.refresh).toHaveBeenCalled();
+    expect(screen.getByRole('status')).toHaveTextContent('Refreshing');
+    expect(screen.getByText('Words of c1')).toBeInTheDocument();
+  });
+
+  it('says what went wrong when it could not be loaded, and tries again', () => {
+    const onRetryLoad = vi.fn();
+    open([], { loadError: 'No connection. Check your internet and try again.', onRetryLoad });
+    expect(screen.queryByText('No comments yet')).toBeNull();
+    expect(screen.getByText(/^No connection/)).toBeInTheDocument();
+    tap('Try again');
+    expect(onRetryLoad).toHaveBeenCalled();
+  });
+});

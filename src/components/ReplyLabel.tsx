@@ -14,7 +14,7 @@ export const ReplyLabel: React.FC<ReplyLabelProps> = ({ replyTo, friendsMap, onS
   const person = replyTo.kind === 'visible' ? friendsMap[replyTo.authorId] : undefined;
   if (replyTo.kind !== 'visible' || !person) {
     return (
-      <span className="text-[12px] text-[var(--label-secondary)]">
+      <span className="max-w-full truncate text-[12px] leading-5 text-[var(--label-secondary)]">
         {replyTo.kind === 'deleted' ? 'replying to a deleted comment' : 'replying to someone'}
       </span>
     );
@@ -23,10 +23,12 @@ export const ReplyLabel: React.FC<ReplyLabelProps> = ({ replyTo, friendsMap, onS
     <button
       type="button"
       onClick={() => onShowOriginal(replyTo.commentId)}
-      className="text-[12px] text-[var(--label-secondary)] cursor-pointer"
+      className="relative after:absolute after:-inset-x-1 after:-inset-y-1.5 max-w-full text-[12px] leading-5 text-[var(--label-secondary)] cursor-pointer"
     >
-      replying to{' '}
-      <span className="font-semibold text-[var(--label-primary)]">{person.isYou ? 'you' : person.firstName}</span>
+      <span className="block truncate">
+        replying to{' '}
+        <span className="font-semibold text-[var(--label-primary)]">{person.isYou ? 'you' : person.firstName}</span>
+      </span>
     </button>
   );
 };

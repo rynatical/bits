@@ -1,0 +1,165 @@
+import React from 'react';
+import { motion, useIsPresent, useReducedMotion } from 'framer-motion';
+import { MoreHorizontal } from 'lucide-react';
+import { Friend, Reply } from '../types';
+import { AudioBubble } from './AudioBubble';
+import { Avatar } from './Avatar';
+import { AutoplayGif } from './GifKeyboardDrawer';
+import { ReplyLabel } from './ReplyLabel';
+
+interface CommentRowProps {
+  comment: Reply;
+  friendsMap: Record<string, Friend>;
+  /** One step further in, below the comment that started the conversation */
+  nested: boolean;
+  /** Marked for a moment, after leading somebody here */
+  lit: boolean;
+  onSelectFriend: (friendId: string) => void;
+  onReply: () => void;
+  onShowOriginal: (commentId: string) => void;
+  /** Only your own comments have a menu. */
+  onOpenMenu?: () => void;
+  /** While this row opens or closes its gap */
+  onMove: () => void;
+}
+
+/**
+ * One comment. Every part has its place: picture, name, time, whom it answers, what it says, Reply.
+ * A part that is missing leaves no gap, and none moves what is above it, whatever kind it is.
+ */
+export const CommentRow: React.FC<CommentRowProps> = ({
+  comment,
+  friendsMap,
+  nested,
+  lit,
+  onSelectFriend,
+  onReply,
+  onShowOriginal,
+  onOpenMenu,
+  onMove,
+}) => {
+  const calm = useReducedMotion();
+  const isPresent = useIsPresent();
+  const author = friendsMap[comment.authorId];
+  if (!author) return null;
+
+  return (
+    <motion.div
+      data-row={comment.id}
+      data-lit={lit || undefined}
+      initial={calm ? { opacity: 0 } : { opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={calm ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0, height: 0 }}
+      transition={{ duration: 0.22, ease: 'easeOut' }}
+      onUpdate={onMove}
+      className={isPresent ? '' : 'overflow-hidden'}
+    >
+      <div className={nested ? 'ml-9 pl-3 border-l border-[var(--separator)]' : ''}>
+        <div
+          className={`relative flex items-start gap-2.5 pb-3.5 before:absolute before:-inset-x-2 before:-top-1.5 before:bottom-1.5 before:rounded-[14px] before:transition-colors before:duration-500 ${
+            lit ? 'before:bg-[var(--warm-tint)]' : 'before:bg-transparent'
+          }`}
+        >
+          <Avatar friend={author} size={nested ? 'xs' : 'sm'} onClick={() => onSelectFriend(author.id)} />
+          <div className="relative flex-1 min-w-0">
+            <div className="flex items-start">
+              <div className="flex-1 min-w-0 flex flex-wrap items-baseline gap-x-1.5">
+                <span className="max-w-full inline-flex items-baseline gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onSelectFriend(author.id)}
+                    className="min-w-0 truncate text-[13.5px] leading-5 font-semibold text-[var(--label-primary)] cursor-pointer"
+                  >
+                    {author.isYou ? 'You' : author.firstName}
+                  </button>
+                  <span className="shrink-0 text-[12px] leading-5 text-[var(--label-secondary)]">
+                    {comment.timestamp}
+                  </span>
+                </span>
+                <ReplyLabel replyTo={comment.replyTo} friendsMap={friendsMap} onShowOriginal={onShowOriginal} />
+              </div>
+              <div data-testid="comment-menu-place" className="w-8 h-5 shrink-0">
+                {onOpenMenu && (
+                  <button
+                    type="button"
+                    aria-label="Comment options"
+                    onClick={onOpenMenu}
+                    className="tap-area w-8 h-5 flex items-center justify-center text-[var(--label-secondary)] cursor-pointer"
+                  >
+                    <MoreHorizontal className="w-4 h-4" aria-hidden />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div data-testid="comment-content" className="mt-1 flex">
+              <Content comment={comment} friendsMap={friendsMap} onSelectFriend={onSelectFriend} />
+            </div>
+
+            <div className="mt-1 flex">
+              <button
+                type="button"
+                onClick={onReply}
+                className="relative after:absolute after:-inset-x-2 after:-top-1.5 after:-bottom-3 text-[12px] leading-4 font-semibold text-[var(--label-secondary)] hover:text-[var(--label-primary)] cursor-pointer"
+              >
+                Reply
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </motion.div>
+  );
+};
+
+const Content: React.FC<Pick<CommentRowProps, 'comment' | 'friendsMap' | 'onSelectFriend'>> = ({
+  comment,
+  friendsMap,
+  onSelectFriend,
+}) => {
+  if (comment.type === 'gif' && comment.gif) {
+    return (
+      <div className="w-full max-w-[210px]">
+        <AutoplayGif gif={comment.gif} className="w-full" />
+      </div>
+    );
+  }
+  if (comment.type === 'audio' && comment.audioUrl) {
+    return (
+      <AudioBubble
+        audioUrl={comment.audioUrl}
+        durationSec={comment.audioDurationSec ?? 1}
+        bars={comment.audioBars}
+        compact
+      />
+    );
+  }
+  if (comment.type === 'audio') {
+    return <p className="text-[14.5px] leading-5 text-[var(--label-secondary)]">This recording is not available.</p>;
+  }
+  return (
+    <p className="min-w-0 text-[14.5px] leading-5 text-[var(--label-primary)] break-words">
+      {withMentions(comment.text ?? '', friendsMap, onSelectFriend)}
+    </p>
+  );
+};
+
+/** Turns "@handle" of somebody you know into a way to their profile. */
+function withMentions(text: string, friendsMap: Record<string, Friend>, onSelectFriend: (id: string) => void) {
+  return text.split(/(@[a-z0-9_]{2,24})/gi).map((part, i) => {
+    const friend = part.startsWith('@')
+      ? Object.values(friendsMap).find((f) => f.handle.toLowerCase() === part.slice(1).toLowerCase())
+      : undefined;
+    if (!friend) return <React.Fragment key={i}>{part}</React.Fragment>;
+    return (
+      <button
+        key={i}
+        type="button"
+        onClick={() => onSelectFriend(friend.id)}
+        className="font-semibold text-[var(--warm-accent)] cursor-pointer"
+      >
+        {part}
+      </button>
+    );
+  });
+}

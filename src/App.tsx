@@ -19,7 +19,7 @@ import { ApiUser, apiUserToFriend, bitsApi, BitsApiError } from './api/client';
 import { AuthView } from './components/AuthView';
 import { BitsWordmark } from './components/BitsLogos';
 import { CircleTab } from './components/CircleTab';
-import { CommentsSheet } from './components/CommentsSheet';
+import { CommentsSheet, NewComment } from './components/CommentsSheet';
 import { ComposeSheet } from './components/ComposeSheet';
 import { DailyPromptViewer } from './components/DailyPromptViewer';
 import { FeedCard } from './components/FeedCard';
@@ -710,33 +710,32 @@ export function App() {
     }
   }, [changePost, showToast]);
 
-  const handleAddFeedReply = async (
-    postId: string,
-    reply: Omit<Reply, 'id' | 'timestamp'>
-  ): Promise<boolean> => {
-    try {
-      const audio = await uploadLocalMediaIfNeeded(reply.audioUrl, 'audio');
-      const res = await bitsApi.addComment(postId, {
-        type: reply.type,
-        text: reply.text,
-        replyToCommentId: reply.replyToCommentId,
-        replyToName: reply.replyToName,
-        audioKey: audio.mediaKey,
-        audioDurationSec: reply.audioDurationSec,
-        audioBars: reply.audioBars,
-        gif: reply.gif,
-      });
-      changePost(postId, (p) =>
-        p.replies.some((r) => r.id === res.comment.id) // the live update was faster
-          ? p
-          : { ...p, replies: [...p.replies, res.comment], commentCount: (p.commentCount ?? p.replies.length) + 1 }
-      );
-      return true;
-    } catch (err: unknown) {
-      showToast(messageOf(err));
-      return false;
-    }
+  const handleAddFeedReply = async (postId: string, { job, ...comment }: NewComment) => {
+    const audio = await job.once(`audio ${comment.audioUrl}`, () =>
+      uploadLocalMediaIfNeeded(comment.audioUrl, 'audio', undefined, job.onProgress)
+    );
+    const res = await bitsApi.addComment(postId, {
+      type: comment.type,
+      text: comment.text,
+      replyToCommentId: comment.answersCommentId,
+      audioKey: audio.mediaKey,
+      audioDurationSec: comment.audioDurationSec,
+      audioBars: comment.audioBars,
+      gif: comment.gif,
+      clientId: job.clientId,
+    });
+    changePost(postId, (p) =>
+      p.replies.some((r) => r.id === res.comment.id) // the live update was faster
+        ? p
+        : { ...p, replies: [...p.replies, res.comment], commentCount: (p.commentCount ?? p.replies.length) + 1 }
+    );
   };
+
+  const handleCommentDeleted = (postId: string, commentId: string, commentCount?: number) =>
+    changePost(postId, (p) => {
+      const replies = p.replies.filter((r) => r.id !== commentId);
+      return { ...p, replies, commentCount: commentCount ?? replies.length };
+    });
 
   /** Puts a post that was just shared at the top of the feed and shows it. */
   const showOwnNewPost = (post: FeedPost, message: string) => {
@@ -1598,6 +1597,7 @@ export function App() {
           {activeCommentsPost && (
             <CommentsSheet
               key={activeCommentsPost.id}
+              postId={activeCommentsPost.id}
               draftKey={activeCommentsPost.id}
               authorFirstName={
                 activeCommentsAuthor?.isYou ? 'your' : activeCommentsAuthor?.firstName ?? 'your friend'
@@ -1609,7 +1609,8 @@ export function App() {
               allowVideoReply
               onClose={() => setCommentsPostId(null)}
               onSelectFriend={handleSelectFriend}
-              onAddReply={(r) => handleAddFeedReply(activeCommentsPost.id, r)}
+              onAddReply={(comment) => handleAddFeedReply(activeCommentsPost.id, comment)}
+              onDeleted={(id, count) => handleCommentDeleted(activeCommentsPost.id, id, count)}
               onStartVideoReply={() =>
                 setComposeContext({
                   mode: 'video-reply',
