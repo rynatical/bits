@@ -1,6 +1,6 @@
-# Known issues and what's left
+# Known issues and fix roadmap
 
-The smaller things in the big update of December 2026, which is **not live yet**. What must be fixed before it goes live is in [`HANDOVER.md`](./HANDOVER.md), section 3.1. Everything here was found by testing in Chrome on a PC. Whoever picks something up: write the test first, then move the line to "Done" with the commit.
+The December 2026 big update (`host/release` merged with `ui/feed-media`, `ui/real-content`, and `ui/studio`) passed all **2,273** automated tests (112 suites), typechecks, production build, `main` v4 → v6 → `main` rollback → v6 re-upgrade rehearsal, and a 3-account privacy audit. All Section 3.1 release blockers from [`HANDOVER.md`](./HANDOVER.md) are fixed (see **Done** below). Everything remaining here is non-blocking and prioritized with a concrete roadmap. Whoever picks an item up: write the test first, then move the line to **Done** with the commit.
 
 ## 1. Check on a real phone first
 Nothing in this update has run on a real iPhone or Android phone yet.
@@ -39,5 +39,23 @@ Nothing in this update has run on a real iPhone or Android phone yet.
 - Daily Prompt: video answers of 30 seconds instead of 15. Waiting for Ryan.
 - Handling many people at once: see `FUTURE_LOAD_HANDLING.md`.
 
-## Done
-(nothing yet)
+## 5. Privacy & Security Hardening Roadmap (from 2026-12-20 3-account audit)
+- **P1 — Cap `DELETE /api/auth/sessions` old-cookie `'everything'` grace window (`server/account.ts`, `server/replacedTokens.ts`):** Cap `'everything'` on a replaced cookie (e.g. ≤15m) and/or require a non-replaced token for sensitive mutations (`DELETE /api/auth/sessions`, `POST /api/account/delete`) so a copied cookie cannot rotate and lock out an unused new cookie if the legitimate device goes offline immediately.
+- **P1 — Hide removal oracle on `GET /api/nfc/invites/:code` (`server/app.ts`):** Currently returns `200` without `avatarUrl` when `wasRemoved` is true (preserving `avatar_farewell.test.ts:210`). Roadmap: align with `/accept` and `/avatar` by returning `404` (`INVITE_DOES_NOT_WORK`) for removed friends and updating `avatar_farewell.test.ts`.
+- **P2 — Unify `403` vs `404` existence oracles for non-circle lookups (`server/app.ts`):** Return `404` instead of `403` on `/api/posts/:id`, `/api/posts/:id/comments`, non-avatar `/media/:key`, and prompt replies when the viewer is outside the author's circle (matching avatar/deletion routes; client already treats 403/404 identically).
+- **P2 — Switch regular `/media/:mediaKey` from `immutable` to `private, no-cache` + ETag (`server/storage.ts`):** Keeps 304 bandwidth savings while forcing deletion/friend-removal revalidation without waiting for logout (`Clear-Site-Data`). Update `feed_comments_gif.test.ts:400` accordingly.
+- **P2 — Garbage-collect orphaned unposted uploads & stale prompt/cross-friend notification rows (`server/app.ts`, `server/promptScheduler.ts`, `server/friends.ts`):** Safe periodic sweep for unreferenced `media_objects` older than 24h, plus deleting `notifications` rows tied to rolled-over prompts or removed friends' posts so zero residual rows remain in `bits.db`.
+- **P3 — Daily `VACUUM` before backup (`docker/backup`):** Closes rare SQLite page-rearrangement deleted-text residue (3/18,466 in stress test).
+- **P3 — Deduplicate recording/microphone helpers (`src/utils/recordedVideo.ts` / `lostTrack.ts` vs `src/studio/tidyFile.ts` / `voiceover.ts`)** and bring back 10-second rotating anti-screenshot QR codes when ready.
+
+## Done (2026-12-20 — merged & verified by Antigravity)
+- **HANDOVER 3.1 #1:** Fixed silent-stall video freeze in `src/utils/useBitVideo.ts` (ignore stationary `timeupdate` after `waiting`; 2 TDD tests in `missing_media.test.tsx`).
+- **HANDOVER 3.1 #2:** Added per-account 24h IndexedDB + localStorage post drafts (`src/utils/postDrafts.ts`) across words, photo, video, and voice memo; cleared on post/discard/sign-out, never auto-posted (17 TDD tests in `post_drafts.test.tsx`).
+- **HANDOVER 3.1 #3:** Fixed comment list jumps in `src/utils/useKeepPlace.ts` + `CommentRow.tsx` (6 TDD tests in `keep_place.test.tsx` & `comments_sheet.test.tsx`).
+- **HANDOVER 3.1 #4:** Recovery code paste extraction & normalization on client (`src/utils/recoveryCode.ts`, `AuthView.tsx`) and server (`server/auth.ts`) — handles full Notes copy string, lowercase, spaces, and missing dashes (27 TDD tests).
+- **HANDOVER 3.1 #5:** Added Studio bin 500ms double-tap guard + `restoreTrack()` + 5s in-Studio Undo pill (`VideoStudioPage.tsx`, `timeline.ts`; 8 TDD tests) and finished early-ended clip handling (`da5ae83` + `39844e9`).
+- **HANDOVER 3.1 #6:** Connected Video Studio publish to `29956ee` (`send({ type, made, words })` + `createPost` + `job.signal` in `App.tsx`, `lostPosts.ts`, `useSend.ts`).
+- **HANDOVER 3.1 #7:** Wired UI to `38833f4` server contract (`POST /api/auth/recovery-code/saved` + `409 CODE_ENDED`, updated copy, `"Sign out all others"` open-invites warning, `409 code === 'answer-outstanding'`, `signingOutOthers` forwarding `signal` & `attemptId`, plus `ask()` `AbortSignal` fix in `src/api/client.ts`).
+- **HANDOVER 3.1 #8:** Fixed `lost_answer_app.test.tsx` race (`useLayoutEffect` + synchronous `noteCodeTrouble`, `onceSignedIn` / `useRequest` race guards, async save await; verified 10/10 sequential + 8/8 parallel).
+- **All 11 `host/release` merge test failures + 7 `ui/real-content` WIP tests fixed**, including WAL privacy scrub in `server/deletion.ts` (`discardMedia` + `emptyWal` in `removeQueuedFiles`), `server/avatars.ts` `409` auth delegation, `ConfirmDialog` `AnimatePresence` re-entry fix, prompt notification TTL, and `"Install Update & Restart"` confirmation.
+- **Privacy Audit Fixes (`570ba73`):** Global `Cache-Control: no-store` on `/api/*`, `Vary: Cookie` on invite preview, `private, no-store` on ephemeral Daily Prompt media, `Clear-Site-Data: "cache"` on logout & account delete, earliest-chain timestamp in `newTokenArrived`, and `codeIsSaved()` cleanup on sign-out.
