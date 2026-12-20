@@ -1856,7 +1856,7 @@ export function App() {
           ))}
         </AnimatePresence>
 
-        {/* Frosted Toast, over everything, sheets included */}
+        {/* Toast, over everything, sheets included. Solid, as it may lie on a picture or on text */}
         {createPortal(
         <AnimatePresence>
           {toast && (
@@ -1868,7 +1868,7 @@ export function App() {
               role="status"
               className="pointer-events-none fixed top-14 inset-x-0 mx-auto w-full max-w-[430px] px-4 z-[90] flex justify-center safe-top"
             >
-              <div className="glass-pill rounded-full px-4 py-2 text-[12.5px] font-semibold text-[var(--label-primary)] text-center max-w-[330px]">
+              <div className="rounded-[20px] bg-[var(--bg-card)] border border-[var(--separator)] shadow-[var(--shadow-float)] px-4 py-2 text-[13px] font-semibold text-[var(--label-primary)] text-center max-w-[330px]">
                 {toast}
               </div>
             </motion.div>
