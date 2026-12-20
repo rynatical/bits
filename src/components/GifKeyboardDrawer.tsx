@@ -105,18 +105,24 @@ const QUICK_TAGS = ['Laugh', 'Yes', 'Celebration', 'Mood', 'Coffee', 'Mind Blown
 export const GifKeyboardDrawer: React.FC<GifKeyboardDrawerProps> = ({ onSelectGif, onClose }) => {
   const [query, setQuery] = useState('');
   const [items, setItems] = useState<CommentGif[]>([]);
-  const [attribution, setAttribution] = useState('Powered By GIPHY');
+  const [attribution, setAttribution] = useState('');
   const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     const timer = window.setTimeout(async () => {
       setLoading(true);
-      const res = await searchOfficialGifs(query);
-      if (!cancelled) {
+      setFailed(false);
+      try {
+        const res = await searchOfficialGifs(query);
+        if (cancelled) return;
         setItems(res.items);
         setAttribution(res.attribution);
-        setLoading(false);
+      } catch {
+        if (!cancelled) setFailed(true);
+      } finally {
+        if (!cancelled) setLoading(false);
       }
     }, query ? 220 : 0);
 
@@ -192,7 +198,11 @@ export const GifKeyboardDrawer: React.FC<GifKeyboardDrawerProps> = ({ onSelectGi
         {loading ? (
           <div className="h-full flex items-center justify-center text-[var(--label-tertiary)] gap-2 text-[12px]">
             <Loader2 className="w-4 h-4 animate-spin" />
-            <span>Loading official GIFs…</span>
+            <span>Loading GIFs…</span>
+          </div>
+        ) : failed || items.length === 0 ? (
+          <div className="h-full flex items-center justify-center text-[var(--label-tertiary)] text-[12px]">
+            {failed ? "Couldn't load GIFs. Try again in a moment." : 'No GIFs found.'}
           </div>
         ) : (
           <div className="grid grid-cols-2 gap-2">
@@ -219,7 +229,7 @@ export const GifKeyboardDrawer: React.FC<GifKeyboardDrawerProps> = ({ onSelectGi
 
       {/* Mandatory GIPHY / KLIPY Attribution Footer */}
       <div className="px-3 py-1 border-t border-[var(--separator)] flex items-center justify-between text-[10px] text-[var(--label-tertiary)] shrink-0">
-        <span>Inline autoplaying · Comments only</span>
+        <span>For comments only</span>
         <span className="font-semibold">{attribution}</span>
       </div>
     </motion.div>

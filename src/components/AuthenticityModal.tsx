@@ -4,6 +4,7 @@ import { Camera, Loader2, ShieldAlert, ShieldCheck } from 'lucide-react';
 
 export interface AuthenticityModalState {
   phase: 'checking' | 'failed';
+  title?: string;
   reason?: string;
 }
 
@@ -45,14 +46,13 @@ export const AuthenticityModal: React.FC<AuthenticityModalProps> = ({ state, onD
                 Checking capture authenticity
               </h3>
               <p className="text-[13px] leading-relaxed text-[var(--label-secondary)]">
-                bits quietly verifies camera EXIF / QuickTime metadata or a bits export signature on
-                your device so your circle stays 100% real moments — never screenshots or reposted
-                memes.
+                bits makes sure this came from a camera, so your circle only sees real moments, never
+                screenshots or reposted memes.
               </p>
             </div>
             <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--bg-secondary)] text-[11px] font-medium text-[var(--label-secondary)]">
               <ShieldCheck className="w-3.5 h-3.5 text-[var(--warm-accent)]" />
-              <span>Processed locally before upload</span>
+              <span>Checked on your phone</span>
             </div>
           </>
         ) : (
@@ -62,18 +62,18 @@ export const AuthenticityModal: React.FC<AuthenticityModalProps> = ({ state, onD
             </div>
             <div className="space-y-1.5">
               <h3 className="font-display text-[18px] font-bold text-[var(--label-primary)]">
-                Capture couldn&apos;t be verified
+                {state.title ?? "Capture couldn't be verified"}
               </h3>
               <p className="text-[13px] leading-relaxed text-[var(--label-secondary)]">
                 {state.reason ??
-                  'This file is missing authentic phone camera metadata or a bits export signature. Screenshots and downloaded web images cannot be posted.'}
+                  "This doesn't look like it came from a phone camera or from bits, so it can't be shared."}
               </p>
             </div>
             <div className="rounded-[16px] bg-[var(--bg-secondary)] p-3 text-left text-[12px] text-[var(--label-secondary)] flex items-start gap-2">
               <Camera className="w-4 h-4 text-[var(--warm-accent)] shrink-0 mt-0.5" />
               <span>
-                Take a photo or video directly with your camera, or import an untouched file from
-                your phone camera or bits Video Studio.
+                Take a photo or video with your camera, or choose an original from your phone camera
+                or one saved from bits.
               </span>
             </div>
             <motion.button

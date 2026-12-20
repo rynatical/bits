@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { HeroAudioPlayer } from '../../src/components/AudioBubble.tsx';
+import { AudioBubble, HeroAudioPlayer } from '../../src/components/AudioBubble.tsx';
 import { AuthenticityModal } from '../../src/components/AuthenticityModal.tsx';
 import { CommentsSheet } from '../../src/components/CommentsSheet.tsx';
 import { DailyPromptViewer } from '../../src/components/DailyPromptViewer.tsx';
@@ -11,6 +11,7 @@ import { LandingPage } from '../../src/components/LandingPage.tsx';
 import { NfcInviteView } from '../../src/components/NfcInviteView.tsx';
 import { bitsApi } from '../../src/api/client.ts';
 import { FeedPost, Friend } from '../../src/types.ts';
+import { installFakeMicrophone } from './fakeMedia.ts';
 
 beforeAll(() => {
   globalThis.ResizeObserver = class {
@@ -82,7 +83,7 @@ describe('FeedCard (Lazy Comment Count, Proxy Placeholder, Silent Authenticity, 
       authorId: 'priya',
       type: 'video-reply',
       timestamp: '2h ago',
-      mediaUrl: '/photos-720p/feed-cooking.jpg',
+      mediaUrl: '/media/0123456789abcdef0123456789abcdef.jpg',
       proxyDataUrl: 'data:image/jpeg;base64,/9j/2wBD',
       authSource: 'bits-camera',
       durationSec: 10,
@@ -123,6 +124,7 @@ describe('HeroAudioPlayer (Morphing Play Button <-> Flattened Waveform + Touch S
   it('ignores vertical scroll drags, plays on clean tap release, survives pointercancel, and pauses on second tap', () => {
     render(
       <HeroAudioPlayer
+        audioUrl="/media/memo.m4a"
         durationSec={44}
         bars={[30, 60, 90, 50, 80, 40]}
         autoCaption="Bringing pastries to the park at ten."
@@ -159,6 +161,7 @@ describe('HeroAudioPlayer (Morphing Play Button <-> Flattened Waveform + Touch S
   it('renders inline Text+Audio variant as a stable full-width pill that morphs cleanly without layout jumps', () => {
     render(
       <HeroAudioPlayer
+        audioUrl="/media/memo.m4a"
         durationSec={28}
         bars={[30, 60, 90, 50, 80, 40]}
         variant="inline"
@@ -174,8 +177,91 @@ describe('HeroAudioPlayer (Morphing Play Button <-> Flattened Waveform + Touch S
   });
 });
 
+describe('Voice playback', () => {
+  it('pauses the recording that is playing when another one starts', () => {
+    const paused: string[] = [];
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(function (this: HTMLMediaElement) {
+      paused.push(this.getAttribute('src') ?? '');
+      fireEvent.pause(this);
+    });
+    render(
+      <>
+        <AudioBubble audioUrl="/media/first.m4a" durationSec={10} />
+        <AudioBubble audioUrl="/media/second.m4a" durationSec={10} />
+      </>
+    );
+
+    fireEvent.click(screen.getAllByRole('button', { name: /play voice/i })[0]);
+    expect(paused).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: /play voice/i }));
+
+    expect(paused).toEqual(['/media/first.m4a']);
+    expect(screen.getAllByRole('button', { name: /pause voice/i })).toHaveLength(1);
+    play.mockRestore();
+    pause.mockRestore();
+  });
+
+  it('plays the recording itself, and follows its position', () => {
+    const played: string[] = [];
+    const paused = vi.fn();
+    let element: HTMLMediaElement | undefined;
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(function (this: HTMLMediaElement) {
+      element = this;
+      played.push(this.getAttribute('src') ?? '');
+      return Promise.resolve();
+    });
+    const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(paused);
+    render(<AudioBubble audioUrl="/media/reply.m4a" durationSec={10} bars={[40, 60]} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /play voice/i }));
+    expect(played).toEqual(['/media/reply.m4a']);
+
+    Object.defineProperty(element!, 'currentTime', { configurable: true, value: 4 });
+    fireEvent.timeUpdate(element!);
+    expect(screen.getByText('0:06')).toBeInTheDocument(); // what is left to hear
+
+    fireEvent.click(screen.getByRole('button', { name: /pause voice/i }));
+    expect(paused).toHaveBeenCalled();
+    play.mockRestore();
+    pause.mockRestore();
+  });
+
+  it('shows no player for an old voice post that has no recording', () => {
+    const post: FeedPost = {
+      id: 'p-old',
+      authorId: 'maya',
+      type: 'discussion',
+      timestamp: '2d ago',
+      voiceMemo: { durationSec: 12, bars: [40], autoCaption: 'Words nobody said' },
+      replies: [],
+    };
+    render(
+      <FeedCard
+        post={post}
+        friendsMap={FRIENDS_MAP}
+        isActive
+        dockVisible
+        onSelectFriend={vi.fn()}
+        onOpenComments={vi.fn()}
+        onStartVideoReply={vi.fn()}
+        onShowToast={vi.fn()}
+      />
+    );
+    expect(screen.queryByRole('button', { name: /play voice/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Words nobody said/)).not.toBeInTheDocument();
+    expect(screen.getByText(/recording is not available/i)).toBeInTheDocument();
+  });
+});
+
 describe('CommentsSheet (@Mentions Autocomplete, Official GIFs, Await-Before-Clear F9)', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it('supports @mention autocomplete, non-pausable GIFs, and preserves draft if submission fails', async () => {
+    vi.stubEnv('VITE_GIPHY_API_KEY', 'test-key');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: [] }) }));
     const onAddReply = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     render(
       <CommentsSheet
@@ -188,9 +274,9 @@ describe('CommentsSheet (@Mentions Autocomplete, Official GIFs, Await-Before-Cle
             authorId: 'priya',
             type: 'gif',
             gif: {
-              provider: 'bits-demo',
-              id: 'demo_onmyway',
-              mp4Url: '/videos-720p/walk-720p.mp4',
+              provider: 'giphy',
+              id: 'onmyway',
+              mp4Url: 'https://media.giphy.com/media/onmyway/200w.mp4',
               width: 220,
               height: 165,
               title: 'On My Way',
@@ -231,6 +317,60 @@ describe('CommentsSheet (@Mentions Autocomplete, Official GIFs, Await-Before-Cle
     // Open in-app GIF keyboard drawer
     fireEvent.click(screen.getByRole('button', { name: /Open GIF keyboard/i }));
     expect(await screen.findByPlaceholderText(/Search GIPHY GIFs/i)).toBeInTheDocument();
+    vi.unstubAllGlobals();
+  });
+
+  it('offers no GIF button when no GIF provider key is set up', () => {
+    render(
+      <CommentsSheet
+        authorFirstName="Maya"
+        friendsMap={FRIENDS_MAP}
+        currentUserId="u_ryan"
+        replies={[]}
+        onClose={vi.fn()}
+        onSelectFriend={vi.fn()}
+        onAddReply={vi.fn()}
+        onShowToast={vi.fn()}
+      />
+    );
+    expect(screen.getByRole('button', { name: /Record voice comment/i })).toBeInTheDocument();
+    expect(screen.queryByText(/GIF/)).not.toBeInTheDocument();
+  });
+
+  it('sends the recording itself as a voice comment, and keeps it when sending fails', async () => {
+    URL.createObjectURL = vi.fn(() => 'blob:http://localhost/voice');
+    URL.revokeObjectURL = vi.fn();
+    const mic = installFakeMicrophone();
+    const onAddReply = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    render(
+      <CommentsSheet
+        authorFirstName="Maya"
+        friendsMap={FRIENDS_MAP}
+        currentUserId="u_ryan"
+        replies={[]}
+        onClose={vi.fn()}
+        onSelectFriend={vi.fn()}
+        onAddReply={onAddReply}
+        onShowToast={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Record voice comment/i }));
+    const stop = await screen.findByRole('button', { name: /Stop voice comment/i });
+    await act(async () => mic.advance(4000));
+    fireEvent.click(stop);
+
+    await waitFor(() => expect(onAddReply).toHaveBeenCalledTimes(1));
+    expect(onAddReply.mock.calls[0][0]).toMatchObject({
+      type: 'audio',
+      audioUrl: 'blob:http://localhost/voice',
+      audioDurationSec: 4,
+    });
+
+    fireEvent.click(await screen.findByRole('button', { name: /Try again/i }));
+    await waitFor(() => expect(onAddReply).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Try again/i })).not.toBeInTheDocument());
+    mic.restore();
   });
 
   it('nests replies under parent comment with Instagram-style View/Hide replies and anchors replies to root comment', async () => {

@@ -1,26 +1,25 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowRight,
   Camera,
-  CheckCircle2,
   CornerDownRight,
-  Cpu,
+  Image as ImageIcon,
+  Loader2,
   MessageSquareText,
   Mic,
-  ShieldAlert,
   ShieldCheck,
   Square,
   Trash2,
   Video,
 } from 'lucide-react';
-import { SAMPLE_CAPTURE_PHOTOS } from '../data/mockData';
-import { AuthSource, ComposeContext, ComposeMode } from '../types';
+import { ComposeContext, ComposeMode } from '../types';
 import {
   downscaleImageTo720p,
-  extractSignedVideoPosterDataUrl,
-  formatBytes,
+  MAX_VIDEO_SEC,
+  readCapturedVideo,
   verifyMediaAuthenticity,
+  videoLimitReason,
 } from '../utils/mediaAuth';
 import { AudioBubble, formatAudioTime } from './AudioBubble';
 import { AuthenticityModal, AuthenticityModalState } from './AuthenticityModal';
@@ -30,40 +29,44 @@ import {
   InlineCameraViewfinder,
 } from './InlineCameraViewfinder';
 import { generateLowResProxyDataUrl } from '../utils/mediaCache';
-import { playSoftTap, playVoiceNoteCue } from '../utils/sound';
+import { playSoftTap } from '../utils/sound';
+import { MAX_VOICE_SEC, useVoiceRecorder, VoiceRecording } from '../utils/useVoiceRecorder';
+
+export interface CapturedVideo {
+  videoUrl: string;
+  posterUrl?: string;
+  durationSec?: number;
+}
 
 interface ComposeSheetProps {
   context: ComposeContext;
   onClose: () => void;
-  onPublishDiscussion: (
-    text: string,
-    voiceMemo?: { durationSec: number; bars: number[]; autoCaption?: string }
-  ) => void;
-  onPublishPhoto: (
-    mediaUrl720p: string,
-    caption: string,
-    authSource: AuthSource,
-    sizeKb?: number,
-    proxyDataUrl?: string
-  ) => void;
+  /** The publish callbacks resolve to whether the post went out; the sheet stays open if it did not. */
+  onPublishDiscussion: (text: string, voiceMemo?: VoiceRecording) => Promise<boolean>;
+  onPublishPhoto: (mediaUrl: string, caption: string, proxyDataUrl?: string) => Promise<boolean>;
   onPublishVideoQuick: (
-    mediaUrl: string,
-    videoUrl720p: string | undefined,
-    durationSec: number,
+    video: CapturedVideo,
     caption: string,
-    authSource: AuthSource,
     replyingTo?: ComposeContext['replyingTo']
+  ) => Promise<boolean>;
+  onOpenVideoStudio: (
+    init: CapturedVideo & { caption: string; replyingTo?: ComposeContext['replyingTo'] }
   ) => void;
-  onOpenVideoStudio: (init: {
-    mediaUrl: string;
-    videoUrl?: string;
-    isVideoBlob: boolean;
-    durationSec: number;
-    caption: string;
-    authSource: AuthSource;
-    replyingTo?: ComposeContext['replyingTo'];
-  }) => void;
 }
+
+/** What the preview box shows before there is a capture. */
+const NothingCaptured: React.FC<{ icon: React.ReactNode; label: string; busy: boolean }> = ({
+  icon,
+  label,
+  busy,
+}) => (
+  <div className="rounded-[22px] aspect-[4/3] bg-[var(--bg-secondary)] border border-[var(--separator)] flex flex-col items-center justify-center gap-2.5">
+    <div className="w-12 h-12 rounded-full bg-[var(--bg-card)] text-[var(--label-tertiary)] flex items-center justify-center">
+      {busy ? <Loader2 className="w-5 h-5 animate-spin text-[var(--warm-accent)]" /> : icon}
+    </div>
+    <p className="text-[13px] font-medium text-[var(--label-secondary)]">{busy ? 'One moment…' : label}</p>
+  </div>
+);
 
 const SEGMENTS: { id: ComposeMode; label: string }[] = [
   { id: 'discussion', label: 'Talk' },
@@ -83,258 +86,127 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
   const [text, setText] = useState('');
   const [caption, setCaption] = useState('');
 
-  // Talk Voice Memo state (capped at 60 seconds / 1:00)
-  const [recordingMemo, setRecordingMemo] = useState(false);
-  const [memoSec, setMemoSec] = useState(0);
-  const [voiceMemo, setVoiceMemo] = useState<{
-    durationSec: number;
-    bars: number[];
-    autoCaption?: string;
-  } | null>(null);
+  // Talk voice memo (one minute at most)
+  const [voiceMemo, setVoiceMemo] = useState<VoiceRecording | null>(null);
+  const recorder = useVoiceRecorder(setVoiceMemo, 28);
 
-  // Authentic Capture state (NO open photo library allowed!)
-  const [selectedPhotoUrl, setSelectedPhotoUrl] = useState<string>(SAMPLE_CAPTURE_PHOTOS[4].url);
-  const [selectedProxyUrl, setSelectedProxyUrl] = useState<string | undefined>(undefined);
-  const [photoSizeKb, setPhotoSizeKb] = useState<number>(113);
+  // Captures start empty: only the camera, or a file that passes the authenticity check, fills them.
+  const [photo, setPhoto] = useState<{ url: string; proxyUrl?: string } | null>(null);
+  const [video, setVideo] = useState<CapturedVideo | null>(null);
+  const [preparing, setPreparing] = useState(false);
+  const [posting, setPosting] = useState(false);
   const [authModal, setAuthModal] = useState<AuthenticityModalState | null>(null);
-
-  const [selectedVideoPoster, setSelectedVideoPoster] = useState<string>(SAMPLE_CAPTURE_PHOTOS[5].url);
-  const [selectedVideoSrc, setSelectedVideoSrc] = useState<string | undefined>(
-    SAMPLE_CAPTURE_PHOTOS[5].videoUrl
-  );
-  const [selectedIsVideoBlob, setSelectedIsVideoBlob] = useState<boolean>(true);
-  const [videoDurationSec, setVideoDurationSec] = useState<number>(10);
   const [inlineCamOpen, setInlineCamOpen] = useState<boolean>(false);
 
-  // Verification status feedback
-  const [authSource, setAuthSource] = useState<AuthSource>('bits-camera');
-  const [verifyBanner, setVerifyBanner] = useState<{
-    ok: boolean;
-    title: string;
-    detail: string;
-  }>({
-    ok: true,
-    title: 'In-App Camera Ready · 720p Med-Light',
-    detail: 'Only live camera captures, iPhone camera EXIF, or Bits exported drafts allowed.',
-  });
-
-  // Live camera inputs (capture="environment" opens native iPhone camera directly!)
+  // Live camera inputs (capture="environment" opens the phone's own camera directly)
   const photoCameraRef = useRef<HTMLInputElement>(null);
   const videoCameraRef = useRef<HTMLInputElement>(null);
-  // Strictly verified metadata import (ONLY passes if EXIF = phone camera OR BITS_VERIFIED_V1 marker!)
-  const verifiedPhotoImportRef = useRef<HTMLInputElement>(null);
-  const verifiedVideoImportRef = useRef<HTMLInputElement>(null);
+  // Existing files: only accepted when they come from a phone camera or from bits
+  const photoImportRef = useRef<HTMLInputElement>(null);
+  const videoImportRef = useRef<HTMLInputElement>(null);
 
   const isVideoReply = mode === 'video-reply';
   const isVideoMode = mode === 'video' || isVideoReply;
 
-  const finishMemo = (secs: number) => {
-    setRecordingMemo(false);
-    setMemoSec(0);
-    playVoiceNoteCue(false);
-    const dur = Math.min(60, Math.max(2, secs));
-    setVoiceMemo({
-      durationSec: dur,
-      bars: Array.from({ length: 28 }, () => Math.floor(22 + Math.random() * 74)),
-      autoCaption:
-        "Quick voice update from my walk — thinking about catching up with everyone this weekend if you're around.",
-    });
-  };
-
-  useEffect(() => {
-    if (!recordingMemo) return;
-    const id = window.setInterval(() => {
-      setMemoSec((s) => Math.min(60, s + 1));
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [recordingMemo]);
-
-  useEffect(() => {
-    if (recordingMemo && memoSec >= 60) {
-      finishMemo(60);
-    }
-  }, [recordingMemo, memoSec]);
-
   const toggleMemoRecord = () => {
-    if (recordingMemo) {
-      finishMemo(memoSec || 3);
-    } else {
-      setVoiceMemo(null);
-      setMemoSec(1);
-      setRecordingMemo(true);
-      playVoiceNoteCue(true);
+    if (recorder.recording) recorder.stop();
+    else void recorder.start();
+  };
+
+  const loadPhoto = async (file: File) => {
+    const [url, proxyUrl] = await Promise.all([downscaleImageTo720p(file), generateLowResProxyDataUrl(file)]);
+    setPhoto({ url, proxyUrl });
+  };
+
+  /** Returns false, with the reason on screen, when the clip is over the limits. */
+  const loadVideo = async (file: File): Promise<boolean> => {
+    const { posterUrl, durationSec } = await readCapturedVideo(file);
+    const reason = videoLimitReason(file, durationSec);
+    if (reason) {
+      setAuthModal({ phase: 'failed', title: "This video can't be shared", reason });
+      return false;
+    }
+    setVideo({
+      videoUrl: URL.createObjectURL(file),
+      posterUrl,
+      durationSec: durationSec === undefined ? undefined : Math.max(1, Math.round(durationSec)),
+    });
+    return true;
+  };
+
+  const handleLiveCamera = async (e: React.ChangeEvent<HTMLInputElement>, kind: 'photo' | 'video') => {
+    const input = e.target;
+    const file = input.files?.[0];
+    if (!file) return;
+    setPreparing(true);
+    try {
+      if (kind === 'photo') await loadPhoto(file);
+      else await loadVideo(file);
+    } finally {
+      setPreparing(false);
+      input.value = '';
     }
   };
 
-  // Direct camera capture (auto-trusted as bits-camera + real on-device 720p medium-light compression!)
-  const handleLiveCameraPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const handleImport = async (e: React.ChangeEvent<HTMLInputElement>, kind: 'photo' | 'video') => {
+    const input = e.target;
+    const file = input.files?.[0];
     if (!file) return;
     setAuthModal({ phase: 'checking' });
-    const [compressed, proxy] = await Promise.all([
-      downscaleImageTo720p(file),
-      generateLowResProxyDataUrl(file),
-    ]);
-    setSelectedPhotoUrl(compressed.dataUrl);
-    setSelectedProxyUrl(proxy);
-    setPhotoSizeKb(Math.max(1, Math.round(compressed.compressedBytes / 1024)));
-    setAuthSource('bits-camera');
-    setVerifyBanner({
-      ok: true,
-      title: `Ready · 720p (${formatBytes(compressed.compressedBytes)})`,
-      detail: `Compressed locally from ${compressed.originalWidth}×${compressed.originalHeight} (${formatBytes(compressed.originalBytes)})`,
-    });
-    window.setTimeout(() => setAuthModal(null), 450);
-    e.target.value = '';
-  };
-
-  const handleLiveCameraVideo = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setAuthModal({ phase: 'checking' });
-    const url = URL.createObjectURL(file);
-    // Extract a signed 720p poster frame (never keep hardcoded demo /photos-720p/ path! Fixes H-P2-3)
-    const poster = await extractSignedVideoPosterDataUrl(file);
-    setSelectedVideoPoster(poster ?? '');
-    setSelectedVideoSrc(url);
-    setSelectedIsVideoBlob(true);
-    setAuthSource('bits-camera');
-    setVerifyBanner({
-      ok: true,
-      title: 'Camera clip ready · 720p',
-      detail: `Downscaling ${formatBytes(file.size)} → 720p Med-Light locally on device`,
-    });
-    window.setTimeout(() => setAuthModal(null), 450);
-    e.target.value = '';
-  };
-
-  // Silent background binary EXIF / QuickTime / BITS_VERIFIED_V1 verification with explainer + failure popup
-  const handleVerifiedImport = async (
-    e: React.ChangeEvent<HTMLInputElement>,
-    kind: 'photo' | 'video'
-  ) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setAuthModal({ phase: 'checking' });
-    const [check] = await Promise.all([
-      verifyMediaAuthenticity(file),
-      new Promise((r) => window.setTimeout(r, 420)),
-    ]);
+    const check = await verifyMediaAuthenticity(file);
     if (!check.ok) {
-      const reason = check.reason ?? 'Missing authentic camera metadata or bits capture signature.';
-      setVerifyBanner({
-        ok: false,
-        title: 'Capture blocked',
-        detail: reason,
-      });
-      setAuthModal({ phase: 'failed', reason });
-      e.target.value = '';
-      return;
+      setAuthModal({ phase: 'failed', reason: check.reason });
+    } else if (kind === 'photo' && file.type.startsWith('video/')) {
+      setAuthModal({ phase: 'failed', title: 'This is a video', reason: 'Switch to Video to share it.' });
+    } else if (kind === 'photo') {
+      await loadPhoto(file);
+      setAuthModal(null);
+    } else if (await loadVideo(file)) {
+      setAuthModal(null);
     }
-
-    const src = check.source ?? 'phone-camera';
-    setAuthSource(src);
-
-    if (kind === 'photo' && !file.type.startsWith('video/')) {
-      const [compressed, proxy] = await Promise.all([
-        downscaleImageTo720p(file),
-        generateLowResProxyDataUrl(file),
-      ]);
-      setSelectedPhotoUrl(compressed.dataUrl);
-      setSelectedProxyUrl(proxy);
-      setPhotoSizeKb(Math.max(1, Math.round(compressed.compressedBytes / 1024)));
-      setVerifyBanner({
-        ok: true,
-        title: `Ready · 720p (${formatBytes(compressed.compressedBytes)})`,
-        detail: `Downscaled locally from ${compressed.originalWidth}×${compressed.originalHeight}`,
-      });
-    } else {
-      const url = URL.createObjectURL(file);
-      const poster = await extractSignedVideoPosterDataUrl(file);
-      setSelectedVideoPoster(poster ?? '');
-      setSelectedVideoSrc(url);
-      setSelectedIsVideoBlob(true);
-      setVerifyBanner({
-        ok: true,
-        title: 'Ready · Auto 720p Med-Light',
-        detail: 'Processed locally on device',
-      });
-    }
-    setAuthModal(null);
-    e.target.value = '';
+    input.value = '';
   };
 
   const handleInlineCapture = (res: InlineCameraCaptureResult) => {
     setInlineCamOpen(false);
-    setAuthSource('bits-camera');
     if (res.kind === 'photo') {
-      setSelectedPhotoUrl(res.mediaUrl);
-      setSelectedProxyUrl(res.proxyDataUrl);
-      setPhotoSizeKb(Math.max(1, Math.round(res.sizeBytes / 1024)));
-      setVerifyBanner({
-        ok: true,
-        title: `Inline Capture Ready · 720p (${formatBytes(res.sizeBytes)})`,
-        detail: 'Captured live inside bits & signed on-device',
-      });
+      setPhoto({ url: res.mediaUrl, proxyUrl: res.proxyDataUrl });
     } else {
-      setSelectedVideoPoster(res.mediaUrl);
-      setSelectedVideoSrc(res.videoUrl);
-      setSelectedIsVideoBlob(true);
-      setVideoDurationSec(res.durationSec ?? 10);
-      setVerifyBanner({
-        ok: true,
-        title: `Inline Video Ready · 720p (${formatBytes(res.sizeBytes)})`,
-        detail: 'Recorded live inside bits & signed on-device',
-      });
+      setVideo({ videoUrl: res.videoUrl, posterUrl: res.mediaUrl, durationSec: res.durationSec });
     }
   };
 
-  const canPost = (() => {
-    if (mode === 'discussion') return text.trim().length > 0 || voiceMemo !== null;
-    return verifyBanner.ok;
-  })();
+  const hasSomethingToPost =
+    mode === 'discussion'
+      ? !recorder.recording && (text.trim().length > 0 || voiceMemo !== null)
+      : mode === 'photo'
+        ? photo !== null
+        : video !== null;
+  const canPost = hasSomethingToPost && !posting;
 
-  const handlePost = () => {
+  const publish = (): Promise<boolean> => {
+    if (mode === 'discussion') return onPublishDiscussion(text.trim(), voiceMemo ?? undefined);
+    if (mode === 'photo') return onPublishPhoto(photo!.url, caption.trim(), photo!.proxyUrl);
+    return onPublishVideoQuick(video!, caption.trim(), context.replyingTo);
+  };
+
+  const handlePost = async () => {
     if (!canPost) return;
     playSoftTap();
-    if (mode === 'discussion') {
-      const trimmed = text.trim();
-      const memoPayload = voiceMemo
-        ? {
-            durationSec: Math.min(60, voiceMemo.durationSec),
-            bars: voiceMemo.bars,
-            // Only attach on-device auto-caption when Talk is audio-only (no typed text)
-            autoCaption: trimmed.length === 0 ? voiceMemo.autoCaption : undefined,
-          }
-        : undefined;
-      onPublishDiscussion(trimmed, memoPayload);
-    } else if (mode === 'photo') {
-      onPublishPhoto(selectedPhotoUrl, caption.trim(), authSource, photoSizeKb, selectedProxyUrl);
-    } else if (isVideoMode) {
-      onPublishVideoQuick(
-        selectedVideoPoster,
-        selectedVideoSrc,
-        Math.min(30, Math.max(2, videoDurationSec)),
-        caption.trim(),
-        authSource,
-        context.replyingTo
-      );
-    }
-    onClose();
+    setPosting(true);
+    const posted = await publish();
+    setPosting(false);
+    if (posted) onClose();
+  };
+
+  const handleClose = () => {
+    if (!posting) onClose();
   };
 
   const handleEnterStudio = () => {
-    if (!verifyBanner.ok) return;
+    if (!video) return;
     playSoftTap();
-    onOpenVideoStudio({
-      mediaUrl: selectedVideoPoster,
-      videoUrl: selectedVideoSrc,
-      isVideoBlob: selectedIsVideoBlob,
-      durationSec: Math.min(30, Math.max(3, videoDurationSec)),
-      caption: caption.trim(),
-      authSource,
-      replyingTo: context.replyingTo,
-    });
+    onOpenVideoStudio({ ...video, caption: caption.trim(), replyingTo: context.replyingTo });
   };
 
   return (
@@ -343,7 +215,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       className="absolute inset-0 z-50 flex items-end justify-center bg-black/50 backdrop-blur-xs"
-      onClick={onClose}
+      onClick={handleClose}
     >
       <motion.div
         initial={{ y: '100%' }}
@@ -361,7 +233,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
         <div className="px-4 py-2 flex items-center justify-between shrink-0">
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
             className="text-[15px] font-medium text-[var(--label-secondary)] px-1 cursor-pointer"
           >
             Cancel
@@ -373,14 +245,14 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
             type="button"
             disabled={!canPost}
             whileTap={canPost ? { scale: 0.94 } : undefined}
-            onClick={handlePost}
+            onClick={() => void handlePost()}
             className={`px-3.5 py-1.5 rounded-full text-[14px] font-semibold transition-colors ${
               canPost
                 ? 'bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer'
                 : 'bg-[var(--bg-tertiary)] text-[var(--label-tertiary)]'
             }`}
           >
-            Post
+            {posting ? 'Posting…' : 'Post'}
           </motion.button>
         </div>
 
@@ -397,6 +269,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
                     onClick={() => {
                       playSoftTap();
                       setInlineCamOpen(false);
+                      recorder.stop();
                       setMode(seg.id);
                     }}
                     className={`relative z-10 py-1.5 text-[13px] font-semibold rounded-[10px] transition-colors cursor-pointer ${
@@ -455,11 +328,16 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
                 {voiceMemo ? (
                   <>
                     <div className="flex items-center justify-between gap-3">
-                      <AudioBubble durationSec={voiceMemo.durationSec} bars={voiceMemo.bars.slice(0, 16)} />
+                      <AudioBubble
+                        audioUrl={voiceMemo.audioUrl}
+                        durationSec={voiceMemo.durationSec}
+                        bars={voiceMemo.bars.filter((_, i) => i % 2 === 0)}
+                      />
                       <button
                         type="button"
                         onClick={() => {
                           playSoftTap();
+                          URL.revokeObjectURL(voiceMemo.audioUrl);
                           setVoiceMemo(null);
                         }}
                         aria-label="Remove voice memo"
@@ -468,10 +346,9 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
                         <Trash2 className="w-4 h-4" />
                       </button>
                     </div>
-                    {text.trim().length === 0 && (
-                      <p className="text-[11.5px] leading-snug text-[var(--label-secondary)] px-0.5">
-                        Audio-only Talk · Will auto-caption on-device in smaller text below the
-                        player.
+                    {!text.trim() && (
+                      <p className="text-[12px] leading-snug text-[var(--label-tertiary)] px-1">
+                        A caption is added after you post.
                       </p>
                     )}
                   </>
@@ -482,16 +359,16 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
                       whileTap={{ scale: 0.97 }}
                       onClick={toggleMemoRecord}
                       className={`w-full h-10 rounded-full text-[13.5px] font-semibold flex items-center justify-center gap-2 cursor-pointer ${
-                        recordingMemo
+                        recorder.recording
                           ? 'bg-[var(--warm-accent)] text-[var(--warm-accent-fg)]'
                           : 'bg-[var(--bg-secondary)] text-[var(--label-primary)]'
                       }`}
                     >
-                      {recordingMemo ? (
+                      {recorder.recording ? (
                         <>
                           <Square className="w-3 h-3 fill-current" />
                           <span className="tabular-nums">
-                            Recording · {formatAudioTime(memoSec)} / 1:00 (Tap to stop)
+                            Recording · {formatAudioTime(recorder.seconds)} / 1:00 (Tap to stop)
                           </span>
                         </>
                       ) : (
@@ -501,11 +378,14 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
                         </>
                       )}
                     </motion.button>
-                    {recordingMemo && (
+                    {recorder.error && (
+                      <p className="text-[12px] leading-snug text-[var(--warm-accent)] px-1">{recorder.error}</p>
+                    )}
+                    {recorder.recording && (
                       <div className="h-1 w-full rounded-full bg-[var(--bg-secondary)] overflow-hidden">
                         <div
                           className="h-full bg-[var(--warm-accent)] rounded-full transition-all duration-300"
-                          style={{ width: `${Math.min(100, (memoSec / 60) * 100)}%` }}
+                          style={{ width: `${Math.min(100, (recorder.seconds / MAX_VOICE_SEC) * 100)}%` }}
                         />
                       </div>
                     )}
@@ -515,35 +395,16 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
             </div>
           )}
 
-          {/* AUTHENTICITY VERIFICATION BANNER (Shared for Photo & Video) */}
           {(mode === 'photo' || isVideoMode) && (
-            <AnimatePresence mode="wait">
-              <motion.div
-                key={verifyBanner.title}
-                initial={{ opacity: 0, y: -4 }}
-                animate={{ opacity: 1, y: 0 }}
-                className={`rounded-[18px] p-3 flex items-start gap-2.5 border ${
-                  verifyBanner.ok
-                    ? 'bg-[var(--sage-tint)] border-[var(--sage-accent)]/25 text-[var(--label-primary)]'
-                    : 'bg-[var(--warm-tint)] border-[var(--warm-accent)]/35 text-[var(--label-primary)]'
-                }`}
-              >
-                {verifyBanner.ok ? (
-                  <ShieldCheck className="w-4 h-4 text-[var(--sage-accent)] mt-0.5 shrink-0" />
-                ) : (
-                  <ShieldAlert className="w-4 h-4 text-[var(--warm-accent)] mt-0.5 shrink-0" />
-                )}
-                <div className="min-w-0">
-                  <p className="text-[12.5px] font-semibold leading-snug">{verifyBanner.title}</p>
-                  <p className="text-[11.5px] text-[var(--label-secondary)] leading-snug mt-0.5">
-                    {verifyBanner.detail}
-                  </p>
-                </div>
-              </motion.div>
-            </AnimatePresence>
+            <div className="rounded-[18px] p-3 flex items-start gap-2.5 border bg-[var(--sage-tint)] border-[var(--sage-accent)]/25">
+              <ShieldCheck className="w-4 h-4 text-[var(--sage-accent)] mt-0.5 shrink-0" />
+              <p className="text-[12.5px] leading-snug text-[var(--label-primary)]">
+                Only live camera captures, phone camera, or Bits exported media allowed.
+              </p>
+            </div>
           )}
 
-          {/* TAB 2: PHOTO — Authentic Camera Only (No Random Gallery Uploads!) */}
+          {/* TAB 2: PHOTO — camera only, no open photo library */}
           {mode === 'photo' && (
             <>
               <input
@@ -551,14 +412,14 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
                 type="file"
                 accept="image/*"
                 capture="environment"
-                onChange={handleLiveCameraPhoto}
+                onChange={(e) => void handleLiveCamera(e, 'photo')}
                 className="hidden"
               />
               <input
-                ref={verifiedPhotoImportRef}
+                ref={photoImportRef}
                 type="file"
                 accept="image/*"
-                onChange={(e) => handleVerifiedImport(e, 'photo')}
+                onChange={(e) => void handleImport(e, 'photo')}
                 className="hidden"
               />
 
@@ -572,21 +433,15 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
                   }}
                   onCancel={() => setInlineCamOpen(false)}
                 />
-              ) : (
+              ) : photo ? (
                 <div className="relative rounded-[22px] overflow-hidden aspect-[4/3] bg-[#141413] border border-[var(--separator)]">
-                  <img
-                    src={selectedPhotoUrl}
-                    alt="720p camera capture preview"
-                    className="w-full h-full object-cover"
-                  />
-                  <div className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full bg-black/62 backdrop-blur-md text-white text-[11px] font-semibold inline-flex items-center gap-1.5">
-                    <Cpu className="w-3 h-3 text-[#4ec28c]" />
-                    <span>720p Med-Light · {photoSizeKb} KB</span>
-                  </div>
+                  <img src={photo.url} alt="Your photo" className="w-full h-full object-cover" />
                 </div>
+              ) : (
+                <NothingCaptured icon={<Camera className="w-5 h-5" />} label="No photo yet" busy={preparing} />
               )}
 
-              {/* Camera Capture (Inline Live Viewfinder on HTTPS, Native Camera fallback on HTTP) */}
+              {/* Live camera inside the app, or the phone's own camera where that is unavailable */}
               <div className="grid grid-cols-2 gap-2">
                 <motion.button
                   type="button"
@@ -598,58 +453,18 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
                   className="h-11 rounded-[16px] bg-[var(--accent)] text-[var(--accent-fg)] text-[13px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <Camera className="w-4 h-4" />
-                  Take Photo
+                  {photo ? 'Retake Photo' : 'Take Photo'}
                 </motion.button>
 
                 <motion.button
                   type="button"
                   whileTap={{ scale: 0.96 }}
-                  onClick={() => verifiedPhotoImportRef.current?.click()}
+                  onClick={() => photoImportRef.current?.click()}
                   className="h-11 rounded-[16px] bg-[var(--bg-card)] border border-[var(--separator)] text-[var(--label-primary)] text-[12.5px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer px-2"
                 >
-                  <ShieldCheck className="w-4 h-4 text-[var(--sage-accent)] shrink-0" />
-                  <span className="truncate">Verify iPhone / Bits</span>
+                  <ImageIcon className="w-4 h-4 text-[var(--sage-accent)] shrink-0" />
+                  <span className="truncate">Choose Photo</span>
                 </motion.button>
-              </div>
-
-              {/* Quick metadata verifier test buttons for easy demo */}
-              <div className="flex items-center justify-between gap-2 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => {
-                    playSoftTap();
-                    setSelectedPhotoUrl(SAMPLE_CAPTURE_PHOTOS[0].url);
-                    setPhotoSizeKb(79);
-                    setAuthSource('phone-camera');
-                    setVerifyBanner({
-                      ok: true,
-                      title: 'iPhone Camera Verified · 720p (79 KB)',
-                      detail: 'EXIF matched Apple iPhone Back Camera · Auto-downscaled locally',
-                    });
-                  }}
-                  className="flex-1 py-1.5 px-2.5 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] font-semibold flex items-center justify-center gap-1 cursor-pointer"
-                >
-                  <CheckCircle2 className="w-3 h-3 text-[var(--sage-accent)]" />
-                  Test Valid EXIF
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    playSoftTap();
-                    const reason =
-                      'No authentic phone camera EXIF or bits export signature was found. Screenshots and saved memes cannot be uploaded.';
-                    setVerifyBanner({
-                      ok: false,
-                      title: 'Capture blocked',
-                      detail: reason,
-                    });
-                    setAuthModal({ phase: 'failed', reason });
-                  }}
-                  className="flex-1 py-1.5 px-2.5 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] font-semibold flex items-center justify-center gap-1 cursor-pointer"
-                >
-                  <ShieldAlert className="w-3 h-3 text-[var(--warm-accent)]" />
-                  Test Blocked Meme
-                </button>
               </div>
 
               <div className="ios-card rounded-[18px] px-3.5 py-2.5 flex items-center gap-2">
@@ -665,7 +480,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
             </>
           )}
 
-          {/* TAB 3: VIDEO — Step 1: Authentic Camera / Verified Bits Export → Optional Video Studio */}
+          {/* TAB 3: VIDEO — camera or Bits export, then optionally the Video Studio */}
           {isVideoMode && (
             <>
               <input
@@ -673,22 +488,21 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
                 type="file"
                 accept="video/*"
                 capture="environment"
-                onChange={handleLiveCameraVideo}
+                onChange={(e) => void handleLiveCamera(e, 'video')}
                 className="hidden"
               />
               <input
-                ref={verifiedVideoImportRef}
+                ref={videoImportRef}
                 type="file"
-                accept="video/*,image/jpeg"
-                onChange={(e) => handleVerifiedImport(e, 'video')}
+                accept="video/*"
+                onChange={(e) => void handleImport(e, 'video')}
                 className="hidden"
               />
 
-              {/* Official 720p Playable Video Preview OR Live Inline Video Recorder */}
               {inlineCamOpen ? (
                 <InlineCameraViewfinder
                   mode="video"
-                  maxVideoSec={30}
+                  maxVideoSec={MAX_VIDEO_SEC}
                   onCapture={handleInlineCapture}
                   onFallbackNativeCamera={() => {
                     setInlineCamOpen(false);
@@ -696,41 +510,29 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
                   }}
                   onCancel={() => setInlineCamOpen(false)}
                 />
-              ) : (
+              ) : video ? (
                 <div className="relative rounded-[22px] overflow-hidden aspect-[4/3] bg-[#141413] border border-[var(--separator)]">
-                  {selectedVideoSrc ? (
-                    <video
-                      key={selectedVideoSrc}
-                      src={selectedVideoSrc}
-                      poster={selectedVideoPoster || undefined}
-                      muted
-                      loop
-                      playsInline
-                      autoPlay
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    selectedVideoPoster && (
-                      <img
-                        src={selectedVideoPoster}
-                        alt="Video preview"
-                        className="w-full h-full object-cover"
-                      />
-                    )
+                  <video
+                    key={video.videoUrl}
+                    src={video.videoUrl}
+                    poster={video.posterUrl || undefined}
+                    muted
+                    loop
+                    playsInline
+                    autoPlay
+                    className="w-full h-full object-cover"
+                  />
+                  {video.durationSec !== undefined && (
+                    <div className="absolute bottom-2.5 left-2.5 px-2.5 py-1 rounded-full bg-black/62 backdrop-blur-md text-white text-[11.5px] font-semibold tabular-nums">
+                      {formatAudioTime(video.durationSec)} / {formatAudioTime(MAX_VIDEO_SEC)}
+                    </div>
                   )}
-
-                  <div className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full bg-black/62 backdrop-blur-md text-white text-[11px] font-semibold inline-flex items-center gap-1.5">
-                    <Cpu className="w-3 h-3 text-[#4ec28c]" />
-                    <span>720p Med-Light · On-device</span>
-                  </div>
-
-                  <div className="absolute bottom-2.5 left-2.5 px-2.5 py-1 rounded-full bg-black/62 backdrop-blur-md text-white text-[11.5px] font-semibold tabular-nums">
-                    0:{String(videoDurationSec).padStart(2, '0')} / 0:30
-                  </div>
                 </div>
+              ) : (
+                <NothingCaptured icon={<Video className="w-5 h-5" />} label="No video yet" busy={preparing} />
               )}
 
-              {/* Camera Capture (Inline on HTTPS, Native Camera on HTTP) + Metadata-Verified Import */}
+              {/* Live camera inside the app, or the phone's own camera where that is unavailable */}
               <div className="grid grid-cols-2 gap-2">
                 <motion.button
                   type="button"
@@ -742,77 +544,18 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
                   className="h-11 rounded-[16px] bg-[var(--accent)] text-[var(--accent-fg)] text-[13px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <Video className="w-4 h-4" />
-                  Take Video
+                  {video ? 'Retake Video' : 'Take Video'}
                 </motion.button>
 
                 <motion.button
                   type="button"
                   whileTap={{ scale: 0.96 }}
-                  onClick={() => verifiedVideoImportRef.current?.click()}
+                  onClick={() => videoImportRef.current?.click()}
                   className="h-11 rounded-[16px] bg-[var(--bg-card)] border border-[var(--separator)] text-[var(--label-primary)] text-[12.5px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer px-2"
                 >
-                  <ShieldCheck className="w-4 h-4 text-[var(--sage-accent)] shrink-0" />
-                  <span className="truncate">Verify iPhone / Bits</span>
+                  <ImageIcon className="w-4 h-4 text-[var(--sage-accent)] shrink-0" />
+                  <span className="truncate">Choose Video</span>
                 </motion.button>
-              </div>
-
-              {/* Switch between our 2 real 720p test clips or test blocked downloaded video */}
-              <div className="flex items-center gap-1.5 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => {
-                    playSoftTap();
-                    setSelectedVideoPoster('/photos-720p/feed-vinyl.jpg');
-                    setSelectedVideoSrc('/videos-720p/vinyl-720p.mp4');
-                    setSelectedIsVideoBlob(true);
-                    setVideoDurationSec(10);
-                    setAuthSource('phone-camera');
-                    setVerifyBanner({
-                      ok: true,
-                      title: 'iPhone Camera Video · 720p (475 KB)',
-                      detail: 'QuickTime Apple metadata verified · 720×960 Med-Light',
-                    });
-                  }}
-                  className="flex-1 py-1.5 px-2 rounded-full bg-[var(--bg-secondary)] text-[var(--label-primary)] font-semibold cursor-pointer"
-                >
-                  720p Vinyl (475 KB)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    playSoftTap();
-                    setSelectedVideoPoster('/photos-720p/prompt-walk.jpg');
-                    setSelectedVideoSrc('/videos-720p/walk-720p.mp4');
-                    setSelectedIsVideoBlob(true);
-                    setVideoDurationSec(10);
-                    setAuthSource('bits-draft');
-                    setVerifyBanner({
-                      ok: true,
-                      title: 'Bits Exported Draft · 720p (1.2 MB)',
-                      detail: 'BITS_VERIFIED_V1 signature matched · 720×960 Med-Light',
-                    });
-                  }}
-                  className="flex-1 py-1.5 px-2 rounded-full bg-[var(--bg-secondary)] text-[var(--label-primary)] font-semibold cursor-pointer"
-                >
-                  720p Walk (1.2 MB)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    playSoftTap();
-                    const reason =
-                      'No authentic phone camera QuickTime metadata or bits export signature was found. Downloaded videos cannot be posted.';
-                    setVerifyBanner({
-                      ok: false,
-                      title: 'Capture blocked',
-                      detail: reason,
-                    });
-                    setAuthModal({ phase: 'failed', reason });
-                  }}
-                  className="py-1.5 px-2.5 rounded-full bg-[var(--warm-tint)] text-[var(--warm-accent)] font-semibold cursor-pointer"
-                >
-                  Test Block
-                </button>
               </div>
 
               <div className="ios-card rounded-[18px] px-3.5 py-2.5">
@@ -828,11 +571,11 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
               {/* Optional Step 2: Next → Full-Page Video Studio */}
               <motion.button
                 type="button"
-                disabled={!verifyBanner.ok}
-                whileTap={verifyBanner.ok ? { scale: 0.97 } : undefined}
+                disabled={!video || posting}
+                whileTap={video ? { scale: 0.97 } : undefined}
                 onClick={handleEnterStudio}
                 className={`w-full h-12 rounded-full text-[14.5px] font-semibold flex items-center justify-center gap-2 shadow-sm ${
-                  verifyBanner.ok
+                  video
                     ? 'bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer'
                     : 'bg-[var(--bg-tertiary)] text-[var(--label-tertiary)]'
                 }`}

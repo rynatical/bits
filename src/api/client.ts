@@ -226,6 +226,7 @@ export const bitsApi = {
       text?: string;
       replyToCommentId?: string;
       replyToName?: string;
+      audioKey?: string;
       audioDurationSec?: number;
       audioBars?: number[];
       gif?: CommentGif;
