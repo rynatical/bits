@@ -450,6 +450,8 @@ describe('AuthenticityModal & LandingPage', () => {
         prompt={{
           id: 'p_fresh',
           question: 'Show what is in front of you right now.',
+          locked: true,
+          answeredBy: [],
           responses: [],
         }}
         initialIndex={0}

@@ -156,7 +156,7 @@ describe('how long ago', () => {
     };
     render(<App />);
     await wait(3000);
-    server.prompt = { id: 'q1', question: 'What now?', windowMinutes: 10, secondsRemaining: 0, responses: [answered] };
+    server.prompt = { id: 'q1', question: 'What now?', windowMinutes: 10, secondsRemaining: 0, locked: false, answeredBy: ['kim'], responses: [answered] };
     happens('prompt.triggered', {});
     await wait(6000);
     fireEvent.click(screen.getAllByRole('button', { name: /prompt|answers/i })[0]);

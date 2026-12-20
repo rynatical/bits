@@ -156,9 +156,11 @@ const DEFAULT_PREFS: NotificationPrefs = {
   newPosts: true,
 };
 
-type PromptCaptureContext =
+/** The prompt is the one the camera was opened for: the next one may start meanwhile. */
+type PromptCaptureContext = { promptId: string; question: string } & (
   | { mode: 'answer' }
-  | { mode: 'visual-reply'; responseId: string; targetFriendName: string };
+  | { mode: 'visual-reply'; responseId: string; targetFriendName: string }
+);
 
 /** A screen over the tabs: somebody's profile, or one post on its own. */
 type PushedScreen =
@@ -341,7 +343,15 @@ export function App() {
 
   const loadPrompt = useCallback(async () => {
     const { prompt } = await bitsApi.getTodayPrompt();
-    setDailyPrompt(prompt && { id: prompt.id, question: prompt.question, responses: prompt.responses });
+    setDailyPrompt(
+      prompt && {
+        id: prompt.id,
+        question: prompt.question,
+        locked: prompt.locked,
+        answeredBy: prompt.answeredBy,
+        responses: prompt.responses,
+      }
+    );
     setPromptExpiresAt(prompt ? Date.now() + prompt.secondsRemaining * 1000 : 0);
     return prompt;
   }, []);
@@ -614,6 +624,21 @@ export function App() {
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, [currentUser, loadCircle, loadPrompt, checkForNewBits, refreshAll, reloadPost, removePost, endSession, showToast]);
+
+  // Once the 10 minutes are up the answers open for everybody, also while the app stays open
+  const lockedUntil = dailyPrompt?.locked ? promptExpiresAt : null;
+  useEffect(() => {
+    if (lockedUntil === null) return;
+    let timer = 0;
+    const openIn = (ms: number) => {
+      timer = window.setTimeout(() => void loadPrompt().catch(() => timer && openIn(5000)), ms);
+    };
+    openIn(Math.max(0, lockedUntil - Date.now()) + 1000); // the time that is left comes in whole seconds
+    return () => {
+      window.clearTimeout(timer);
+      timer = 0;
+    };
+  }, [lockedUntil, loadPrompt]);
 
   const friendsMap = useMemo(() => {
     const map: Record<string, Friend> = {};
@@ -1109,7 +1134,7 @@ export function App() {
           if (!prompt || index === -1) {
             showFeed(notAvailable(prompt ? 'answer' : 'Daily Prompt'));
           } else if (prompt.secondsRemaining > 0 && !answers.some((r) => r.authorId === user.id)) {
-            setPromptCaptureCtx({ mode: 'answer' });
+            setPromptCaptureCtx({ mode: 'answer', promptId: prompt.id, question: prompt.question });
           } else {
             setPromptViewer({ key, index, replyId: link.replyId });
             if (link.replyId && !answers[index].visualReplies.some((r) => r.id === link.replyId)) {
@@ -1158,9 +1183,10 @@ export function App() {
     videoUrl?: string;
     durationSec?: number;
   }): Promise<boolean> => {
-    if (!promptCaptureCtx || !dailyPrompt) return false;
+    if (!promptCaptureCtx) return false;
+    const { promptId } = promptCaptureCtx;
     const target = promptCaptureCtx.mode === 'answer' ? null : promptCaptureCtx.responseId;
-    return send({ ...payload, target, prompt: dailyPrompt.id }, async (job) => {
+    return send({ ...payload, target, promptId }, async (job) => {
       const [photoUp, videoUp] = await Promise.all([
         uploadOnce(job, payload.mediaUrl, 'photo', payload.videoUrl ? {} : job),
         uploadOnce(job, payload.videoUrl, 'video', job),
@@ -1172,13 +1198,17 @@ export function App() {
         clientId: job.clientId,
       };
       if (target === null) {
-        const { response } = await bitsApi.postPromptResponse(dailyPrompt.id, {
+        const { response } = await bitsApi.postPromptResponse(promptId, {
           ...media,
           durationSec: payload.durationSec && Math.max(1, Math.round(payload.durationSec)),
         });
         setDailyPrompt(
-          (prev) => prev && { ...prev, responses: [response, ...prev.responses.filter((r) => r.id !== response.id)] }
+          (prev) =>
+            prev && prev.id === promptId
+              ? { ...prev, locked: false, responses: [response, ...prev.responses.filter((r) => r.id !== response.id)] }
+              : prev
         );
+        loadPrompt().catch(() => {}); // what friends answered is open now
         setPromptViewer({ key: ++screenKeyRef.current, index: 0 });
         showToast('Moment posted · Not added to your profile');
       } else {
@@ -1194,7 +1224,7 @@ export function App() {
               ),
             }
         );
-        showToast('Reply sent · Deletes at next prompt');
+        showToast('Reply sent · Deleted when the next prompt drops');
       }
     });
   };
@@ -1860,10 +1890,14 @@ export function App() {
               covered={promptCaptureCtx !== null}
               onClose={() => setPromptViewer(null)}
               onSelectFriend={handleSelectFriend}
-              onOpenPromptAnswer={() => setPromptCaptureCtx({ mode: 'answer' })}
+              onOpenPromptAnswer={() =>
+                setPromptCaptureCtx({ mode: 'answer', promptId: dailyPrompt.id, question: dailyPrompt.question })
+              }
               onOpenVisualReply={(resp, authorFirstName) =>
                 setPromptCaptureCtx({
                   mode: 'visual-reply',
+                  promptId: dailyPrompt.id,
+                  question: dailyPrompt.question,
                   responseId: resp.id,
                   targetFriendName: authorFirstName,
                 })
@@ -1885,8 +1919,9 @@ export function App() {
                   ? promptCaptureCtx.targetFriendName
                   : undefined
               }
-              question={dailyPrompt.question}
+              question={promptCaptureCtx.question}
               expiresAt={promptExpiresAt}
+              replaced={dailyPrompt.id !== promptCaptureCtx.promptId}
               sendStatus={sendStatus}
               onClose={() => {
                 setPromptCaptureCtx(null);
@@ -1897,6 +1932,7 @@ export function App() {
                 openPromptViewer();
               }}
               onCaptureComplete={(payload) => handlePromptCaptureComplete(payload)}
+              onShowToast={showToast}
             />
           )}
         </AnimatePresence>

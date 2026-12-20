@@ -9,7 +9,7 @@ import { OpenInvitesSheet } from '../../src/components/OpenInvitesSheet.tsx';
 import { PostMenu } from '../../src/components/PostMenu.tsx';
 import { PromptMenu } from '../../src/components/PromptMenu.tsx';
 import { FeedPost, Friend, Reply } from '../../src/types.ts';
-import { saveToPhone } from '../../src/utils/saveToPhone.ts';
+import { fetchForSaving, saveToPhone } from '../../src/utils/saveToPhone.ts';
 
 afterEach(() => {
   cleanup();
@@ -198,6 +198,17 @@ describe('saveToPhone', () => {
     expect(await saveToPhone(file)).toBe('cancelled');
     iPhone(() => Promise.reject(new DOMException('', 'NotAllowedError')));
     expect(await saveToPhone(file)).toBe('tap-again');
+  });
+
+  it('gives a file that was never uploaded a name the phone understands', async () => {
+    const day = Date.UTC(2030, 0, 2);
+    const named = async (url: string, type: string) => {
+      vi.stubGlobal('fetch', async () => new Response(new Blob(['x'], { type }), { headers: { 'content-type': type } }));
+      return (await fetchForSaving(url, day)).name;
+    };
+    expect(await named('data:image/jpeg;base64,/9j/real', 'image/jpeg')).toBe('bits-2030-01-02-00-00-00.jpg');
+    expect(await named('blob:http://localhost/1234', 'video/webm;codecs=vp8')).toBe('bits-2030-01-02-00-00-00.webm');
+    expect(await named('/media/0a1b.mov', 'video/quicktime')).toBe('bits-2030-01-02-00-00-00.mov');
   });
 });
 

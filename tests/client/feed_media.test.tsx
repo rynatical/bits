@@ -370,6 +370,8 @@ describe('other full-screen places', () => {
   const prompt: DailyPrompt = {
     id: 'p',
     question: 'What is in front of you?',
+    locked: false,
+    answeredBy: ['robin'],
     responses: [
       {
         id: 'r1',

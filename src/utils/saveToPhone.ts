@@ -1,12 +1,18 @@
 import { detectPlatformStyle } from '../theme';
 
-/** Gets an uploaded photo or video as a file named after the day it was shared. */
+const ENDINGS: Record<string, string> = {
+  'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp',
+  'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm',
+};
+
+/** Gets a photo or video, uploaded or still only in the app, as a file named after the day it was made. */
 export async function fetchForSaving(url: string, madeAt = Date.now()): Promise<File> {
   const res = await fetch(url);
   if (!res.ok) throw new Error('not available');
   const blob = await res.blob();
   const date = new Date(madeAt).toISOString().slice(0, 19).replace(/[:T]/g, '-');
-  return new File([blob], `bits-${date}.${url.split('.').pop()}`, { type: blob.type });
+  const ending = /^(data|blob):/.test(url) ? ENDINGS[blob.type.split(';')[0]] ?? 'mp4' : url.split('.').pop();
+  return new File([blob], `bits-${date}.${ending}`, { type: blob.type });
 }
 
 /**
