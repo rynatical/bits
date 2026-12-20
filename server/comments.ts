@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { areConnected } from './db.ts';
-import { asTyped, circleWithSelf, readerFor, readJson, wordsFor } from './handles.ts';
+import { asTyped, circleWithSelf, readJson, wordsReaderFor } from './handles.ts';
 
 /**
  * One rule for comments: you only ever see people in your own circle. Anyone else is "someone",
@@ -126,7 +126,7 @@ export function countVisibleComments(db: DatabaseSync, postId: string, visible: 
 /** The comments under a post that this viewer may see, oldest first. */
 export function listComments(db: DatabaseSync, postId: string, viewerId: string, onlyId?: string) {
   const visible = circleWithSelf(db, viewerId);
-  const read = readerFor(db, visible);
+  const read = wordsReaderFor(db, visible);
   const all = commentsOf(db, postId);
   const byId = new Map(all.map((c) => [c.id, c]));
   const canSee = (commentId: string) => visible.has(byId.get(commentId)?.author_id ?? '');
@@ -152,7 +152,7 @@ export function listComments(db: DatabaseSync, postId: string, viewerId: string,
     .map((c) => {
       const { id, reply_to_comment_id: topId } = c;
       const audio = c.audio_json ? JSON.parse(c.audio_json) : undefined;
-      const words = c.text ? wordsFor(db, visible, c.text) : undefined;
+      const words = c.text ? read(c.text) : undefined;
 
       return {
         id,
@@ -169,7 +169,7 @@ export function listComments(db: DatabaseSync, postId: string, viewerId: string,
         audioUrl: audio?.audioUrl as string | undefined,
         audioDurationSec: audio?.durationSec as number | undefined,
         audioBars: audio?.bars as number[] | undefined,
-        gif: c.gif_json ? readJson(c.gif_json, c.author_id === viewerId ? asTyped : read) : undefined,
+        gif: c.gif_json ? readJson(c.gif_json, c.author_id === viewerId ? asTyped : (title) => read(title).text) : undefined,
         createdAt: Number(c.created_at),
       };
     });
