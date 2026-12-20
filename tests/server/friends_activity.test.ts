@@ -234,6 +234,22 @@ describe('Friends, invites, activity and live news', () => {
       expect((await w.activity(w.ana)).unread).toBe(1);
     });
 
+    it('counts exactly what the list can show, so that the number goes away when all of it was read', async () => {
+      const post = await w.post(w.ana, { type: 'discussion', text: 'Hi' });
+      const add = w.srv.db.prepare(
+        "INSERT INTO notifications (id, user_id, kind, actor_id, target_post_id, title, body, created_at) VALUES (?, ?, 'mention', ?, ?, 'bits', 'x', ?)"
+      );
+      for (let i = 0; i < 45; i++) add.run(`ntf_${i}`, w.ana.id, w.ben.id, post, 100 + (i % 3)); // several at the same moment
+      add.run('ntf_stranger', w.ana.id, w.dan.id, post, 200);
+
+      const { unread, notifications } = await w.activity(w.ana);
+      expect([unread, notifications.length]).toEqual([40, 40]);
+      expect((await w.call(w.ana, 'get', '/api/live').expect(200)).body.unread).toBe(40);
+      const ids = notifications.map((n) => n.id);
+      await w.call(w.ana, 'post', '/api/notifications/read').send({ ids: ids.slice(1) }).expect(200, { unread: 1 });
+      await w.call(w.ana, 'post', '/api/notifications/read').send({ ids }).expect(200, { unread: 0 });
+    });
+
     it('reads an old entry the way the circle is today', async () => {
       await w.comment(w.cleo, await w.post(w.ana, { type: 'discussion', text: 'Hi' }), 'Ask @ben');
       const body = async () => (await w.activity(w.ana)).notifications[0].body;
