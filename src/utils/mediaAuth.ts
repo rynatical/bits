@@ -6,19 +6,8 @@ export type AuthSource = 'bits-camera' | 'phone-camera' | 'bits-draft';
 export interface MediaVerificationResult {
   ok: boolean;
   source?: AuthSource;
-  badge?: string;
-  detail?: string;
+  /** Why the file was refused, in words for the person who picked it. */
   reason?: string;
-}
-
-export interface CompressedMediaResult {
-  dataUrl: string;
-  width: number;
-  height: number;
-  originalWidth: number;
-  originalHeight: number;
-  originalBytes: number;
-  compressedBytes: number;
 }
 
 const BITS_MARKER_PREFIX = 'BITS_VERIFIED_V1|';
@@ -51,12 +40,7 @@ export async function verifyMediaAuthenticity(file: File): Promise<MediaVerifica
 
   // 1. Check for embedded Bits export signature
   if (combined.includes(BITS_MARKER_PREFIX)) {
-    return {
-      ok: true,
-      source: 'bits-draft',
-      badge: 'Bits Export Verified',
-      detail: 'Found valid BITS_VERIFIED_V1 metadata signature',
-    };
+    return { ok: true, source: 'bits-draft' };
   }
 
   // 2. Reject PNG screenshots outright (iOS screenshots are PNG with no camera EXIF)
@@ -70,8 +54,7 @@ export async function verifyMediaAuthenticity(file: File): Promise<MediaVerifica
   if (isPng) {
     return {
       ok: false,
-      reason:
-        'Screenshots and saved PNGs are blocked. Capture directly with the camera or import a verified iPhone camera / Bits file.',
+      reason: "Screenshots can't be shared here.",
     };
   }
 
@@ -87,27 +70,13 @@ export async function verifyMediaAuthenticity(file: File): Promise<MediaVerifica
       combined.includes('Pixel') ||
       combined.includes('Samsung');
 
-    if (hasAppleQtCamera) {
-      return {
-        ok: true,
-        source: 'phone-camera',
-        badge: 'iPhone Camera Verified',
-        detail: 'Authentic Apple QuickTime camera metadata detected',
-      };
-    }
-    if (hasAndroidCamera) {
-      return {
-        ok: true,
-        source: 'phone-camera',
-        badge: 'Phone Camera Verified',
-        detail: 'Authentic mobile camera metadata detected',
-      };
+    if (hasAppleQtCamera || hasAndroidCamera) {
+      return { ok: true, source: 'phone-camera' };
     }
 
     return {
       ok: false,
-      reason:
-        'Unverified video blocked — no phone camera QuickTime/EXIF metadata or Bits signature found. Downloaded videos cannot be posted.',
+      reason: "This video doesn't look like it came from a phone camera or from bits. Downloaded videos can't be shared here.",
     };
   }
 
@@ -120,28 +89,13 @@ export async function verifyMediaAuthenticity(file: File): Promise<MediaVerifica
   const hasOtherCameraExif =
     /\b(Google|Pixel|Samsung|SM-|Canon|SONY|Nikon|FUJIFILM|LEICA)\b/.test(combined);
 
-  if (hasExifHeader && hasAppleExif) {
-    return {
-      ok: true,
-      source: 'phone-camera',
-      badge: 'iPhone Camera Verified',
-      detail: 'Authentic Apple iPhone EXIF hardware metadata detected',
-    };
-  }
-
-  if (hasExifHeader && hasOtherCameraExif) {
-    return {
-      ok: true,
-      source: 'phone-camera',
-      badge: 'Camera EXIF Verified',
-      detail: 'Authentic camera EXIF metadata detected',
-    };
+  if (hasExifHeader && (hasAppleExif || hasOtherCameraExif)) {
+    return { ok: true, source: 'phone-camera' };
   }
 
   return {
     ok: false,
-    reason:
-      'Unverified photo blocked — missing authentic camera EXIF or Bits signature. Saved library images and memes are not allowed.',
+    reason: "This photo doesn't look like it came from a phone camera or from bits. Saved pictures and memes can't be shared here.",
   };
 }
 
@@ -186,69 +140,36 @@ export function embedBitsSignatureInJpegDataUrl(jpegDataUrl: string, note = 'res
 /**
  * Official Bits on-device downscaler: targets 720px wide (720×960)
  * at medium-light JPEG compression (~0.77) and stamps it with the Bits verification metadata marker.
+ * Resolves to a signed JPEG data URL, or to the untouched file's blob: URL if this browser cannot decode it.
  */
-export async function downscaleImageOnDevice(
-  file: File,
-  targetWidth = 720,
-  jpegQuality = 0.77
-): Promise<CompressedMediaResult> {
+export async function downscaleImageTo720p(file: File): Promise<string> {
   return new Promise((resolve) => {
     const img = new Image();
     const objUrl = URL.createObjectURL(file);
     img.onload = () => {
       const origW = img.naturalWidth || 1080;
       const origH = img.naturalHeight || 1440;
-      const targetW = Math.min(targetWidth, origW);
+      const targetW = Math.min(720, origW);
       const targetH = Math.max(1, Math.round((origH / origW) * targetW));
       const canvas = document.createElement('canvas');
       canvas.width = targetW;
       canvas.height = targetH;
       const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(img, 0, 0, targetW, targetH);
-        const rawJpeg = canvas.toDataURL('image/jpeg', jpegQuality);
-        const signed = embedBitsSignatureInJpegDataUrl(rawJpeg, `res=${targetW}x${targetH}`);
-        const base64Len = signed.split(',')[1]?.length ?? 0;
-        const approxBytes = Math.round((base64Len * 3) / 4);
-        URL.revokeObjectURL(objUrl);
-        resolve({
-          dataUrl: signed,
-          width: targetW,
-          height: targetH,
-          originalWidth: origW,
-          originalHeight: origH,
-          originalBytes: file.size,
-          compressedBytes: approxBytes,
-        });
-      } else {
-        resolve({
-          dataUrl: objUrl,
-          width: targetW,
-          height: targetH,
-          originalWidth: origW,
-          originalHeight: origH,
-          originalBytes: file.size,
-          compressedBytes: file.size,
-        });
+      if (!ctx) {
+        resolve(objUrl);
+        return;
       }
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, 0, 0, targetW, targetH);
+      const rawJpeg = canvas.toDataURL('image/jpeg', 0.77);
+      URL.revokeObjectURL(objUrl);
+      resolve(embedBitsSignatureInJpegDataUrl(rawJpeg, `res=${targetW}x${targetH}`));
     };
-    img.onerror = () =>
-      resolve({
-        dataUrl: objUrl,
-        width: targetWidth,
-        height: Math.round((targetWidth * 4) / 3),
-        originalWidth: 1080,
-        originalHeight: 1440,
-        originalBytes: file.size,
-        compressedBytes: Math.round(file.size * 0.12),
-      });
+    img.onerror = () => resolve(objUrl);
     img.src = objUrl;
   });
 }
-
-export const downscaleImageTo720p = (file: File) => downscaleImageOnDevice(file, 720, 0.77);
 
 /**
  * Appends a spec-compliant trailing MP4 `free` box or Matroska/WebM EBML `Void` element
@@ -280,23 +201,25 @@ export function stampBitsSignatureOnVideoBlob(blob: Blob): Blob {
 }
 
 /**
- * Extracts a signed 720p JPEG poster frame from a captured video File on-device
- * so real camera videos on production servers get a verified poster without demo fallback paths (fixes H-P2-3!).
+ * Reads a captured video File on-device: a signed 720p JPEG poster frame and how long it runs.
+ * Either is undefined when this browser cannot tell.
  */
-export async function extractSignedVideoPosterDataUrl(file: File): Promise<string | undefined> {
-  if (typeof document === 'undefined' || !file.type.startsWith('video/')) return undefined;
+export async function readCapturedVideo(file: File): Promise<{ posterUrl?: string; durationSec?: number }> {
+  if (typeof document === 'undefined') return {};
   return new Promise((resolve) => {
     const video = document.createElement('video');
     const objUrl = URL.createObjectURL(file);
     let settled = false;
-    const finish = (result?: string) => {
+    const finish = (posterUrl?: string) => {
       if (settled) return;
       settled = true;
+      window.clearTimeout(timer);
+      const durationSec = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : undefined;
       video.pause();
       video.removeAttribute('src');
       video.load();
       URL.revokeObjectURL(objUrl);
-      resolve(result);
+      resolve({ posterUrl, durationSec });
     };
     const timer = window.setTimeout(() => finish(undefined), 3500);
 
@@ -316,26 +239,30 @@ export async function extractSignedVideoPosterDataUrl(file: File): Promise<strin
         if (ctx) {
           ctx.drawImage(video, 0, 0, w, h);
           const raw = canvas.toDataURL('image/jpeg', 0.74);
-          window.clearTimeout(timer);
           finish(embedBitsSignatureInJpegDataUrl(raw, `poster=video|res=${w}x${h}`));
           return;
         }
       } catch {
-        // fallback below
+        // no poster; the video itself still plays
       }
-      window.clearTimeout(timer);
       finish(undefined);
     };
-    video.onerror = () => {
-      window.clearTimeout(timer);
-      finish(undefined);
-    };
+    video.onerror = () => finish(undefined);
     video.src = objUrl;
   });
 }
 
-export function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+export const MAX_VIDEO_SEC = 30;
+/** The server refuses anything larger (MAX_VIDEO_BYTES in server/storage.ts). */
+const MAX_VIDEO_BYTES = 14 * 1024 * 1024;
+
+/** Why a camera video cannot be shared, in plain words, or null when it can. */
+export function videoLimitReason(file: File, durationSec?: number): string | null {
+  if (durationSec !== undefined && durationSec > MAX_VIDEO_SEC + 1) {
+    return `Videos can be up to ${MAX_VIDEO_SEC} seconds. Choose or record a shorter one.`;
+  }
+  if (file.size > MAX_VIDEO_BYTES) {
+    return 'This video is too big to send. Record it inside bits, or make it shorter.';
+  }
+  return null;
 }

@@ -4,14 +4,10 @@ import { Camera, RefreshCw, Square, Video, X } from 'lucide-react';
 import { embedBitsSignatureInJpegDataUrl, stampBitsSignatureOnVideoBlob } from '../utils/mediaAuth';
 import { playSoftTap, playVoiceNoteCue } from '../utils/sound';
 
-export interface InlineCameraCaptureResult {
-  kind: 'photo' | 'video';
-  mediaUrl: string; // Signed 720p JPEG dataUrl (photo OR video poster!)
-  videoUrl?: string; // blob: URL for recorded video
-  proxyDataUrl?: string;
-  durationSec?: number;
-  sizeBytes: number;
-}
+/** mediaUrl is a signed JPEG data URL: the photo itself, or the video's poster frame. */
+export type InlineCameraCaptureResult =
+  | { kind: 'photo'; mediaUrl: string; proxyDataUrl: string }
+  | { kind: 'video'; mediaUrl: string; videoUrl: string; durationSec: number };
 
 interface InlineCameraViewfinderProps {
   mode: 'photo' | 'video';
@@ -60,6 +56,7 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
 
   const stopStream = useCallback(() => {
     if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+      recorderRef.current.onstop = null; // leaving mid-recording discards it
       try {
         recorderRef.current.stop();
       } catch {
@@ -84,7 +81,7 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
     setErrorMsg(null);
 
     if (!canUseInlineCamera()) {
-      setErrorMsg('Inline camera requires HTTPS (using native camera on local HTTP)');
+      setErrorMsg("The camera can't open inside bits here. Use your phone's camera instead.");
       return;
     }
 
@@ -112,7 +109,7 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
       })
       .catch(() => {
         if (!cancelled) {
-          setErrorMsg('Camera access unavailable in browser — tap below to use native camera.');
+          setErrorMsg("bits can't use the camera. Allow it in your browser settings, or use your phone's camera.");
         }
       });
 
@@ -122,7 +119,7 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
     };
   }, [facingMode, mode, stopStream]);
 
-  const snapCanvasFrame = useCallback((): { signed720: string; proxy: string; sizeBytes: number } | null => {
+  const snapCanvasFrame = useCallback((): { signed720: string; proxy: string } | null => {
     const vid = videoRef.current;
     if (!vid || !vid.videoWidth || !vid.videoHeight) return null;
 
@@ -150,8 +147,7 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
     pCtx?.drawImage(canvas, 0, 0, pCanvas.width, pCanvas.height);
     const proxy = pCanvas.toDataURL('image/jpeg', 0.45);
 
-    const b64Len = signed720.split(',')[1]?.length ?? 0;
-    return { signed720, proxy, sizeBytes: Math.round((b64Len * 3) / 4) };
+    return { signed720, proxy };
   }, [facingMode]);
 
   const handleSnapPhoto = () => {
@@ -159,12 +155,7 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
     const frame = snapCanvasFrame();
     if (!frame) return;
     stopStream();
-    onCapture({
-      kind: 'photo',
-      mediaUrl: frame.signed720,
-      proxyDataUrl: frame.proxy,
-      sizeBytes: frame.sizeBytes,
-    });
+    onCapture({ kind: 'photo', mediaUrl: frame.signed720, proxyDataUrl: frame.proxy });
   };
 
   const finishVideoRecording = useCallback(() => {
@@ -231,7 +222,6 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
           mediaUrl: posterDuringRecRef.current ?? '',
           videoUrl,
           durationSec: elapsed,
-          sizeBytes: signedBlob.size,
         });
       };
 
@@ -256,7 +246,7 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
             className="h-10 px-4 rounded-full bg-[var(--warm-accent-dark)] text-[var(--warm-accent-dark-fg)] text-[13px] font-bold flex items-center gap-1.5 cursor-pointer"
           >
             {mode === 'video' ? <Video className="w-4 h-4" /> : <Camera className="w-4 h-4" />}
-            <span>Open iPhone Camera</span>
+            <span>Open phone camera</span>
           </button>
           {onCancel && (
             <button
@@ -291,7 +281,7 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
           </span>
         ) : (
           <span className="px-2.5 py-1 rounded-full bg-black/55 backdrop-blur-md text-white text-[11px] font-semibold">
-            Live · 720p
+            Live
           </span>
         )}
 

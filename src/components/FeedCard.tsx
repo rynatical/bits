@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import { motion } from 'framer-motion';
 import {
   ChevronDown,
   CornerDownRight,
@@ -9,13 +9,12 @@ import {
   MessageCircle,
   Pause,
   Play,
-  Shield,
   Video,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import { FeedPost, Friend } from '../types';
-import { HeroAudioPlayer } from './AudioBubble';
+import { formatAudioTime, HeroAudioPlayer } from './AudioBubble';
 import { Avatar } from './Avatar';
 import { playSoftTap } from '../utils/sound';
 
@@ -33,7 +32,7 @@ interface FeedCardProps {
 }
 
 /**
- * Full-screen edge-to-edge Bit card powered by official 720p Medium-Light photos & playable videos.
+ * Full-screen edge-to-edge Bit card: a photo, a playable video, or a Talk.
  */
 export const FeedCard: React.FC<FeedCardProps> = React.memo(({
   post,
@@ -49,35 +48,35 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
 }) => {
   const author = friendsMap[post.authorId];
   const isDiscussion = post.type === 'discussion';
-  const isVideo = post.type === 'video' || post.type === 'video-reply';
-  const activeVideoSrc = post.videoUrl;
-  const hasRealVideoFile = isVideo && Boolean(activeVideoSrc);
+  const activeVideoSrc = post.type === 'video' || post.type === 'video-reply' ? post.videoUrl : undefined;
+  const isVideo = Boolean(activeVideoSrc);
 
   const videoRef = useRef<HTMLVideoElement>(null);
+  const secondLayerRef = useRef<HTMLVideoElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const [videoPlaying, setVideoPlaying] = useState(false);
   const [videoMuted, setVideoMuted] = useState(true);
   const [videoProgress, setVideoProgress] = useState(0);
-  const [shieldFlash, setShieldFlash] = useState(false);
+  const [videoFailed, setVideoFailed] = useState(false);
   const [mediaLoaded, setMediaLoaded] = useState(false);
   const [showSlowSpinner, setShowSlowSpinner] = useState(false);
 
   // Immediately clear proxy if image is already decoded in browser cache (zero flicker! Fixes F6)
   useLayoutEffect(() => {
     if (isDiscussion) return;
-    if (!hasRealVideoFile && imgRef.current?.complete && imgRef.current.naturalWidth > 0) {
+    if (!isVideo && imgRef.current?.complete && imgRef.current.naturalWidth > 0) {
       setMediaLoaded(true);
       setShowSlowSpinner(false);
       return;
     }
-    if (hasRealVideoFile && videoRef.current && videoRef.current.readyState >= 1) {
+    if (isVideo && videoRef.current && videoRef.current.readyState >= 1) {
       setMediaLoaded(true);
       setShowSlowSpinner(false);
       return;
     }
     setMediaLoaded(false);
     setShowSlowSpinner(false);
-  }, [activeVideoSrc, post.mediaUrl, isDiscussion, hasRealVideoFile]);
+  }, [activeVideoSrc, post.mediaUrl, isDiscussion, isVideo]);
 
   // Only arm slow-load spinner when this slide is actually active (Fixes F6)
   useEffect(() => {
@@ -104,25 +103,22 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
   // Sync actual <video> playback with active detent card & play/pause state
   useEffect(() => {
     const vid = videoRef.current;
-    if (!hasRealVideoFile || !vid) return;
+    if (!isVideo || !vid) return;
     if (isActive) {
       vid.play().then(() => setVideoPlaying(true)).catch(() => setVideoPlaying(false));
     } else {
       vid.pause();
       setVideoPlaying(false);
     }
-  }, [isActive, hasRealVideoFile, activeVideoSrc]);
+  }, [isActive, isVideo, activeVideoSrc]);
 
-  // Fallback progress simulation only when no real MP4 stream is attached
+  // The picture-in-picture clip plays and pauses with the main one
   useEffect(() => {
-    if (!videoPlaying || !isVideo || hasRealVideoFile) return;
-    const totalMs = (post.durationSec ?? 10) * 1000;
-    const stepMs = 100;
-    const id = window.setInterval(() => {
-      setVideoProgress((p) => (p + stepMs / totalMs >= 1 ? 0 : p + stepMs / totalMs));
-    }, stepMs);
-    return () => window.clearInterval(id);
-  }, [videoPlaying, isVideo, hasRealVideoFile, post.durationSec]);
+    const layer = secondLayerRef.current;
+    if (!layer) return;
+    if (isActive && videoPlaying) layer.play().catch(() => {});
+    else layer.pause();
+  }, [isActive, videoPlaying]);
 
   if (!author) return null;
 
@@ -134,9 +130,9 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
       case 'photo':
         return 'Photo';
       case 'video':
-        return `0:${String(post.durationSec ?? 10).padStart(2, '0')} · Video`;
       case 'video-reply':
-        return `0:${String(post.durationSec ?? 10).padStart(2, '0')} · Video`;
+        if (!isVideo) return 'Photo';
+        return post.durationSec ? `${formatAudioTime(post.durationSec)} · Video` : 'Video';
       case 'discussion':
         return 'Talk';
     }
@@ -151,33 +147,23 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
   const togglePlay = () => {
     playSoftTap();
     const vid = videoRef.current;
-    if (hasRealVideoFile && vid) {
-      if (vid.paused) {
-        vid.play().then(() => setVideoPlaying(true)).catch(() => {});
-      } else {
-        vid.pause();
-        setVideoPlaying(false);
-      }
+    if (!vid) return;
+    if (vid.paused) {
+      vid.play().then(() => setVideoPlaying(true)).catch(() => {});
     } else {
-      setVideoPlaying((p) => !p);
+      vid.pause();
+      setVideoPlaying(false);
     }
   };
 
-  const triggerPrivacyNotice = () => {
-    if (author.isYou) {
-      const downloadUrl = isVideo && activeVideoSrc ? activeVideoSrc : activePhotoSrc;
-      if (downloadUrl) {
-        const a = document.createElement('a');
-        a.href = downloadUrl;
-        a.download = isVideo && activeVideoSrc ? `bits-${post.id}.mp4` : `bits-${post.id}.jpg`;
-        a.click();
-        onShowToast('Downloaded your original copy');
-        return;
-      }
-    }
-    setShieldFlash(true);
-    onShowToast(`Protected · Only ${author.firstName} can save or screenshot this`);
-    window.setTimeout(() => setShieldFlash(false), 1600);
+  const saveOwnCopy = () => {
+    const url = activeVideoSrc ?? activePhotoSrc;
+    if (!url) return;
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `bits-${post.id}${url.match(/\.[a-z0-9]+$/i)?.[0] ?? ''}`;
+    a.click();
+    onShowToast('Saving a copy');
   };
 
   // GPU-composited translateY shift for bottom controls (zero layout reflow during 120Hz scroll! Fixes F8)
@@ -217,8 +203,12 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
 
         <div className="my-auto py-6 space-y-5">
           {/* Audio-Only Talk: Giant Play Player + smaller auto-caption underneath */}
-          {!post.text && post.voiceMemo ? (
+          {post.voiceMemo && !post.voiceMemo.audioUrl && (
+            <p className="text-[14px] text-[var(--label-tertiary)]">This voice recording is not available.</p>
+          )}
+          {!post.text && post.voiceMemo?.audioUrl ? (
             <HeroAudioPlayer
+              audioUrl={post.voiceMemo.audioUrl}
               durationSec={post.voiceMemo.durationSec}
               bars={post.voiceMemo.bars}
               autoCaption={post.voiceMemo.autoCaption}
@@ -233,9 +223,10 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
                 </p>
               )}
 
-              {post.voiceMemo && (
+              {post.voiceMemo?.audioUrl && (
                 <div className="pt-1">
                   <HeroAudioPlayer
+                    audioUrl={post.voiceMemo.audioUrl}
                     durationSec={post.voiceMemo.durationSec}
                     bars={post.voiceMemo.bars}
                     isActive={isActive}
@@ -296,14 +287,14 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
   }
 
   // ---------------------------------------------------------------------------
-  // VARIANT B: FULL-SCREEN 720p MEDIUM-LIGHT PHOTO / VIDEO
+  // VARIANT B: FULL-SCREEN PHOTO / VIDEO
   // ---------------------------------------------------------------------------
   return (
     <article
       onContextMenu={(e) => {
         if (!author.isYou) {
           e.preventDefault();
-          triggerPrivacyNotice();
+          onShowToast(`Only ${author.firstName} can save this bit`);
         }
       }}
       className="relative w-full h-full overflow-hidden bg-[#111110] protected-media flex flex-col justify-between pt-[calc(env(safe-area-inset-top,0px)+64px)] pb-[calc(env(safe-area-inset-bottom,0px)+22px)]"
@@ -319,7 +310,7 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
           />
         )}
 
-        {hasRealVideoFile && activeVideoSrc ? (
+        {activeVideoSrc ? (
           <video
             key={activeVideoSrc}
             ref={videoRef}
@@ -332,7 +323,10 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
             style={mediaFilterStyle}
             onLoadedMetadata={() => setMediaLoaded(true)}
             onLoadedData={() => setMediaLoaded(true)}
-            onError={() => setMediaLoaded(true)}
+            onError={() => {
+              setMediaLoaded(true);
+              setVideoFailed(true);
+            }}
             onClick={togglePlay}
             onTimeUpdate={(e) => {
               const v = e.currentTarget;
@@ -353,13 +347,8 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
               style={mediaFilterStyle}
               onLoad={() => setMediaLoaded(true)}
               onError={() => setMediaLoaded(true)}
-              onClick={() => {
-                if (isVideo) togglePlay();
-              }}
               className={`w-full h-full object-cover transition-opacity duration-200 ${
                 mediaLoaded ? 'opacity-100' : post.proxyDataUrl ? 'opacity-0' : 'opacity-100'
-              } ${isVideo ? 'cursor-pointer' : ''} ${
-                isVideo && videoPlaying ? 'animate-video-motion' : ''
               }`}
             />
           )
@@ -380,18 +369,18 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
           <div className="absolute top-32 right-4 z-10 w-24 h-32 rounded-[16px] overflow-hidden border-2 border-white/85 shadow-lg bg-black">
             {/\.(?:mp4|mov|webm)(?:\?|$)/i.test(post.videoEdit.secondLayerUrl) ? (
               <video
+                ref={secondLayerRef}
                 src={post.videoEdit.secondLayerUrl}
                 muted
                 loop
                 playsInline
-                autoPlay={isActive && videoPlaying}
                 style={mediaFilterStyle}
                 className="w-full h-full object-cover"
               />
             ) : (
               <img
                 src={post.videoEdit.secondLayerUrl}
-                alt="Second video layer"
+                alt="Second layer"
                 style={mediaFilterStyle}
                 className="w-full h-full object-cover"
               />
@@ -436,27 +425,27 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          <motion.button
-            type="button"
-            whileTap={{ scale: 0.9 }}
-            onClick={triggerPrivacyNotice}
-            title={author.isYou ? 'Download original' : 'Protected from saving'}
-            className="h-8 px-2.5 rounded-full media-glass-btn text-white text-[11px] font-medium flex items-center gap-1 cursor-pointer"
-          >
-            {author.isYou ? (
-              <>
-                <Download className="w-3.5 h-3.5" />
-                <span>Save</span>
-              </>
-            ) : (
-              <Shield className="w-3.5 h-3.5" />
-            )}
-          </motion.button>
+          {author.isYou && (
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.9 }}
+              onClick={saveOwnCopy}
+              title="Save a copy"
+              className="h-8 px-2.5 rounded-full media-glass-btn text-white text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Save</span>
+            </motion.button>
+          )}
         </div>
       </div>
 
       {/* Center Play Button if paused */}
-      {isVideo && !videoPlaying && (
+      {videoFailed ? (
+        <p className="relative z-10 mx-auto px-4 py-2 rounded-full bg-black/55 backdrop-blur-md text-white text-[12.5px] font-medium">
+          This video can&apos;t play on this phone
+        </p>
+      ) : isVideo && !videoPlaying && (
         <motion.button
           type="button"
           whileTap={{ scale: 0.9 }}
@@ -467,26 +456,6 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
           <Play className="w-6 h-6 fill-current translate-x-[1.5px]" />
         </motion.button>
       )}
-
-      {/* Privacy Shield Flash */}
-      <AnimatePresence>
-        {shieldFlash && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="absolute inset-0 z-30 bg-black/55 backdrop-blur-xl flex flex-col items-center justify-center text-white px-6 text-center pointer-events-none"
-          >
-            <div className="w-12 h-12 rounded-full bg-white/18 flex items-center justify-center mb-2.5">
-              <Shield className="w-6 h-6" />
-            </div>
-            <p className="text-[15px] font-semibold">Private to Your Circle</p>
-            <p className="text-[12px] text-white/75 mt-1">
-              Only {author.firstName} can save or export this bit.
-            </p>
-          </motion.div>
-        )}
-      </AnimatePresence>
 
       {/* Bottom Overlay */}
       <div
@@ -512,8 +481,11 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
               >
                 <CornerDownRight className="w-3.5 h-3.5 text-[var(--warm-accent-dark)] shrink-0" />
                 <span className="truncate">
-                  Video reply to <strong>{post.replyingTo.authorName ?? 'friend'}</strong> · View
-                  original →
+                  Video reply to{' '}
+                  <strong>
+                    {post.replyingTo.authorName === 'Your' ? 'you' : post.replyingTo.authorName ?? 'friend'}
+                  </strong>{' '}
+                  · View original →
                 </span>
               </motion.button>
             );
@@ -548,6 +520,7 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
             <button
               type="button"
               onClick={togglePlay}
+              aria-label={videoPlaying ? 'Pause' : 'Play'}
               className="w-7 h-7 rounded-full bg-white/18 backdrop-blur-md text-white flex items-center justify-center shrink-0 cursor-pointer"
             >
               {videoPlaying ? (
@@ -568,6 +541,7 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
                 playSoftTap();
                 setVideoMuted((m) => !m);
               }}
+              aria-label={videoMuted ? 'Turn sound on' : 'Turn sound off'}
               className="w-7 h-7 rounded-full bg-white/18 backdrop-blur-md text-white flex items-center justify-center shrink-0 cursor-pointer"
             >
               {videoMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
