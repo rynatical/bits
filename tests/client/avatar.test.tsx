@@ -190,11 +190,11 @@ describe('EditAvatarSheet', () => {
 
 describe('Where the picture can be changed and seen', () => {
   const profile = (isOwnProfile: boolean, onEditAvatar = vi.fn()) => {
+    vi.spyOn(bitsApi, 'getPostsBy').mockReturnValue(new Promise(() => {})); // their posts are not the point here
     render(
       <ProfileView
         profile={WITH_PICTURE}
         friendsMap={{ maya: WITH_PICTURE }}
-        posts={[]}
         isOwnProfile={isOwnProfile}
         onEditAvatar={onEditAvatar}
         onSelectFriend={vi.fn()}
