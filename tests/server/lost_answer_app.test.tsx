@@ -114,6 +114,24 @@ describe('the app and the real server, when the answer gets lost', () => {
     expect(await opensWith('/api/auth/recover', { handle: 'eve', recoveryCode: code, newPassword: 'Another 1' })).toBe(200);
   }, 60_000);
 
+  it('a forgotten password is reset once, and the code on the screen is the one that works', async () => {
+    const { recoveryCode } = (await w.call(w.ben, 'post', '/api/auth/recovery-code').send({ password: PASSWORD })).body;
+    render(<App />);
+    await tap('Forgot password');
+    await fill('Handle', 'ben');
+    await fill(/Recovery Code/, recoveryCode);
+    await fill('New Password', NEXT);
+    loses = 'POST /api/auth/recover';
+    await tap(/^Reset Password/);
+    expect(await screen.findByRole('alert', undefined, A_WHILE)).toHaveTextContent('may already be the new one');
+    loses = null;
+    const code = await codeOnScreen();
+    await doneWithCode('Continue to bits');
+    expect(await button('Share a new Bit')).toBeInTheDocument();
+    expect(await opensWith('/api/auth/login', { handle: 'ben', password: NEXT })).toBe(200);
+    expect(await opensWith('/api/auth/recover', { handle: 'ben', recoveryCode: code, newPassword: 'Another 1' })).toBe(200);
+  }, 60_000);
+
   it('asks for the new password when the app was closed before it heard of the change', async () => {
     const attemptId = 'a'.repeat(24);
     await w.call({ ...w.ben }, 'post', '/api/auth/password').send({ currentPassword: PASSWORD, newPassword: NEXT, attemptId }).expect(200);
