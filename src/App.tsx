@@ -1012,8 +1012,9 @@ export function App() {
   const feedRefresh = useRefresh(async () => {
     if (!currentUser) return;
     const [page] = await Promise.all([bitsApi.getFeed(null, FEED_PAGE), loadCircle(currentUser), loadPrompt()]);
+    const isAtTop = prevSlideRef.current === 0; // if not, they went on to another post meanwhile
     applyNewestPage(page);
-    window.setTimeout(() => snapToSlide(0), 60); // the post in view would stay in view otherwise
+    if (isAtTop) window.setTimeout(() => snapToSlide(0), 60); // the post in view would stay in view otherwise
   });
 
   const circleRefresh = useRefresh(async () => currentUser && loadCircle(currentUser));
