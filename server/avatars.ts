@@ -1,6 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite';
 import express, { Express, Request, RequestHandler } from 'express';
-import type { SlidingWindowLimiter } from './auth.ts';
+import { getAuthenticatedUser, type SlidingWindowLimiter } from './auth.ts';
+import { deleteWithMedia, queueRemoval, removeQueuedFiles } from './deletion.ts';
+import { kindAndPlace, routeOf } from './errorLog.ts';
+import { inviteIsFromBeforeRemoval } from './friends.ts';
 import type { MediaStorageManager } from './storage.ts';
 import type { LiveEventBus } from './updates.ts';
 
@@ -95,19 +98,23 @@ export function mountAvatarRoutes(app: Express, deps: AvatarRouteDeps) {
     return { user: publicUser(ownerId), saveId: picture?.client_id ?? undefined };
   }
 
-  /** Points the person at their new picture (null: initials), then deletes the old one's record and file. */
-  async function replaceAvatar(ownerId: string, nextKey: string | null) {
+  /** Points the person at a new picture (left out: initials) and deletes the old one. All of it, or nothing. */
+  async function replaceAvatar(ownerId: string, addNext?: () => string) {
     // Read here, not from the session: another phone may have changed it while this one was uploading.
     const { avatar_key: oldKey } = db.prepare('SELECT avatar_key FROM users WHERE id = ?').get(ownerId) as {
       avatar_key: string | null;
     };
-    if (!oldKey && !nextKey) return;
-    db.prepare('UPDATE users SET avatar_key = ? WHERE id = ?').run(nextKey, ownerId);
+    if (!oldKey && !addNext) return;
+    await deleteWithMedia(db, storage, oldKey ? [oldKey] : [], () => {
+      db.prepare('UPDATE users SET avatar_key = ? WHERE id = ?').run(addNext?.() ?? null, ownerId);
+    });
     bus.publish('profile.updated', { userId: ownerId });
-    if (oldKey) {
-      db.prepare('DELETE FROM media_objects WHERE media_key = ?').run(oldKey);
-      await storage.deleteMedia(oldKey);
-    }
+  }
+
+  /** For a file that was stored and then did not become anybody's picture. */
+  async function discard(mediaKey: string) {
+    queueRemoval(db, mediaKey);
+    await removeQueuedFiles(db, storage, [mediaKey]);
   }
 
   const limitChanges: RequestHandler = (req, res, next) => {
@@ -143,16 +150,28 @@ export function mountAvatarRoutes(app: Express, deps: AvatarRouteDeps) {
     }
     const sentId = req.get('X-Bits-Save-Id') ?? ''; // older versions of the app send none
     const saveId = /^[\w-]{8,64}$/.test(sentId) ? sentId : null;
+    let stored: string | undefined;
     try {
       const saved = await storage.saveVerifiedMedia(picture, 'image/jpeg', 'photo');
-      db.prepare(
-        `INSERT INTO media_objects (media_key, owner_id, kind, mime_type, auth_source, size_bytes, created_at, client_id)
-         VALUES (?, ?, 'photo', ?, ?, ?, ?, ?)`
-      ).run(saved.mediaKey, userId(req), saved.mimeType, AVATAR_AUTH_SOURCE, saved.sizeBytes, Date.now(), saveId);
-      await replaceAvatar(userId(req), saved.mediaKey);
+      stored = saved.mediaKey;
+      // Saving takes a moment, in which the account can be deleted or this device signed out
+      if (!getAuthenticatedUser(db, req)) {
+        await discard(saved.mediaKey);
+        res.status(401).json({ error: 'Authentication required' });
+        return;
+      }
+      await replaceAvatar(userId(req), () => {
+        db.prepare(
+          `INSERT INTO media_objects (media_key, owner_id, kind, mime_type, auth_source, size_bytes, created_at, client_id)
+           VALUES (?, ?, 'photo', ?, ?, ?, ?, ?)`
+        ).run(saved.mediaKey, userId(req), saved.mimeType, AVATAR_AUTH_SOURCE, saved.sizeBytes, Date.now(), saveId);
+        return saved.mediaKey;
+      });
       res.json(current(userId(req)));
     } catch (err: unknown) {
       const status = (err as { statusCode?: number }).statusCode;
+      if (!status) console.error(`[bits] ${routeOf(req)}: 500 ${kindAndPlace(err)}`);
+      if (stored) await discard(stored);
       res.status(status ?? 500).json({
         error: status ? (err as Error).message : "Your picture couldn't be saved. Try again.",
       });
@@ -160,7 +179,7 @@ export function mountAvatarRoutes(app: Express, deps: AvatarRouteDeps) {
   });
 
   app.delete('/api/profile/avatar', requireAuth, async (req, res) => {
-    await replaceAvatar(userId(req), null);
+    await replaceAvatar(userId(req));
     res.json(current(userId(req)));
   });
 
@@ -169,11 +188,13 @@ export function mountAvatarRoutes(app: Express, deps: AvatarRouteDeps) {
   app.get('/api/nfc/invites/:code/avatar', async (req, res) => {
     const row = db
       .prepare(
-        `SELECT u.avatar_key FROM nfc_invites i JOIN users u ON u.id = i.creator_user_id
+        `SELECT u.id, u.avatar_key, i.created_at FROM nfc_invites i JOIN users u ON u.id = i.creator_user_id
          WHERE i.code = ? AND i.expires_at >= ? AND i.uses < i.max_uses`
       )
-      .get(String(req.params.code), Date.now()) as { avatar_key: string | null } | undefined;
-    if (!row?.avatar_key) {
+      .get(String(req.params.code), Date.now()) as { id: string; avatar_key: string | null; created_at: number } | undefined;
+    const viewer = getAuthenticatedUser(db, req);
+    const wasRemoved = row && viewer && inviteIsFromBeforeRemoval(db, row.id, viewer.id, row.created_at);
+    if (!row?.avatar_key || wasRemoved) {
       res.status(404).json({ error: 'No picture' });
       return;
     }

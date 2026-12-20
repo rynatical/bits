@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createBitsServer } from '../../server/app.ts';
+import { jpeg } from './helpers.ts';
 import { PASSWORD, Person, World } from './world.ts';
 
 /** One way to delete something, the files that have to go, and one that has to stay. */
@@ -41,6 +42,9 @@ describe('A file that was deleted', () => {
     w.closePrompt(promptId);
     return answer;
   };
+  const pictureOf = async (who: Person, note: string): Promise<string> =>
+    (await w.call(who, 'put', '/api/profile/avatar').set('Content-Type', 'image/jpeg').send(jpeg({ note })).expect(200)).body
+      .user.avatarUrl.replace('/media/', '');
   const inMedia = () => fs.readdirSync(path.join(w.dir, 'media')).sort();
 
   /** Every way something can be deleted. The file in `stays` is used in a second place each time. */
@@ -89,14 +93,19 @@ describe('A file that was deleted', () => {
       await w.post(w.ana, { type: 'photo', mediaKey: shared.mediaKey });
       return { by: w.ana, method: 'post', url: '/api/prompt/trigger', goes: [answer.mediaKey, own.mediaKey], stays: [shared.mediaKey] };
     },
+    'a profile picture': async () => {
+      const stays = [await pictureOf(w.ana, 'ana'), await w.upload(w.ben, 'photo')];
+      return { by: w.ben, method: 'delete', url: '/api/profile/avatar', goes: [await pictureOf(w.ben, 'ben')], stays };
+    },
     'an account': async () => {
+      const [mine, face] = [await pictureOf(w.ana, 'ana'), await pictureOf(w.ben, 'ben')];
       const [draft, under, shared] = [await w.upload(w.ben, 'photo'), await w.upload(w.ana, 'audio'), await w.upload(w.ana, 'audio')];
       const photo = await w.upload(w.ben, 'photo');
       const id = await w.post(w.ben, { type: 'photo', mediaKey: photo });
       await w.comment(w.ana, id, spoken(under));
       await w.comment(w.ana, id, spoken(shared));
       await w.post(w.ana, { type: 'discussion', ...voice(shared) });
-      return { by: w.ben, method: 'post', url: '/api/account/delete', body: { password: PASSWORD }, goes: [draft, photo, under], stays: [shared] };
+      return { by: w.ben, method: 'post', url: '/api/account/delete', body: { password: PASSWORD }, goes: [draft, photo, under, face], stays: [shared, mine] };
     },
   };
   const everyWay = Object.keys(ways);

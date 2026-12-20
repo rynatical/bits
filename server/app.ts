@@ -1124,15 +1124,13 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
 
   app.get('/api/nfc/invites/:code', (req, res) => {
     const inv = db
-      .prepare('SELECT code, creator_user_id, label, uses, max_uses, expires_at FROM nfc_invites WHERE code = ?')
+      .prepare('SELECT code, creator_user_id, label, created_at FROM nfc_invites WHERE code = ?')
       .get(String(req.params.code)) as
       | {
           code: string;
           creator_user_id: string;
           label: string;
-          uses: number;
-          max_uses: number;
-          expires_at: number;
+          created_at: number;
         }
       | undefined;
 
@@ -1149,6 +1147,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     const viewer = getAuthenticatedUser(db, req);
     const read = readerFor(db, new Set([creator.id, ...(viewer ? circleWithSelf(db, viewer.id) : [])]));
     const pub = formatUserPublic(creator, read);
+    const wasRemoved = viewer && inviteIsFromBeforeRemoval(db, creator.id, viewer.id, inv.created_at);
     res.json({
       code: inv.code,
       label: read(inv.label),
@@ -1158,7 +1157,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
         displayName: pub.displayName,
         initials: pub.initials,
         avatarGradient: pub.avatarGradient,
-        avatarUrl: pub.avatarUrl && `/api/nfc/invites/${inv.code}/avatar`,
+        avatarUrl: pub.avatarUrl && !wasRemoved ? `/api/nfc/invites/${inv.code}/avatar` : undefined,
       },
     });
   });
@@ -1440,13 +1439,15 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       return;
     }
     const meta = db
-      .prepare('SELECT owner_id FROM media_objects WHERE media_key = ?')
-      .get(mediaKey) as { owner_id: string } | undefined;
-    if (!meta) {
+      .prepare('SELECT owner_id, auth_source FROM media_objects WHERE media_key = ?')
+      .get(mediaKey) as { owner_id: string; auth_source: string } | undefined;
+    const isFriend = Boolean(meta && areConnected(db, req.user!.id, meta.owner_id));
+    // A former friend cannot tell from an old address whether the profile picture has changed since
+    if (!meta || (!isFriend && meta.auth_source === AVATAR_AUTH_SOURCE)) {
       res.status(404).json({ error: 'Media not found' });
       return;
     }
-    if (!areConnected(db, req.user!.id, meta.owner_id)) {
+    if (!isFriend) {
       res.status(403).json({ error: 'You are not connected with this media owner' });
       return;
     }

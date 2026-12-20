@@ -210,7 +210,7 @@ describe('Profile pictures', () => {
     const url = await setPicture(noor);
 
     await request(srv.app).get(url).expect(401);
-    await request(srv.app).get(url).set('Cookie', stranger).expect(403);
+    await request(srv.app).get(url).set('Cookie', stranger).expect(404);
     const seen = await request(srv.app).get(url).set('Cookie', maya).expect(200);
     expect(seen.headers['content-type']).toBe('image/jpeg');
     await request(srv.app).put('/api/profile/avatar').set('Content-Type', 'image/jpeg').send(jpeg()).expect(401);
