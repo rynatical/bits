@@ -571,7 +571,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
             <p className="text-[10.5px] text-white/45 px-1 shrink-0">
               {voice
                 ? 'The sound is off while you speak, so only your voice is recorded.'
-                : 'Drag the ends of a bar to trim, or the middle to move it. Tap a label like A1 for more.'}
+                : 'Drag the ends of a bar to trim it, the middle to move it.'}
             </p>
 
             <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar space-y-2 pr-0.5">

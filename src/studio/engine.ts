@@ -12,6 +12,7 @@ import {
   mainTrack,
   mediaTimeAt,
   newId,
+  overlayAt,
   soundCues,
   StudioProject,
   StudioTrack,
@@ -157,8 +158,14 @@ export class StudioEngine {
     return this.layers.get(track.id)?.picture();
   };
 
-  private draw(t: number) {
-    if (this.project) drawFrame(this.ctx, this.frame, this.project, t, this.pictureOf);
+  /** A video has nothing to draw while it jumps; until it does, the last picture stays. */
+  private draw(t: number): boolean {
+    if (!this.project) return false;
+    const overlay = overlayAt(this.project, t);
+    if (!this.pictureOf(mainTrack(this.project))) return false;
+    if (this.origin === null && overlay && !this.pictureOf(overlay)) return false;
+    drawFrame(this.ctx, this.frame, this.project, t, this.pictureOf);
+    return true;
   }
 
   private tick = () => {
@@ -182,8 +189,7 @@ export class StudioEngine {
     }
     if (playing) this.mixer.follow(soundCues(project, t));
     if (playing || this.dirty) {
-      this.dirty = false;
-      this.draw(t);
+      this.dirty = !this.draw(t);
     }
     if (playing && performance.now() - this.lastTimeEvent > TIME_EVENT_MS) {
       this.lastTimeEvent = performance.now();
@@ -222,8 +228,8 @@ export class StudioEngine {
     // A video takes a moment to get going, so the clock starts when it does.
     if (mainLayer) await Promise.race([mainLayer.start(), new Promise((r) => window.setTimeout(r, 1500))]);
     if (turn !== this.turn || this.disposed) return false;
-    const audio = this.mixer.ctx;
-    this.origin = audio.currentTime - t;
+    const running = mainLayer ? mainLayer.video.currentTime - mediaTimeAt(main, t) : 0;
+    this.origin = this.mixer.ctx.currentTime - t - (running > 0 && running < 0.2 ? running : 0);
     this.startingTurn = -1;
     onStart?.();
     this.startSounds();
@@ -310,15 +316,16 @@ export class StudioEngine {
 
     const wakeLock = navigator.wakeLock?.request('screen').catch(() => undefined);
     const capture = this.mixer.startCapture();
-    const picture = this.canvas.captureStream(30);
-    const take: { recording?: Recording } = {};
+    const take: { picture?: MediaStream; recording?: Recording } = {};
     let watch = 0;
     try {
       if (options.signal.aborted) throw new MakeError('cancelled');
       if (!(await this.mixer.wake())) throw new MakeError('sound');
       this.mixer.setSpeaker(false);
       const posterUrl = await this.posterAt(main.start);
-      const stream = new MediaStream([...picture.getVideoTracks(), capture.track]);
+      // Only now: whatever the canvas showed when its stream began would be the file's first frame.
+      take.picture = this.canvas.captureStream(30);
+      const stream = new MediaStream([...take.picture.getVideoTracks(), capture.track]);
       const begun = await Promise.race([
         this.begin(turn, () => {
           take.recording = record(stream, 'video', videoBitsPerSec(length, this.frame));
@@ -350,7 +357,7 @@ export class StudioEngine {
       window.clearInterval(watch);
       options.signal.removeEventListener('abort', onAbort);
       capture.stop();
-      picture.getTracks().forEach((track) => track.stop());
+      take.picture?.getTracks().forEach((track) => track.stop());
       void wakeLock?.then((lock) => lock?.release()).catch(() => {});
       this.turn++;
       if (this.origin !== null) this.halt();

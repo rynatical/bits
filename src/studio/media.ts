@@ -100,7 +100,12 @@ export function openPicture(blob: Blob): Promise<PictureSource> {
   return blob.type.startsWith('image/') ? openPhoto(blob) : openClip(blob);
 }
 
-const SEEK_EVERY_MS = 1200;
+/** Far enough off to jump, but not again before the last jump has had time to settle. */
+const JUMP_SEC = 0.35;
+const JUMP_EVERY_MS = 1200;
+/** Off by this much is corrected with a small change of speed, until it is this close again. */
+const NUDGE_SEC = 0.03;
+const CLOSE_SEC = 0.008;
 
 /**
  * One <video> that follows the studio's clock. Browsers do not play a video on an exact clock, so
@@ -187,15 +192,20 @@ export class ClipLayer {
     if (this.video.seeking) return;
     const ahead = this.video.currentTime - sec;
     const now = performance.now();
-    if (Math.abs(ahead) > 0.35 && now - this.lastJump > SEEK_EVERY_MS) {
+    if (Math.abs(ahead) > JUMP_SEC && now - this.lastJump > JUMP_EVERY_MS) {
       this.lastJump = now;
       this.video.playbackRate = 1;
       this.video.currentTime = sec;
       return;
     }
-    const rate = Math.abs(ahead) < 0.025 ? 1 : 1 - Math.min(Math.max(ahead * 0.8, -0.1), 0.1);
-    const change = Math.abs(rate - this.video.playbackRate);
-    if (change > 0.015 || (rate === 1 && change > 0)) this.video.playbackRate = rate;
+    const speed = Math.abs(ahead) > 0.1 ? 0.12 : 0.05;
+    const nudging = this.video.playbackRate !== 1;
+    if (Math.abs(ahead) > NUDGE_SEC) this.setRate(ahead > 0 ? 1 - speed : 1 + speed);
+    else if (nudging && Math.abs(ahead) < CLOSE_SEC) this.setRate(1);
+  }
+
+  private setRate(rate: number) {
+    if (this.video.playbackRate !== rate) this.video.playbackRate = rate;
   }
 
   dispose() {
