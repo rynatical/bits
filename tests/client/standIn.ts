@@ -253,7 +253,7 @@ interface Asked {
 
 export const routes: Record<string, (asked: Asked) => Answer> = {
   'GET /healthz': () =>
-    ok({ status: 'ok', version: '1', bootId: 'b', startedAt: 1, refreshedAt: 1, firstAccount: false, uptimeSec: 1 }),
+    ok({ status: 'ok', version: '1', bootId: 'b', startedAt: 1, refreshedAt: 1, firstAccount: false, writesCaptions: false, uptimeSec: 1 }),
   'GET /api/auth/me': () => ok({ user: { ...server.me, notifPrefs: server.prefs } }),
   'POST /api/auth/login': () => {
     server.signedIn = true;
@@ -284,7 +284,7 @@ export const routes: Record<string, (asked: Asked) => Answer> = {
     ok({
       friends: server.circle.map((f) => ({
         ...f,
-        metContext: 'Connected in person via NFC',
+        metContext: 'Invite link',
         metViaNfcDate: 'May 1',
         mutualFriendIds: [],
       })),
@@ -301,7 +301,7 @@ export const routes: Record<string, (asked: Asked) => Answer> = {
     if (body.reuse === true && server.invites.length > 0) return ok({ invite: inviteAnswer(server.invites[0]) });
     const invite = {
       code: newId('code'),
-      label: words(body.label, 60) ?? 'Connected in person via NFC',
+      label: words(body.label, 60) ?? 'Invite link',
       createdAt: Date.now(),
       expiresAt: Date.now() + 14 * 24 * HOUR,
     };
