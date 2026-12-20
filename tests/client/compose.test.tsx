@@ -24,6 +24,8 @@ function renderCompose(mode: 'discussion' | 'photo' | 'video', overrides: Record
 }
 
 const postButton = () => screen.getByRole('button', { name: /^Post/ }) as HTMLButtonElement;
+const queryPostButton = () => screen.queryByRole('button', { name: /^Post/ });
+const captionBox = () => screen.queryByRole('textbox', { name: 'Caption' });
 const pickFile = (container: HTMLElement, accept: string, file: File) => {
   const input = container.querySelector(`input[type="file"][accept="${accept}"]:not([capture])`) as HTMLInputElement;
   fireEvent.change(input, { target: { files: [file] } });
@@ -41,7 +43,7 @@ afterEach(() => {
 
 describe('ComposeSheet only ever posts something the person captured', () => {
   it.each(['photo', 'video'] as const)('starts a %s post with nothing captured and nothing to post', (mode) => {
-    const { container, onPublishPhoto, onPublishVideoQuick } = renderCompose(mode);
+    const { container } = renderCompose(mode);
 
     expect(container.querySelector('img, video')).toBeNull();
     // This browser has no camera: one plain sentence and the ways left, never an empty box
@@ -50,10 +52,8 @@ describe('ComposeSheet only ever posts something the person captured', () => {
     expect(screen.getByRole('button', { name: new RegExp(`Upload ${mode}`, 'i') })).toBeInTheDocument();
     expect(screen.getByText(STATUS_TEXT)).toBeInTheDocument();
     expect(container.textContent).not.toMatch(TECHNICAL);
-    expect(postButton().disabled).toBe(true);
-    fireEvent.click(postButton());
-    expect(onPublishPhoto).not.toHaveBeenCalled();
-    expect(onPublishVideoQuick).not.toHaveBeenCalled();
+    expect(queryPostButton()).toBeNull();
+    expect(captionBox()).toBeNull();
   });
 
   it('posts the photo that was chosen, and closes only once it is really posted', async () => {
@@ -63,12 +63,14 @@ describe('ComposeSheet only ever posts something the person captured', () => {
     const { container, onClose } = renderCompose('photo', { onPublishPhoto });
 
     pickFile(container, 'image/*', new File(['x'], 'photo.heic', { type: 'text/plain' }));
-    await waitFor(() => expect(postButton().disabled).toBe(false));
+    expect(await screen.findByAltText('Your photo')).toBeInTheDocument();
     expect(container.textContent).not.toMatch(TECHNICAL);
+    expect(screen.queryByRole('button', { name: /Upload/i })).toBeNull(); // Retake brings the choice back
+    fireEvent.change(captionBox()!, { target: { value: ' Lake ' } });
 
     fireEvent.click(postButton());
     await waitFor(() => expect(onPublishPhoto).toHaveBeenCalledTimes(1));
-    expect(onPublishPhoto.mock.calls[0][0]).toBe('data:image/jpeg;base64,/9j/real');
+    expect(onPublishPhoto.mock.calls[0].slice(0, 2)).toEqual(['data:image/jpeg;base64,/9j/real', 'Lake']);
     await waitFor(() => expect(postButton().disabled).toBe(false));
     expect(onClose).not.toHaveBeenCalled(); // the upload failed: keep the photo so it can be retried
 
@@ -84,7 +86,7 @@ describe('ComposeSheet only ever posts something the person captured', () => {
 
     expect(await screen.findByText(/Screenshots can't be shared/i)).toBeInTheDocument();
     expect(container.textContent).not.toMatch(TECHNICAL);
-    expect(postButton().disabled).toBe(true);
+    expect(queryPostButton()).toBeNull();
   });
 
   it('refuses a video longer than the 30 seconds the app allows', async () => {
@@ -95,7 +97,40 @@ describe('ComposeSheet only ever posts something the person captured', () => {
     pickFile(container, 'video/*', new File(['x'], 'long.mp4', { type: 'video/mp4' }));
 
     expect(await screen.findByText(/up to 30 seconds/i)).toBeInTheDocument();
-    expect(postButton().disabled).toBe(true);
+    expect(queryPostButton()).toBeNull();
+  });
+
+  it('posts a captured video as it is, or takes it to the studio with its caption', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockReturnValue(undefined);
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockReturnValue(undefined);
+    vi.spyOn(mediaAuth, 'verifyMediaAuthenticity').mockResolvedValue({ ok: true, source: 'phone-camera' });
+    vi.spyOn(mediaAuth, 'readCapturedVideo').mockResolvedValue({ posterUrl: 'data:image/jpeg;base64,/9j/p', durationSec: 11.6 });
+    const { container, onOpenVideoStudio, onPublishVideoQuick } = renderCompose('video');
+
+    pickFile(container, 'video/*', new File(['x'], 'clip.mp4', { type: 'video/mp4' }));
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Caption' }), { target: { value: 'Waves' } });
+    const clip = { videoUrl: 'blob:http://localhost/fake', posterUrl: 'data:image/jpeg;base64,/9j/p', durationSec: 12 };
+
+    fireEvent.click(screen.getByRole('button', { name: /Video Studio/i }));
+    expect(onOpenVideoStudio).toHaveBeenCalledWith({ ...clip, caption: 'Waves', replyingTo: undefined });
+
+    fireEvent.click(postButton());
+    await waitFor(() => expect(onPublishVideoQuick).toHaveBeenCalledWith(clip, 'Waves', undefined));
+  });
+
+  it('keeps a captured photo while the person looks at another tab', async () => {
+    vi.spyOn(mediaAuth, 'verifyMediaAuthenticity').mockResolvedValue({ ok: true, source: 'phone-camera' });
+    vi.spyOn(mediaAuth, 'downscaleImageTo720p').mockResolvedValue('data:image/jpeg;base64,/9j/real');
+    const { container } = renderCompose('photo');
+    pickFile(container, 'image/*', new File(['x'], 'photo.heic', { type: 'text/plain' }));
+    await screen.findByAltText('Your photo');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Talk' }));
+    expect(screen.queryByAltText('Your photo')).toBeNull();
+    expect(postButton().disabled).toBe(true); // nothing said yet
+    fireEvent.click(screen.getByRole('button', { name: 'Photo' }));
+    expect(screen.getByAltText('Your photo')).toBeInTheDocument();
   });
 });
 
@@ -157,10 +192,10 @@ describe('ComposeSheet opens the camera by itself', () => {
     expect(await screen.findByAltText('Your photo')).toBeInTheDocument();
     expect(open.every((s) => s.stopped)).toBe(true);
 
-    fireEvent.click(screen.getByRole('button', { name: /Retake Photo/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Retake' }));
     await waitFor(() => expect(open.filter((s) => !s.stopped)).toHaveLength(1));
     expect(screen.queryByAltText('Your photo')).toBeNull();
-    expect(postButton().disabled).toBe(true);
+    expect(queryPostButton()).toBeNull();
   });
 
   it('says so in one sentence when the camera is refused, with uploading still possible', async () => {

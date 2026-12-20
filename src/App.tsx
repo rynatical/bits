@@ -951,7 +951,6 @@ export function App() {
       <MobileShell surfaceMode={surfaceMode}>
         <div className="h-full w-full flex flex-col items-center justify-center gap-3 bg-[var(--bg-grouped)]">
           <BitsWordmark
-            logoId="inline-i"
             fontSize={36}
             accentColor={darkMode ? activePalette.accentDark : activePalette.accentLight}
           />
@@ -1064,7 +1063,6 @@ export function App() {
                   }`}
                 >
                   <BitsWordmark
-                    logoId="inline-i"
                     fontSize={16.5}
                     accentColor={
                       currentSlideIsDarkMedia || darkMode
