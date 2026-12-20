@@ -38,8 +38,8 @@ export async function announcePost(
   push: WebPushManager,
   post: { id: string; type: string; hasText: boolean; hasVoice: boolean },
   author: { id: string; display_name: string },
-  /** Who gets another notification about this post */
-  alreadyTold: string | null
+  /** Gets "sent a video reply to your bit" instead, or nothing after switching those off */
+  repliedTo: string | null
 ) {
   const what =
     post.type === 'photo'
@@ -49,7 +49,7 @@ export async function announcePost(
         : post.hasVoice && !post.hasText
           ? 'a voice message'
           : 'a Talk';
-  const friends = getCircleIds(db, author.id).filter((id) => id !== alreadyTold);
+  const friends = getCircleIds(db, author.id).filter((id) => id !== repliedTo);
   for (let i = 0; i < friends.length; i += 4) {
     await Promise.all(
       friends

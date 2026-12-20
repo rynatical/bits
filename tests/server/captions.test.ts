@@ -80,6 +80,26 @@ describe('real captions on voice-only Talk posts', () => {
     expect(heard[0].includes('ftypM4A')).toBe(true); // the recording itself was sent
   });
 
+  it('follows the words of an edited Talk: none next to text, and one as soon as only the recording is left', async () => {
+    const edit = (id: string, text: string) =>
+      request(srv.app).patch(`/api/posts/${id}`).set('Cookie', ana).send({ text }).expect(200);
+
+    const withText = await talk({ text: 'Listen to this' });
+    await srv.captions.idle();
+    expect(heard).toHaveLength(0);
+    await edit(withText, '');
+    await srv.captions.idle();
+    expect(await captionOf(withText)).toBe('Running ten minutes late.');
+
+    const edited = await edit(withText, 'Words of my own');
+    expect(edited.body.post.voiceMemo.autoCaption).toBeUndefined();
+    expect(await captionOf(withText)).toBeUndefined();
+    await edit(withText, '');
+    await srv.captions.idle();
+    expect(await captionOf(withText)).toBe('Running ten minutes late.');
+    expect(heard).toHaveLength(1); // it was written down already
+  });
+
   it('sends the readable recording when files are stored encrypted', async () => {
     await srv.close();
     srv = open({ atRestPqc: true });

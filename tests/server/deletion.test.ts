@@ -350,6 +350,22 @@ describe('Deleting and editing what you shared', () => {
       expect(w.onDisk(answer.mediaKey) && w.onDisk(reply.mediaKey)).toBe(true);
     });
 
+    it('keeps a file of yesterday\'s replies that a post still shows when the next prompt starts', async () => {
+      const answer = await w.answer(w.ana, await w.startPrompt());
+      const shared = await w.upload(w.ben, 'photo');
+      await w.post(w.ben, { type: 'photo', mediaKey: shared });
+      await w.call(w.ben, 'post', `/api/prompt/responses/${answer.id}/replies`)
+        .send({ mediaType: 'photo', mediaKey: shared })
+        .expect(201);
+      const { mediaKey: onlyThere } = await w.replyToAnswer(w.cleo, answer.id);
+
+      await w.startPrompt();
+
+      expect(w.count('prompt_visual_replies')).toBe(0);
+      expect(w.isGone(onlyThere)).toBe(true);
+      expect(w.isGone(shared)).toBe(false);
+    });
+
     it('tells only the circle, live, when answers and replies come and go', async () => {
       const promptId = await w.startPrompt();
       const [ben, dan] = await w.liveDuring([w.ben, w.dan], async () => {

@@ -734,7 +734,7 @@ export class WebPushManager {
     }
   }
 
-  isOn(userId: string, kind: NotificationKind): boolean {
+  private isOn(userId: string, kind: NotificationKind): boolean {
     const row = this.db.prepare('SELECT notif_prefs_json FROM users WHERE id = ?').get(userId) as
       | { notif_prefs_json: string }
       | undefined;

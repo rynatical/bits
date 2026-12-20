@@ -1,6 +1,7 @@
 import type { Express, RequestHandler, Response } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import type { AuthedRequest } from './app.ts';
+import type { CaptionWriter } from './captions.ts';
 import { circleWithSelf, countVisibleComments } from './comments.ts';
 import { areConnected, inTransaction } from './db.ts';
 import type { MediaStorageManager } from './storage.ts';
@@ -68,13 +69,14 @@ interface Context {
   db: DatabaseSync;
   storage: MediaStorageManager;
   bus: LiveEventBus;
+  captions: CaptionWriter;
   requireAuth: RequestHandler;
   limitChanges: RequestHandler;
   serializePost: (row: Record<string, unknown>, viewerId: string) => unknown;
 }
 
 /** Deleting and editing what you shared yourself. Being the admin gives no say over what others shared. */
-export function mountDeletionRoutes(app: Express, { db, storage, bus, requireAuth, limitChanges, serializePost }: Context) {
+export function mountDeletionRoutes(app: Express, { db, storage, bus, captions, requireAuth, limitChanges, serializePost }: Context) {
   /**
    * Answers for rows that are not yours. Outside your circle that is the same answer as for
    * something that does not exist.
@@ -125,6 +127,7 @@ export function mountDeletionRoutes(app: Express, { db, storage, bus, requireAut
     if (words !== ((post![field] as string | null) || null)) {
       db.prepare(`UPDATE posts SET ${field} = ?, edited_at = ? WHERE id = ?`).run(words, Date.now(), id);
       bus.publish('post.updated', { postId: id, authorId: req.user!.id });
+      captions.sweep(); // a recording that is left without words gets its caption
     }
     res.json({ post: serializePost(read()!, req.user!.id) });
   });

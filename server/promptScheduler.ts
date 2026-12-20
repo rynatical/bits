@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { WebPushManager } from './push.ts';
+import { deleteWithMedia, mediaOf } from './deletion.ts';
 import type { MediaStorageManager } from './storage.ts';
 import type { LiveEventBus } from './updates.ts';
 import { activeStartHour, pickPromptTime, type PromptTimingRules } from './promptTiming.ts';
@@ -266,20 +267,9 @@ export class DailyPromptScheduler {
   ): Promise<{ id: string; secondsRemaining: number; question: string }> {
     if (opts.test) this.ensureScheduleForDate(nowMs);
 
-    const oldReplyUrls = this.db
-      .prepare('SELECT media_url, video_url FROM prompt_visual_replies')
-      .all() as Array<{ media_url: string; video_url: string | null }>;
-    this.db.prepare('DELETE FROM prompt_visual_replies').run();
-
-    for (const r of oldReplyUrls) {
-      for (const u of [r.media_url, r.video_url]) {
-        if (u?.startsWith('/media/')) {
-          const key = u.slice('/media/'.length);
-          this.db.prepare('DELETE FROM media_objects WHERE media_key = ?').run(key);
-          void this.storage.deleteMedia(key);
-        }
-      }
-    }
+    await deleteWithMedia(this.db, this.storage, mediaOf(this.db, 'prompt_visual_replies', '1'), () => {
+      this.db.prepare('DELETE FROM prompt_visual_replies').run();
+    });
 
     const question = this.pickNextQuestion(nowMs);
     const id = `prompt_${crypto.randomBytes(6).toString('hex')}`;

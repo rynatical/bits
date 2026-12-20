@@ -240,6 +240,11 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     pqcAtRestKeyPair: atRestPqc ? pqcIdentity : undefined,
   });
   const push = new WebPushManager(db, { offline: options.pushOffline });
+
+  const notSent = (err: unknown) => console.error('[push]', err instanceof Error ? err.message : err);
+  /** Nobody waits for a notification, and whatever becomes of it, the thing it is about has happened. */
+  const notify = (about: Parameters<WebPushManager['notifyUser']>[0]) => void push.notifyUser(about).catch(notSent);
+
   const bus = new LiveEventBus(version);
   const limiter = new SlidingWindowLimiter();
   const promptScheduler = new DailyPromptScheduler({
@@ -661,7 +666,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
 
     if (Number(info.changes) > 0) {
       db.prepare('UPDATE nfc_invites SET uses = uses + 1 WHERE code = ?').run(inv.code);
-      void push.notifyUser({
+      notify({
         userId: inv.creator_user_id,
         kind: 'nfc_connect',
         actorId: joiningUserId,
@@ -722,7 +727,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
         .run(a, b, ref.met_context || 'Tapped in person via NFC (Waitlist)', now);
 
       if (Number(info.changes) > 0) {
-        void push.notifyUser({
+        notify({
           userId: ref.inviter_user_id,
           kind: 'nfc_connect',
           actorId: joiningUserId,
@@ -1003,9 +1008,30 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       return;
     }
 
+    const now = Date.now();
+    if (req.body?.reuse === true) {
+      // Not one that ends within a day, nor one from before a friend was removed: it could not bring them back
+      const open = db
+        .prepare(
+          `SELECT code, label, expires_at FROM nfc_invites
+           WHERE creator_user_id = ? AND uses = 0 AND expires_at > ? AND created_at > COALESCE(
+             (SELECT MAX(removed_at) FROM connection_removals WHERE user_a = ? OR user_b = ?), 0)
+           ORDER BY created_at DESC, rowid DESC LIMIT 1`
+        )
+        .get(req.user!.id, now + 24 * 3600 * 1000, req.user!.id, req.user!.id) as
+        | { code: string; label: string; expires_at: number }
+        | undefined;
+      if (open) {
+        const path = `/connect/${open.code}`;
+        res.json({
+          invite: { code: open.code, label: open.label, url: `${publicOrigin(req)}${path}`, path, expiresAt: open.expires_at },
+        });
+        return;
+      }
+    }
+
     const code = crypto.randomBytes(6).toString('base64url');
     const label = String(req.body?.label ?? 'Connected in person via NFC').trim().slice(0, 60);
-    const now = Date.now();
     const expiresAt = now + 14 * 24 * 3600 * 1000;
     db.prepare(
       `INSERT INTO nfc_invites (code, creator_user_id, label, uses, max_uses, expires_at, created_at)
@@ -1399,7 +1425,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       proxyDataUrl: (row.proxy_data_url as string | null) ?? undefined,
       videoUrl: (row.video_url as string | null) ?? (row.video_key ? `/media/${row.video_key}` : undefined),
       durationSec: (row.duration_sec as number | null) ?? undefined,
-      voiceMemo: row.voice_memo_json ? readVoiceMemo(row.voice_memo_json as string) : undefined,
+      voiceMemo: row.voice_memo_json ? readVoiceMemo(row.voice_memo_json as string, row.text) : undefined,
       videoEdit: row.video_edit_json ? JSON.parse(row.video_edit_json as string) : undefined,
       replyingTo,
       commentCount,
@@ -1411,9 +1437,9 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
    * `caption` is what the caption writer heard. Older versions stored words nobody said as
    * `autoCaption`; those never leave the server.
    */
-  function readVoiceMemo(json: string) {
+  function readVoiceMemo(json: string, text: unknown) {
     const { autoCaption: _invented, caption, ...memo } = JSON.parse(json);
-    return caption ? { ...memo, autoCaption: caption } : memo;
+    return caption && !text ? { ...memo, autoCaption: caption } : memo; // next to words of their own it says nothing new
   }
 
   /** The id a phone made up for this send. It repeats the id when it got no answer and sends again. */
@@ -1617,24 +1643,18 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       clientIdOf(req)
     );
 
-    // Nobody waits for these: the post is there, whatever becomes of them
-    const notSent = (err: unknown) => console.error('[push] new post:', err instanceof Error ? err.message : err);
-    let alreadyTold: string | null = null;
     if (replyingToAuthorId && replyingToAuthorId !== req.user!.id) {
-      if (push.isOn(replyingToAuthorId, 'video_reply')) alreadyTold = replyingToAuthorId;
-      push
-        .notifyUser({
-          userId: replyingToAuthorId,
-          kind: 'video_reply',
-          actorId: req.user!.id,
-          targetPostId: id,
-          title: 'bits',
-          body: `${req.user!.display_name} sent a video reply to your bit`,
-        })
-        .catch(notSent);
+      notify({
+        userId: replyingToAuthorId,
+        kind: 'video_reply',
+        actorId: req.user!.id,
+        targetPostId: id,
+        title: 'bits',
+        body: `${req.user!.display_name} sent a video reply to your bit`,
+      });
     }
     const shared = { id, type, hasText: Boolean(text), hasVoice: Boolean(voiceMemoJson) };
-    announcePost(db, push, shared, req.user!, alreadyTold).catch(notSent);
+    announcePost(db, push, shared, req.user!, replyingToAuthorId).catch(notSent);
 
     bus.publish('feed.new_post', { postId: id, authorId: req.user!.id });
     if (voiceMemoJson && !text) captions.sweep();
@@ -1779,7 +1799,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
         areConnected(db, post.author_id, target.id)
       ) {
         notifiedUserIds.add(target.id);
-        await push.notifyUser({
+        notify({
           userId: target.id,
           kind: 'mention',
           actorId: req.user!.id,
@@ -1802,7 +1822,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       areConnected(db, post.author_id, target.authorId)
     ) {
       notifiedUserIds.add(target.authorId);
-      await push.notifyUser({
+      notify({
         userId: target.authorId,
         kind: 'comment_reply',
         actorId: req.user!.id,
@@ -1822,7 +1842,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
           : type === 'audio'
             ? 'left a voice comment'
             : `commented${quoteFor(post.author_id)}`;
-      await push.notifyUser({
+      notify({
         userId: post.author_id,
         kind: 'comment_reply',
         actorId: req.user!.id,
@@ -2058,7 +2078,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     bus.publish('prompt.answers', { promptId: parent.prompt_id, authorId: parent.author_id }, [req.user!.id]);
 
     if (parent.author_id !== req.user!.id) {
-      await push.notifyUser({
+      notify({
         userId: parent.author_id,
         kind: 'comment_reply',
         actorId: req.user!.id,
@@ -2183,6 +2203,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     db,
     storage,
     bus,
+    captions,
     requireAuth,
     limitChanges,
     serializePost: (row, viewerId) => serializePostForViewer(row, viewerId, new Set(getCircleIds(db, viewerId))),

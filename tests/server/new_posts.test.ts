@@ -65,11 +65,12 @@ describe('A notification when a friend posts', () => {
       expect(to(arrived, w.ben)).toEqual(['Ana Host sent a video reply to your bit']);
       expect(to(arrived, w.cleo)).toEqual(['Ana Host shared a video']);
 
-      // Who switched those off still hears that a friend posted
+      // Who switched those off does not get the other one instead
       await w.call(w.ben, 'patch', '/api/notifications/prefs').send({ videoReplies: false }).expect(200);
       await reply();
       await settle();
-      expect(to(arrived, w.ben)).toEqual(['Ana Host sent a video reply to your bit', 'Ana Host shared a video']);
+      expect(to(arrived, w.ben)).toEqual(['Ana Host sent a video reply to your bit']);
+      expect(to(arrived, w.cleo)).toHaveLength(2);
     });
 
     it('replaces the last one of the same friend on the phone, and opens the newest', async () => {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { World } from './world.ts';
+import { Person, World } from './world.ts';
 
 describe('Friends, invites, activity and live news', () => {
   let w: World;
@@ -134,6 +134,45 @@ describe('Friends, invites, activity and live news', () => {
     });
   });
 
+  describe('opening the invite sheet', () => {
+    const open = (who: Person) => w.call(who, 'post', '/api/nfc/invites').send({ reuse: true });
+    beforeEach(() => void w.srv.db.prepare('DELETE FROM nfc_invites').run());
+
+    it('shows the same link again as long as nobody used it', async () => {
+      const first = (await open(w.ana).expect(201)).body.invite;
+      const again = (await open(w.ana).expect(200)).body.invite;
+      const { url, ...rest } = first; // the test server has another port for every request
+      expect(again).toMatchObject(rest);
+      expect(new URL(again.url).pathname).toBe(new URL(url).pathname);
+      expect((await open(w.ben).expect(201)).body.invite.code).not.toBe(first.code);
+
+      await w.call(w.dan, 'post', `/api/nfc/invites/${first.code}/accept`).expect(200);
+      expect((await open(w.ana).expect(201)).body.invite.code).not.toBe(first.code);
+    });
+
+    it('makes a new one when the last one was cancelled or is about to end', async () => {
+      const first = (await open(w.ana).expect(201)).body.invite.code;
+      await w.call(w.ana, 'delete', `/api/nfc/invites/${first}`).expect(200);
+      const second = (await open(w.ana).expect(201)).body.invite.code;
+      w.srv.db.prepare('UPDATE nfc_invites SET expires_at = ?').run(Date.now() + 3600_000);
+      expect((await open(w.ana).expect(201)).body.invite.code).not.toBe(second);
+    });
+
+    it('makes a new one after a friend was removed, because an older one cannot bring them back', async () => {
+      await open(w.ana).expect(201);
+      await w.call(w.ben, 'delete', `/api/circle/${w.ana.id}`).expect(200);
+      const { code } = (await open(w.ana).expect(201)).body.invite;
+      await w.call(w.ben, 'post', `/api/nfc/invites/${code}/accept`).expect(200);
+      expect(await circleOf(w.ana)).toContain('ben');
+    });
+
+    it('still makes another one when asked for one', async () => {
+      const first = (await open(w.ana).expect(201)).body.invite.code;
+      const other = await w.call(w.ana, 'post', '/api/nfc/invites').send({ label: 'Picnic' }).expect(201);
+      expect(other.body.invite.code).not.toBe(first);
+    });
+  });
+
   describe('the activity list', () => {
     it('says what to open for every kind, newest first, with how many are unread', async () => {
       const postId = await w.post(w.ana, { type: 'discussion', text: 'Hello' });
@@ -204,6 +243,17 @@ describe('Friends, invites, activity and live news', () => {
       expect((await w.call(w.ana, 'get', '/api/live').expect(200)).body.unread).toBe(1);
       expect((await w.call(w.ben, 'get', '/api/live').expect(200)).body.unread).toBe(0);
     });
+  });
+
+  it('does not make a comment or a prompt reply wait for the phone it is announced on', async () => {
+    const postId = await w.post(w.ana, { type: 'discussion', text: 'Hello' });
+    const answer = await w.answer(w.ana, await w.startPrompt());
+    const arrived = w.phones([w.ana, w.cleo], () => new Promise(() => {}));
+    const top = await w.comment(w.cleo, postId, 'Hi');
+    await w.comment(w.ben, postId, { type: 'text', text: 'Yes @ana', replyToCommentId: top });
+    await w.replyToAnswer(w.ben, answer.id);
+    expect(arrived.map((p) => p.to)).toEqual(['ana', 'ana', 'cleo', 'ana']);
+    expect((await w.activity(w.ana)).unread).toBe(3);
   });
 
   it('tells the phone what each push is about and whose it is', async () => {
