@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowUp,
@@ -15,7 +15,7 @@ import {
   User,
   Users,
 } from 'lucide-react';
-import { ApiUser, apiUserToFriend, bitsApi } from './api/client';
+import { ApiUser, apiUserToFriend, bitsApi, BitsApiError } from './api/client';
 import { AuthView } from './components/AuthView';
 import { BitsWordmark } from './components/BitsLogos';
 import { CircleTab } from './components/CircleTab';
@@ -37,7 +37,6 @@ import {
   DEFAULT_PALETTE_ID,
   detectPlatformStyle,
   getPaletteById,
-  SurfaceMode,
 } from './theme';
 import {
   ComposeContext,
@@ -51,6 +50,7 @@ import {
 import { FeedMediaCacheManager, getMountWindow } from './utils/mediaCache';
 import { registerBitsServiceWorker } from './utils/pushClient';
 import { playDetentClick, playSoftTap } from './utils/sound';
+import { useAppearance } from './utils/useAppearance';
 import { readWaitlistClaim } from './utils/waitlistClaim';
 import { uploadLocalMediaIfNeeded } from './utils/uploadMedia';
 import { VoiceRecording } from './utils/useVoiceRecorder';
@@ -143,35 +143,17 @@ interface StudioSession extends CapturedVideo {
 }
 
 const activePalette = getPaletteById(DEFAULT_PALETTE_ID);
-const SURFACE_STORAGE_KEY = 'bits_surface';
-
-function readSavedSurface(): SurfaceMode {
-  try {
-    return window.localStorage.getItem(SURFACE_STORAGE_KEY) === 'light' ? 'light' : 'oled';
-  } catch {
-    return 'oled';
-  }
-}
 
 const FEED_PAGE = 15;
+const CAUGHT_UP = 'caught-up';
 
 export function App() {
-  const [surfaceMode, setSurfaceMode] = useState<SurfaceMode>(readSavedSurface);
+  const { appearance, chooseAppearance, surfaceMode } = useAppearance();
   const darkMode = surfaceMode !== 'light';
 
   useEffect(() => {
     applyBitsThemeToRoot(DEFAULT_PALETTE_ID, surfaceMode, detectPlatformStyle());
   }, [surfaceMode]);
-
-  const handleToggleDark = () => {
-    const next: SurfaceMode = darkMode ? 'light' : 'oled';
-    setSurfaceMode(next);
-    try {
-      window.localStorage.setItem(SURFACE_STORAGE_KEY, next);
-    } catch {
-      // private mode: the choice lasts until the app is closed
-    }
-  };
 
   // Auth & Routing (/welcome, /connect/:code)
   const [booting, setBooting] = useState(true);
@@ -234,8 +216,11 @@ export function App() {
   const prevSlideRef = useRef<number>(0);
   const liveCursorRef = useRef<{ bootId: string; seq: number; version: string } | null>(null);
   const lastRefreshRef = useRef(0);
+  const slideIdsRef = useRef<string[]>([]);
   const postsRef = useRef<FeedPost[]>([]);
   postsRef.current = posts;
+  const openCommentsIdRef = useRef<string | null>(null);
+  openCommentsIdRef.current = commentsPostId;
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -269,10 +254,9 @@ export function App() {
       replies: known.get(p.id)?.replies ?? [],
       commentsLoaded: known.get(p.id)?.commentsLoaded ?? false,
     }));
-    const overlaps = page.posts.some((p) => known.has(p.id));
-    if (overlaps) {
-      const inPage = new Set(page.posts.map((p) => p.id));
-      setPosts([...newest, ...postsRef.current.filter((p) => !inPage.has(p.id))]);
+    if (page.hasMore && page.posts.some((p) => known.has(p.id))) {
+      const oldestOnPage = Math.min(...page.posts.map((p) => p.createdAt ?? 0));
+      setPosts([...newest, ...postsRef.current.filter((p) => (p.createdAt ?? 0) < oldestOnPage)]);
     } else {
       setPosts(newest);
       setFeedCursor(page.nextCursor);
@@ -291,6 +275,37 @@ export function App() {
       setNewBitsReady(true);
     }
   }, [applyNewestPage]);
+
+  /** Changes one post wherever it is shown: in the feed and opened on its own. */
+  const changePost = useCallback((id: string, change: (post: FeedPost) => FeedPost) => {
+    setPosts((prev) => prev.map((p) => (p.id === id ? change(p) : p)));
+    setViewingOriginalPost((prev) => (prev?.id === id ? change(prev) : prev));
+  }, []);
+
+  const removePost = useCallback((id: string) => {
+    setPosts((prev) => prev.filter((p) => p.id !== id));
+    setViewingOriginalPost((prev) => (prev?.id === id ? null : prev));
+    setCommentsPostId((prev) => (prev === id ? null : prev));
+  }, []);
+
+  /** Fetches one post again, and its comments while they are open. */
+  const reloadPost = useCallback(
+    async (id: string) => {
+      const [{ post }, open] = await Promise.all([
+        bitsApi.getPost(id),
+        openCommentsIdRef.current === id ? bitsApi.getComments(id) : null,
+      ]).catch((err: unknown) => {
+        if (err instanceof BitsApiError && err.status === 404) removePost(id);
+        throw err;
+      });
+      changePost(id, (p) => ({
+        ...post,
+        replies: open?.comments ?? p.replies,
+        commentsLoaded: open ? true : p.commentsLoaded,
+      }));
+    },
+    [changePost, removePost]
+  );
 
   const refreshAll = useCallback(
     async (user: ApiUser) => {
@@ -352,27 +367,31 @@ export function App() {
         if (!active) return;
 
         const before = liveCursorRef.current;
-        const happened = new Set(res.events.map((e) => e.type));
-        const pictureChanged = happened.has('profile.updated');
-        let me = currentUser;
-        if (before && (res.reset || pictureChanged)) {
-          // Before the cursor moves, so a failure here is tried again with the next poll
-          me = (await bitsApi.me()).user;
-          if (pictureChanged) await loadCircle(me);
-          if (!active) return;
-          setCurrentUser(me);
-        }
-        liveCursorRef.current = { bootId: res.bootId, seq: res.seq, version: res.version };
         if (
           (before && before.version !== res.version) ||
           res.events.some((e) => e.type === 'hub.update_ready')
         ) {
           setUpdateReady(true);
         }
+        const happened = new Set(res.events.map((e) => e.type));
         const newFriend = happened.has('circle.connected');
+        const changed = new Set<string>();
+        for (const { type, payload } of res.events) {
+          const postId = String(payload?.postId);
+          if (type === 'post.deleted') {
+            if (openCommentsIdRef.current === postId) showToast('This post was deleted');
+            removePost(postId);
+          }
+          if (type === 'post.updated' || type === 'post.comments') changed.add(postId);
+        }
+        // Someone changed their picture, perhaps you on another device
+        const pictureChanged = happened.has('profile.updated');
+        const me = pictureChanged || (before && res.reset) ? (await bitsApi.me()).user : currentUser;
         if (before && res.reset) await refreshAll(me);
         else {
-          if (newFriend) await loadCircle(me);
+          const shown = postsRef.current.map((p) => p.id).concat(openCommentsIdRef.current ?? []);
+          await Promise.allSettled(shown.filter((id) => changed.has(id)).map(reloadPost));
+          if (newFriend || pictureChanged) await loadCircle(me);
           if (newFriend || res.events.some((e) => e.type === 'feed.new_post' && e.payload?.authorId !== currentUser.id)) {
             await checkForNewBits();
           }
@@ -381,6 +400,11 @@ export function App() {
             showToast('Daily Prompt · 10 minutes to answer');
           }
         }
+        // Only now: after a failed request the same events are handled again
+        liveCursorRef.current = { bootId: res.bootId, seq: res.seq, version: res.version };
+        // Last, because it starts this effect over: any earlier, and while a request above keeps failing
+        // the app would ask again and again without a pause
+        if (active) setCurrentUser(me);
       } catch {
         // Silent retry on disconnect / restart drain
       }
@@ -390,7 +414,7 @@ export function App() {
       }
     };
 
-    timer = window.setTimeout(poll, 2500);
+    void poll();
 
     // Coming back to the app after a while: catch up right away, comment counts included
     const onVisible = () => {
@@ -403,7 +427,7 @@ export function App() {
       if (timer) window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [currentUser, loadCircle, loadPrompt, checkForNewBits, refreshAll, showToast]);
+  }, [currentUser, loadCircle, loadPrompt, checkForNewBits, refreshAll, reloadPost, removePost, showToast]);
 
   const friendsMap = useMemo(() => {
     const map: Record<string, Friend> = {};
@@ -417,6 +441,28 @@ export function App() {
 
   // Feed slides: [Today's bits] -> ["You're all caught up" checkpoint] -> [Older posts]
   const caughtUpSlideIdx = todayPosts.length;
+
+  // Posts can appear or vanish above the one in view: keep that one in place
+  useLayoutEffect(() => {
+    const before = slideIdsRef.current;
+    const slideIds = [...todayPosts.map((p) => p.id), CAUGHT_UP, ...olderPosts.map((p) => p.id)];
+    slideIdsRef.current = slideIds;
+    const el = feedRef.current;
+    const at = prevSlideRef.current;
+    if (!el || (at === 0 && before[0] === CAUGHT_UP)) return; // nothing today yet: show what comes in
+    const now = slideIds.indexOf(before[at]);
+    if (now === -1 || now === at) return;
+    prevSlideRef.current = now;
+    setActiveSlideIndex(now);
+    el.scrollTo({ top: now * el.clientHeight, behavior: 'instant' });
+  }, [todayPosts, olderPosts]);
+
+  // The feed starts at the top again after another tab
+  useEffect(() => {
+    if (activeTab === 'today') return;
+    prevSlideRef.current = 0;
+    setActiveSlideIndex(0);
+  }, [activeTab]);
   const totalSlides = todayPosts.length + 1 + olderPosts.length;
   const mountedWindow = useMemo(
     () => getMountWindow(activeSlideIndex, totalSlides, 2),
@@ -543,13 +589,7 @@ export function App() {
     const wasToday = activeTab === 'today';
     setActiveTab(next);
     setDockVisible(true);
-    if (next === 'today') {
-      setActiveSlideIndex(0);
-      prevSlideRef.current = 0;
-      if (wasToday) {
-        feedRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
-      }
-    }
+    if (next === 'today' && wasToday) snapToSlide(0);
   };
 
   // Lazy-load comments ONLY when user taps the comments button (supports pushed Original Bit too! Fixes F10)
@@ -557,19 +597,19 @@ export function App() {
     setCommentsPostId(post.id);
     setCommentsLoading(!post.commentsLoaded);
     try {
-      const res = await bitsApi.getComments(post.id);
-      const apply = (p: FeedPost) =>
-        p.id === post.id
-          ? { ...p, replies: res.comments, commentCount: res.comments.length, commentsLoaded: true }
-          : p;
-      setPosts((prev) => prev.map(apply));
-      setViewingOriginalPost((prev) => (prev ? apply(prev) : null));
+      const { comments } = await bitsApi.getComments(post.id);
+      changePost(post.id, (p) => ({
+        ...p,
+        replies: comments,
+        commentCount: comments.length,
+        commentsLoaded: true,
+      }));
     } catch {
       showToast('Could not load comments');
     } finally {
       setCommentsLoading(false);
     }
-  }, [showToast]);
+  }, [changePost, showToast]);
 
   const handleAddFeedReply = async (
     postId: string,
@@ -587,17 +627,11 @@ export function App() {
         audioBars: reply.audioBars,
         gif: reply.gif,
       });
-      const apply = (p: FeedPost) =>
-        p.id === postId
-          ? {
-              ...p,
-              replies: [...p.replies, res.comment],
-              commentCount: (p.commentCount ?? p.replies.length) + 1,
-              commentsLoaded: true,
-            }
-          : p;
-      setPosts((prev) => prev.map(apply));
-      setViewingOriginalPost((prev) => (prev ? apply(prev) : null));
+      changePost(postId, (p) =>
+        p.replies.some((r) => r.id === res.comment.id) // the live update was faster
+          ? p
+          : { ...p, replies: [...p.replies, res.comment], commentCount: (p.commentCount ?? p.replies.length) + 1 }
+      );
       return true;
     } catch (err: unknown) {
       showToast(err instanceof Error ? err.message : 'Could not send your comment');
@@ -607,7 +641,7 @@ export function App() {
 
   /** Puts a post that was just shared at the top of the feed and shows it. */
   const showOwnNewPost = (post: FeedPost, message: string) => {
-    setPosts((prev) => [{ ...post, replies: [], commentsLoaded: true }, ...prev]);
+    setPosts((prev) => [{ ...post, replies: [] }, ...prev.filter((p) => p.id !== post.id)]);
     setActiveTab('today');
     setDockVisible(true);
     window.setTimeout(() => snapToSlide(0), 60);
@@ -904,6 +938,11 @@ export function App() {
     promptCaptureCtx !== null ||
     commentsPostId !== null;
 
+  // Whatever lies under another screen must not play or make sound
+  const originalPostCovered =
+    hasSheetOpen || viewingFriendId !== null || promptViewerIndex !== null || studioSession !== null;
+  const feedCovered = originalPostCovered || viewingOriginalPost !== null;
+
   // ===========================================================================
   // BOOT / NFC INVITE / LANDING / AUTH GATES
   // ===========================================================================
@@ -1102,6 +1141,7 @@ export function App() {
                         post={post}
                         friendsMap={friendsMap}
                         isActive={activeSlideIndex === idx}
+                        covered={feedCovered}
                         dockVisible={dockVisible}
                         showSwipeHint={idx === 0 && activeSlideIndex === 0}
                         onSelectFriend={handleSelectFriend}
@@ -1165,6 +1205,7 @@ export function App() {
                           post={post}
                           friendsMap={friendsMap}
                           isActive={activeSlideIndex === slideIdx}
+                          covered={feedCovered}
                           dockVisible={dockVisible}
                           onSelectFriend={handleSelectFriend}
                           onOpenComments={handleOpenComments}
@@ -1344,6 +1385,7 @@ export function App() {
                 post={viewingOriginalPost}
                 friendsMap={friendsMap}
                 isActive
+                covered={originalPostCovered}
                 dockVisible={false}
                 onSelectFriend={(fid) => setViewingFriendId(fid)}
                 onOpenComments={handleOpenComments}
@@ -1415,6 +1457,7 @@ export function App() {
               friendsMap={friendsMap}
               hasUserAnswered={hasUserAnsweredPrompt}
               expiresAt={promptExpiresAt}
+              covered={promptCaptureCtx !== null}
               onClose={() => setPromptViewerIndex(null)}
               onSelectFriend={(fid) => setViewingFriendId(fid)}
               onOpenPromptAnswer={() => setPromptCaptureCtx({ mode: 'answer' })}
@@ -1496,12 +1539,12 @@ export function App() {
         <AnimatePresence>
           {showSettingsSheet && (
             <SettingsSheet
-              darkMode={darkMode}
+              appearance={appearance}
               isAdmin={currentUser.role === 'admin'}
               notifPrefs={notifPrefs}
               onUpdateNotifPrefs={(p) => void handleUpdateNotifPrefs(p)}
               onClose={() => setShowSettingsSheet(false)}
-              onToggleDark={handleToggleDark}
+              onChooseAppearance={chooseAppearance}
               onExportAllData={() => void handleExportAllData()}
               onLogout={() => void handleLogout()}
               onShowToast={showToast}

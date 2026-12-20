@@ -5,9 +5,8 @@ import {
   Download,
   LogOut,
   Mail,
-  Moon,
   Smartphone,
-  Sun,
+  SunMoon,
   Trash2,
   Wrench,
   X,
@@ -20,20 +19,27 @@ import {
   getCurrentEndpointKey,
 } from '../utils/pushClient';
 import { playSoftTap } from '../utils/sound';
+import { Appearance } from '../utils/useAppearance';
 import { DebugTools } from './DebugTools';
 
 interface SettingsSheetProps {
-  darkMode: boolean;
+  appearance: Appearance;
   /** From the role the server sends. Only these accounts see the Debug switch and what it opens. */
   isAdmin?: boolean;
   notifPrefs: NotificationPrefs;
   onUpdateNotifPrefs: (patch: Partial<NotificationPrefs>) => void;
   onClose: () => void;
-  onToggleDark: () => void;
+  onChooseAppearance: (next: Appearance) => void;
   onExportAllData: () => void;
   onLogout: () => void;
   onShowToast: (msg: string) => void;
 }
+
+const APPEARANCES: { id: Appearance; label: string }[] = [
+  { id: 'auto', label: 'Auto' },
+  { id: 'light', label: 'Light' },
+  { id: 'dark', label: 'Dark' },
+];
 
 const DEBUG_STORAGE_KEY = 'bits_debug';
 
@@ -75,12 +81,12 @@ const IosToggle: React.FC<{ checked: boolean; onChange: () => void; label: strin
 );
 
 export const SettingsSheet: React.FC<SettingsSheetProps> = ({
-  darkMode,
+  appearance,
   isAdmin = false,
   notifPrefs,
   onUpdateNotifPrefs,
   onClose,
-  onToggleDark,
+  onChooseAppearance,
   onExportAllData,
   onLogout,
   onShowToast,
@@ -318,21 +324,43 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
 
           {/* Appearance & admin tools */}
           <div className="ios-card rounded-[22px] divide-y divide-[var(--separator)] overflow-hidden">
-            <div className="px-4 py-3 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
+            <div className="px-4 py-3 space-y-2.5">
+              <div className="flex items-center gap-3">
                 <span className="w-8 h-8 rounded-[10px] bg-[var(--bg-secondary)] text-[var(--label-primary)] flex items-center justify-center shrink-0">
-                  {darkMode ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
+                  <SunMoon className="w-4 h-4" />
                 </span>
                 <div className="min-w-0">
-                  <p className="text-[14px] font-semibold text-[var(--label-primary)]">
-                    True OLED Dark Mode
-                  </p>
+                  <p className="text-[14px] font-semibold text-[var(--label-primary)]">Appearance</p>
                   <p className="text-[11.5px] text-[var(--label-secondary)]">
-                    Switch between pure black &amp; crisp light mode
+                    Auto follows this phone&apos;s light or dark mode
                   </p>
                 </div>
               </div>
-              <IosToggle checked={darkMode} onChange={onToggleDark} label="True OLED Dark Mode" />
+              <div
+                role="radiogroup"
+                aria-label="Appearance"
+                className="grid grid-cols-3 p-1 rounded-[14px] bg-[var(--bg-secondary)]"
+              >
+                {APPEARANCES.map(({ id, label }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="radio"
+                    aria-checked={appearance === id}
+                    onClick={() => {
+                      playSoftTap();
+                      onChooseAppearance(id);
+                    }}
+                    className={`py-1.5 rounded-[10px] text-[12.5px] font-semibold cursor-pointer transition-colors ${
+                      appearance === id
+                        ? 'bg-[var(--bg-card)] text-[var(--label-primary)] shadow-2xs'
+                        : 'text-[var(--label-secondary)]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             {isAdmin && (

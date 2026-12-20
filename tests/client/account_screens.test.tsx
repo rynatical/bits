@@ -75,11 +75,11 @@ describe('settings keep testing tools for admins who ask for them', () => {
     vi.spyOn(bitsApi, 'getAdminStatus').mockRejectedValue(new Error('offline'));
     return render(
       <SettingsSheet
-        darkMode
+        appearance="auto"
         isAdmin={isAdmin}
         notifPrefs={{ replies: true, mentions: true, videoReplies: true, nfcConnects: true, dailyPrompt: true }}
         onClose={vi.fn()}
-        onToggleDark={vi.fn()}
+        onChooseAppearance={vi.fn()}
         onUpdateNotifPrefs={vi.fn()}
         onExportAllData={vi.fn()}
         onLogout={vi.fn()}

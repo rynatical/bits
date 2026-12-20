@@ -104,7 +104,11 @@ describe('ComposeSheet opens the camera by itself', () => {
   const getUserMedia = vi.fn(async (wanted: MediaStreamConstraints) => {
     const entry = { video: Boolean(wanted.video), audio: Boolean(wanted.audio), stopped: false };
     open.push(entry);
-    return { getTracks: () => [{ stop: () => (entry.stopped = true) }] } as unknown as MediaStream;
+    return {
+      getTracks: () => [{ stop: () => (entry.stopped = true) }],
+      getAudioTracks: () => [{}],
+      getVideoTracks: () => [{ addEventListener: () => {} }],
+    } as unknown as MediaStream;
   });
 
   beforeEach(() => {
@@ -123,7 +127,7 @@ describe('ComposeSheet opens the camera by itself', () => {
   it('is ready on both tabs without a tap, and only one camera is ever on', async () => {
     const { unmount } = renderCompose('video');
     const shutter = () => screen.getByRole('button', { name: /^(Record video|Snap photo)$/ }) as HTMLButtonElement;
-    await waitFor(() => expect(shutter().disabled).toBe(false));
+    await waitFor(() => expect(open).toHaveLength(1));
     expect(shutter()).toHaveAccessibleName('Record video');
     expect(open).toEqual([{ video: true, audio: true, stopped: false }]);
 

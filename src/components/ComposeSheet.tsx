@@ -24,11 +24,7 @@ import {
 } from '../utils/mediaAuth';
 import { AudioBubble, formatAudioTime } from './AudioBubble';
 import { AuthenticityModal, AuthenticityModalState } from './AuthenticityModal';
-import {
-  canUseInlineCamera,
-  InlineCameraCaptureResult,
-  InlineCameraViewfinder,
-} from './InlineCameraViewfinder';
+import { InlineCameraCaptureResult, InlineCameraViewfinder } from './InlineCameraViewfinder';
 import { generateLowResProxyDataUrl } from '../utils/mediaCache';
 import { playSoftTap } from '../utils/sound';
 import { MAX_VOICE_SEC, useVoiceRecorder, VoiceRecording } from '../utils/useVoiceRecorder';
@@ -55,48 +51,25 @@ interface ComposeSheetProps {
   ) => void;
 }
 
-/** The open camera, or one plain sentence where a page cannot use it. */
 const LiveCamera: React.FC<{
   mode: 'photo' | 'video';
   busy: boolean;
   onCapture: (result: InlineCameraCaptureResult) => void;
   onOpenPhoneCamera: () => void;
-}> = ({ mode, busy, onCapture, onOpenPhoneCamera }) => {
-  if (!busy && canUseInlineCamera()) {
-    return (
-      <InlineCameraViewfinder
-        mode={mode}
-        maxVideoSec={MAX_VIDEO_SEC}
-        onCapture={onCapture}
-        onFallbackNativeCamera={onOpenPhoneCamera}
-      />
-    );
-  }
-  return (
-    <div className="rounded-[22px] aspect-[4/3] bg-[var(--bg-secondary)] border border-[var(--separator)] flex flex-col items-center justify-center gap-3 px-6 text-center">
-      {busy ? (
-        <>
-          <Loader2 className="w-5 h-5 animate-spin text-[var(--warm-accent)]" />
-          <p className="text-[13px] font-medium text-[var(--label-secondary)]">One moment…</p>
-        </>
-      ) : (
-        <>
-          <p className="text-[13px] font-medium text-[var(--label-secondary)]">
-            The camera can&apos;t open inside bits here.
-          </p>
-          <button
-            type="button"
-            onClick={onOpenPhoneCamera}
-            className="h-10 px-4 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] text-[13px] font-semibold flex items-center gap-1.5 cursor-pointer"
-          >
-            {mode === 'video' ? <Video className="w-4 h-4" /> : <Camera className="w-4 h-4" />}
-            Open phone camera
-          </button>
-        </>
-      )}
+}> = ({ mode, busy, onCapture, onOpenPhoneCamera }) =>
+  busy ? (
+    <div className="rounded-[22px] aspect-[4/3] bg-[var(--bg-secondary)] border border-[var(--separator)] flex flex-col items-center justify-center gap-3">
+      <Loader2 className="w-5 h-5 animate-spin text-[var(--warm-accent)]" />
+      <p className="text-[13px] font-medium text-[var(--label-secondary)]">One moment…</p>
     </div>
+  ) : (
+    <InlineCameraViewfinder
+      mode={mode}
+      maxVideoSec={MAX_VIDEO_SEC}
+      onCapture={onCapture}
+      onFallbackNativeCamera={onOpenPhoneCamera}
+    />
   );
-};
 
 const CaptureButtons: React.FC<{
   label: 'Photo' | 'Video';

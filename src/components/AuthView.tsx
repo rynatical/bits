@@ -304,6 +304,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
               required
               autoCapitalize="none"
               autoCorrect="off"
+              autoComplete="username"
               value={handle}
               onChange={(e) => setHandle(e.target.value)}
               placeholder="yourname"
@@ -320,6 +321,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 <input
                   type="text"
                   required
+                  autoComplete="name"
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
                   placeholder="Your name"
@@ -338,9 +340,10 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 type="password"
                 required
                 minLength={8}
+                autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="At least 8 characters"
+                placeholder={mode === 'register' ? 'At least 8 characters' : 'Your password'}
                 className="w-full h-11 px-3.5 rounded-[14px] bg-[var(--bg-secondary)] text-[16px] text-[var(--label-primary)] outline-none"
               />
             </div>
@@ -369,6 +372,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   type="password"
                   required
                   minLength={8}
+                  autoComplete="new-password"
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
                   placeholder="New password (8+ chars)"

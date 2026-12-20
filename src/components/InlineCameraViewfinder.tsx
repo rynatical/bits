@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
-import { Camera, RefreshCw, Square, Video, X } from 'lucide-react';
+import { Camera, Loader2, MicOff, RefreshCw, Square, Video, X } from 'lucide-react';
 import { embedBitsSignatureInJpegDataUrl, stampBitsSignatureOnVideoBlob } from '../utils/mediaAuth';
+import { usePageVisible } from '../utils/pageVisibility';
+import { proxyPictureSize, savedPictureSize } from '../utils/pictureShape';
 import { playSoftTap, playVoiceNoteCue } from '../utils/sound';
 
 /** mediaUrl is a signed JPEG data URL: the photo itself, or the video's poster frame. */
@@ -9,11 +11,22 @@ export type InlineCameraCaptureResult =
   | { kind: 'photo'; mediaUrl: string; proxyDataUrl: string }
   | { kind: 'video'; mediaUrl: string; videoUrl: string; durationSec: number };
 
+/** Why the camera is not there: the person said no, there is none (or it is busy), or this browser has no access. */
+export type CameraProblem = 'refused' | 'missing' | 'unsupported';
+
+const CAMERA_PROBLEM_TEXT: Record<CameraProblem, string> = {
+  refused: "bits can't use the camera. Allow it in your browser settings, or use your phone's camera.",
+  missing: 'bits found no camera it can use. Another app may be using it.',
+  unsupported: "The camera can't open inside bits here. Use your phone's camera instead.",
+};
+
 interface InlineCameraViewfinderProps {
   mode: 'photo' | 'video';
   maxVideoSec?: number;
   onCapture: (result: InlineCameraCaptureResult) => void;
   onFallbackNativeCamera: () => void;
+  /** Told once per failed start, so the parent can offer something else. Until it does, the reason shows here. */
+  onUnavailable?: (problem: CameraProblem) => void;
   onCancel?: () => void;
 }
 
@@ -27,11 +40,39 @@ export function canUseInlineCamera(): boolean {
 }
 
 /**
+ * Cameras are mounted sideways in a phone and the browser turns the picture to match how it is held.
+ * So ask for the sensor's own shape: upright then gives 960x1280 and sideways 1280x960. Asking for
+ * 960x1280 instead makes Chrome cut a portrait strip out of a phone held sideways.
+ */
+const CAMERA_SIZE = { width: { ideal: 1280 }, height: { ideal: 960 } };
+
+/** AAC sound by name first: plain "video/mp4" gives Opus in Chrome, which not every iPhone plays. */
+const RECORDING_FORMATS = [
+  'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+  'video/mp4',
+  'video/webm;codecs=vp9,opus',
+  'video/webm',
+];
+
+/** Camera with microphone when recording; if the microphone is refused, the camera alone. */
+async function openCamera(facingMode: 'environment' | 'user', withSound: boolean): Promise<MediaStream> {
+  const video = { facingMode: { ideal: facingMode }, ...CAMERA_SIZE };
+  if (withSound) {
+    try {
+      return await navigator.mediaDevices.getUserMedia({ video, audio: true });
+    } catch {
+      // refused or missing microphone; if it was the camera, the next call fails too
+    }
+  }
+  return navigator.mediaDevices.getUserMedia({ video, audio: false });
+}
+
+/**
  * Real Inline Camera Viewfinder (iOS Safari / iOS Standalone PWA + Android Chrome over HTTPS):
  * - Streams live camera directly inside Bits (`getUserMedia` + `<video playsInline muted autoPlay>`)
  * - Front / Back lens toggle
- * - Snaps real 720p signed JPEG + 32px blur proxy on-device (Photo mode)
- * - Records real 720p MP4/WebM via `MediaRecorder` + extracts signed poster frame (Video mode, 30s cap)
+ * - Snaps a signed JPEG + 32px blur proxy on-device (Photo mode)
+ * - Records MP4/WebM with sound via `MediaRecorder` + a signed poster frame (Video mode, 30s cap)
  * - Automatically falls back cleanly to native `<input capture>` when on plain HTTP LAN or permission denied.
  */
 export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
@@ -39,6 +80,7 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
   maxVideoSec = 30,
   onCapture,
   onFallbackNativeCamera,
+  onUnavailable,
   onCancel,
 }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -52,7 +94,15 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
   const [ready, setReady] = useState(false);
   const [recording, setRecording] = useState(false);
   const [recSec, setRecSec] = useState(0);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [problem, setProblem] = useState<CameraProblem | null>(null);
+  const [noSound, setNoSound] = useState(false);
+
+  const onUnavailableRef = useRef(onUnavailable);
+  onUnavailableRef.current = onUnavailable;
+
+  // The camera and microphone are only held while someone is looking, or until a recording is wrapped up
+  const pageVisible = usePageVisible();
+  const cameraWanted = pageVisible || recording;
 
   const stopStream = useCallback(() => {
     if (recorderRef.current && recorderRef.current.state !== 'inactive') {
@@ -76,86 +126,92 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
   }, []);
 
   useEffect(() => {
+    if (!cameraWanted) return;
     let cancelled = false;
     setReady(false);
-    setErrorMsg(null);
+    setProblem(null);
+
+    const report = (reason: CameraProblem) => {
+      if (cancelled) return;
+      stopStream();
+      setReady(false);
+      setProblem(reason);
+      onUnavailableRef.current?.(reason);
+    };
 
     if (!canUseInlineCamera()) {
-      setErrorMsg("The camera can't open inside bits here. Use your phone's camera instead.");
+      report('unsupported');
       return;
     }
 
-    navigator.mediaDevices
-      .getUserMedia({
-        video: {
-          facingMode: { ideal: facingMode },
-          width: { ideal: 960 },
-          height: { ideal: 1280 },
-        },
-        audio: mode === 'video',
-      })
+    openCamera(facingMode, mode === 'video')
       .then((stream) => {
         if (cancelled) {
           stream.getTracks().forEach((t) => t.stop());
           return;
         }
         streamRef.current = stream;
+        setNoSound(mode === 'video' && stream.getAudioTracks().length === 0);
+        // Only fires when something else ends it: access taken away, or another app took the camera
+        stream.getVideoTracks()[0]?.addEventListener('ended', () => {
+          if (recorderRef.current?.state !== 'recording') report('missing');
+        });
         const vid = videoRef.current;
         if (vid) {
           vid.srcObject = stream;
           vid.play().catch(() => {});
         }
-        setReady(true);
       })
-      .catch(() => {
-        if (!cancelled) {
-          setErrorMsg("bits can't use the camera. Allow it in your browser settings, or use your phone's camera.");
-        }
+      .catch((err: unknown) => {
+        const name = err instanceof DOMException ? err.name : '';
+        report(name === 'NotAllowedError' || name === 'SecurityError' ? 'refused' : 'missing');
       });
 
     return () => {
       cancelled = true;
       stopStream();
     };
-  }, [facingMode, mode, stopStream]);
+  }, [facingMode, mode, stopStream, cameraWanted]);
 
-  const snapCanvasFrame = useCallback((): { signed720: string; proxy: string } | null => {
-    const vid = videoRef.current;
-    if (!vid || !vid.videoWidth || !vid.videoHeight) return null;
+  const snapCanvasFrame = useCallback(
+    (mirrored: boolean): { photoUrl: string; proxyUrl: string } | null => {
+      const vid = videoRef.current;
+      if (!vid || !vid.videoWidth || !vid.videoHeight) return null;
 
-    const targetW = Math.min(720, vid.videoWidth);
-    const targetH = Math.max(1, Math.round((vid.videoHeight / vid.videoWidth) * targetW));
-    const canvas = document.createElement('canvas');
-    canvas.width = targetW;
-    canvas.height = targetH;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return null;
+      const size = savedPictureSize({ width: vid.videoWidth, height: vid.videoHeight });
+      const canvas = document.createElement('canvas');
+      canvas.width = size.width;
+      canvas.height = size.height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
 
-    if (facingMode === 'user') {
-      ctx.translate(targetW, 0);
-      ctx.scale(-1, 1);
-    }
-    ctx.drawImage(vid, 0, 0, targetW, targetH);
-    const rawJpeg = canvas.toDataURL('image/jpeg', 0.77);
-    const signed720 = embedBitsSignatureInJpegDataUrl(rawJpeg, `source=bits_inline|res=${targetW}x${targetH}`);
+      if (mirrored) {
+        ctx.translate(size.width, 0);
+        ctx.scale(-1, 1);
+      }
+      ctx.drawImage(vid, 0, 0, size.width, size.height);
+      const photoUrl = embedBitsSignatureInJpegDataUrl(
+        canvas.toDataURL('image/jpeg', 0.77),
+        `source=bits_inline|res=${size.width}x${size.height}`
+      );
 
-    // Tiny ~1.2 KB blurred proxy
-    const pCanvas = document.createElement('canvas');
-    pCanvas.width = 32;
-    pCanvas.height = Math.max(24, Math.round((targetH / targetW) * 32));
-    const pCtx = pCanvas.getContext('2d');
-    pCtx?.drawImage(canvas, 0, 0, pCanvas.width, pCanvas.height);
-    const proxy = pCanvas.toDataURL('image/jpeg', 0.45);
-
-    return { signed720, proxy };
-  }, [facingMode]);
+      // Tiny ~1.2 KB blurred proxy, same shape as the photo
+      const proxySize = proxyPictureSize(size);
+      const pCanvas = document.createElement('canvas');
+      pCanvas.width = proxySize.width;
+      pCanvas.height = proxySize.height;
+      pCanvas.getContext('2d')?.drawImage(canvas, 0, 0, proxySize.width, proxySize.height);
+      return { photoUrl, proxyUrl: pCanvas.toDataURL('image/jpeg', 0.45) };
+    },
+    []
+  );
 
   const handleSnapPhoto = () => {
     playSoftTap();
-    const frame = snapCanvasFrame();
+    const frame = snapCanvasFrame(facingMode === 'user'); // a selfie looks like the preview did
     if (!frame) return;
     stopStream();
-    onCapture({ kind: 'photo', mediaUrl: frame.signed720, proxyDataUrl: frame.proxy });
+    onCapture({ kind: 'photo', mediaUrl: frame.photoUrl, proxyDataUrl: frame.proxyUrl });
   };
 
   const finishVideoRecording = useCallback(() => {
@@ -180,6 +236,11 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
     }
   }, [recording, recSec, maxVideoSec, finishVideoRecording]);
 
+  // Locking the phone or leaving the app ends the recording and keeps what there is
+  useEffect(() => {
+    if (!pageVisible) finishVideoRecording();
+  }, [pageVisible, finishVideoRecording]);
+
   const handleToggleRecordVideo = () => {
     if (recording) {
       finishVideoRecording();
@@ -191,20 +252,14 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
       return;
     }
 
-    const candidates = [
-      'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
-      'video/mp4',
-      'video/webm;codecs=vp9,opus',
-      'video/webm',
-    ];
-    const mimeType = candidates.find((c) => MediaRecorder.isTypeSupported(c)) ?? '';
+    const mimeType = RECORDING_FORMATS.find((c) => MediaRecorder.isTypeSupported(c)) ?? '';
     chunksRef.current = [];
-    posterDuringRecRef.current = snapCanvasFrame()?.signed720;
+    posterDuringRecRef.current = snapCanvasFrame(false)?.photoUrl; // the recording is not mirrored
     recStartRef.current = Date.now();
 
     try {
       const recorder = mimeType
-        ? new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 1_100_000 })
+        ? new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 1_100_000, audioBitsPerSecond: 96_000 })
         : new MediaRecorder(stream);
 
       recorder.ondataavailable = (ev) => {
@@ -212,7 +267,8 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
       };
       recorder.onstop = () => {
         const elapsed = Math.max(1, Math.min(maxVideoSec, Math.round((Date.now() - recStartRef.current) / 1000)));
-        const outMime = recorder.mimeType || mimeType || 'video/mp4';
+        // The server takes the plain type only, without ";codecs=..."
+        const outMime = (recorder.mimeType || mimeType || 'video/mp4').split(';')[0];
         const rawBlob = new Blob(chunksRef.current, { type: outMime });
         const signedBlob = stampBitsSignatureOnVideoBlob(rawBlob);
         const videoUrl = URL.createObjectURL(signedBlob);
@@ -235,10 +291,10 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
     }
   };
 
-  if (errorMsg) {
+  if (problem) {
     return (
       <div className="relative rounded-[22px] overflow-hidden aspect-[4/3] bg-[#0e0e10] border border-white/12 p-5 flex flex-col items-center justify-center text-center gap-3">
-        <p className="text-[12.5px] text-white/75 leading-snug max-w-[260px]">{errorMsg}</p>
+        <p className="text-[12.5px] text-white/75 leading-snug max-w-[260px]">{CAMERA_PROBLEM_TEXT[problem]}</p>
         <div className="flex items-center gap-2">
           <button
             type="button"
@@ -269,8 +325,18 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
         autoPlay
         muted
         playsInline
+        onLoadedMetadata={() => setReady(true)}
         className={`w-full h-full object-cover ${facingMode === 'user' ? 'scale-x-[-1]' : ''}`}
       />
+
+      {!ready && (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+          <span className="text-white/75 text-[12px] font-medium inline-flex items-center gap-1.5">
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            Opening camera…
+          </span>
+        </div>
+      )}
 
       {/* Top Overlay Controls */}
       <div className="absolute top-2.5 inset-x-2.5 flex items-center justify-between">
@@ -314,6 +380,13 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
           )}
         </div>
       </div>
+
+      {noSound && (
+        <span className="absolute top-12 left-2.5 px-2.5 py-1 rounded-full bg-black/55 backdrop-blur-md text-white text-[11px] font-semibold flex items-center gap-1.5">
+          <MicOff className="w-3 h-3" />
+          Microphone is off. No sound in this video.
+        </span>
+      )}
 
       {/* Bottom Shutter Button */}
       <div className="absolute bottom-3 inset-x-0 flex items-center justify-center">

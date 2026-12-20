@@ -1,0 +1,216 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { usePageVisible } from './pageVisibility';
+import type { PictureSize } from './pictureShape';
+import {
+  acquireVideo,
+  allowSoundOnEveryVideo,
+  getSoundChoice,
+  releaseVideo,
+  setSoundChoice,
+  subscribeSoundChoice,
+  takeStage,
+} from './videoStage';
+
+interface BitVideoOptions {
+  src?: string;
+  posterUrl?: string;
+  /** This is the card, answer or lightbox the person is on. */
+  active: boolean;
+  /** A sheet or another screen is on top of it. */
+  covered?: boolean;
+  /** Start with sound when the person has not chosen yet (only where a tap opened the video). */
+  soundByDefault?: boolean;
+  /** Used for the progress bar while the file itself does not say how long it is. */
+  durationSec?: number;
+}
+
+export interface BitVideo {
+  /** Ref for the element the <video> is placed in. */
+  hostRef: (host: HTMLElement | null) => void;
+  hasVideo: boolean;
+  size: PictureSize | null;
+  /** On screen and moving. */
+  playing: boolean;
+  /** On screen but standing still: the person paused it, or the browser refused to start it. */
+  stopped: boolean;
+  failed: boolean;
+  /** 0..1, where the video really is. */
+  progress: number;
+  soundOn: boolean;
+  togglePlay: () => void;
+  toggleSound: () => void;
+}
+
+/** Plays one video by the shared rules: only on screen, one at a time, one sound choice for all. */
+export function useBitVideo({
+  src,
+  posterUrl,
+  active,
+  covered = false,
+  soundByDefault = false,
+  durationSec,
+}: BitVideoOptions): BitVideo {
+  const [host, hostRef] = useState<HTMLElement | null>(null);
+  const [el, setEl] = useState<HTMLVideoElement | null>(null);
+  const [size, setSize] = useState<PictureSize | null>(null);
+  const [stopped, setStopped] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [soundBlocked, setSoundBlocked] = useState(false);
+
+  const pageVisible = usePageVisible();
+  const soundWanted = useSyncExternalStore(subscribeSoundChoice, getSoundChoice) ?? soundByDefault;
+  const onScreen = active && !covered && pageVisible;
+
+  const onScreenRef = useRef(onScreen);
+  onScreenRef.current = onScreen;
+  const durationRef = useRef(durationSec);
+  durationRef.current = durationSec;
+  const pausedByPersonRef = useRef(false);
+  /** Bumped on every start and stop, so a slow play() cannot act on a card that was left. */
+  const runRef = useRef(0);
+
+  useLayoutEffect(() => {
+    if (!src || !host) return;
+    const video = acquireVideo();
+
+    const readSize = () => {
+      if (video.videoWidth > 0 && video.videoHeight > 0) {
+        setSize({ width: video.videoWidth, height: video.videoHeight });
+      }
+    };
+    const readProgress = () => {
+      const total = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : durationRef.current;
+      if (total) setProgress(Math.min(1, video.currentTime / total));
+    };
+    // The browser can pause or resume on its own: a phone call, headphones, the lock screen.
+    const onPause = () => {
+      if (video.paused && onScreenRef.current) setStopped(true);
+    };
+    const onPlay = () => {
+      if (onScreenRef.current) setStopped(false);
+      else video.pause();
+    };
+    const onError = () => setFailed(true);
+
+    const events: Array<[string, () => void]> = [
+      ['loadedmetadata', readSize],
+      ['resize', readSize],
+      ['timeupdate', readProgress],
+      ['pause', onPause],
+      ['play', onPlay],
+      ['error', onError],
+    ];
+    events.forEach(([name, fn]) => video.addEventListener(name, fn));
+
+    video.className = 'absolute inset-0 w-full h-full';
+    video.preload = 'metadata';
+    video.src = src;
+    host.appendChild(video);
+    setEl(video);
+
+    return () => {
+      runRef.current++;
+      events.forEach(([name, fn]) => video.removeEventListener(name, fn));
+      releaseVideo(video);
+      setEl(null);
+      setSize(null);
+      setStopped(false);
+      setFailed(false);
+      setProgress(0);
+    };
+  }, [src, host]);
+
+  useLayoutEffect(() => {
+    if (!el) return;
+    if (posterUrl) el.poster = posterUrl;
+    else el.removeAttribute('poster');
+  }, [el, posterUrl]);
+
+  const start = useCallback(
+    async (video: HTMLVideoElement) => {
+      const run = ++runRef.current;
+      takeStage(video);
+      setStopped(false);
+      setSoundBlocked(false);
+      video.preload = 'auto';
+      video.muted = !(getSoundChoice() ?? soundByDefault);
+      try {
+        await video.play();
+        return;
+      } catch (err) {
+        if (run !== runRef.current) return;
+        if (!video.muted && (err as DOMException)?.name === 'NotAllowedError') {
+          // The browser will not start with sound here: play silently and say so on the button.
+          video.muted = true;
+          setSoundBlocked(true);
+          try {
+            await video.play();
+            return;
+          } catch {
+            if (run !== runRef.current) return;
+          }
+        }
+      }
+      if (video.paused) setStopped(true);
+    },
+    [soundByDefault]
+  );
+
+  useEffect(() => {
+    if (!active) {
+      pausedByPersonRef.current = false;
+      setStopped(false);
+    }
+  }, [active]);
+
+  useEffect(() => {
+    if (!el) return;
+    if (onScreen) {
+      if (!pausedByPersonRef.current) void start(el);
+    } else {
+      runRef.current++;
+      el.pause();
+    }
+  }, [el, onScreen, start]);
+
+  const togglePlay = useCallback(() => {
+    if (!el) return;
+    if (el.paused) {
+      pausedByPersonRef.current = false;
+      if (getSoundChoice() ?? soundByDefault) allowSoundOnEveryVideo();
+      void start(el);
+    } else {
+      pausedByPersonRef.current = true;
+      runRef.current++;
+      el.pause();
+      setStopped(true);
+    }
+  }, [el, soundByDefault, start]);
+
+  const soundOn = soundWanted && !soundBlocked;
+
+  const toggleSound = useCallback(() => {
+    if (!el) return;
+    const on = !soundOn;
+    if (on) allowSoundOnEveryVideo();
+    setSoundChoice(on);
+    setSoundBlocked(false);
+    el.muted = !on;
+    // Refused earlier: this tap is what the browser was waiting for.
+    if (on && el.paused && !pausedByPersonRef.current) void start(el);
+  }, [el, soundOn, start]);
+
+  return {
+    hostRef,
+    hasVideo: Boolean(src),
+    size,
+    playing: onScreen && !stopped && !failed,
+    stopped: onScreen && stopped && !failed,
+    failed,
+    progress,
+    soundOn,
+    togglePlay,
+    toggleSound,
+  };
+}

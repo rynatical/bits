@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import { AnimatePresence, motion, useIsPresent } from 'framer-motion';
 import {
   Camera,
   ChevronLeft,
@@ -16,8 +16,10 @@ import {
 } from 'lucide-react';
 import { DailyPrompt, Friend, PromptResponse, PromptVisualReply } from '../types';
 import { Avatar } from './Avatar';
+import { FullScreenMedia, StoppedVideoButton } from './FullScreenMedia';
+import { MediaLightbox } from './MediaLightbox';
 import { playSoftTap } from '../utils/sound';
-import { formatAudioTime } from './AudioBubble';
+import { useBitVideo } from '../utils/useBitVideo';
 
 const MISSED_TEXT =
   'You missed the 10 minutes, so you can look and reply with a photo or video, but not answer.';
@@ -28,6 +30,8 @@ interface DailyPromptViewerProps {
   friendsMap: Record<string, Friend>;
   hasUserAnswered: boolean;
   expiresAt: number;
+  /** The camera is open on top, so nothing here may play. */
+  covered?: boolean;
   onClose: () => void;
   onSelectFriend: (friendId: string) => void;
   onOpenPromptAnswer: () => void;
@@ -41,6 +45,63 @@ function formatCountdown(totalSec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+const VIDEO_FILE_RE = /\.(?:mp4|mov|webm)(?:\?|$)/i;
+
+/** A prompt without a poster frame carries the video file itself as its mediaUrl. */
+function promptMedia(item: { mediaType: 'photo' | 'video'; mediaUrl: string; videoUrl?: string }) {
+  const mediaIsVideo = VIDEO_FILE_RE.test(item.mediaUrl);
+  return {
+    photoUrl: mediaIsVideo ? undefined : item.mediaUrl,
+    videoUrl:
+      item.mediaType === 'video' ? item.videoUrl ?? (mediaIsVideo ? item.mediaUrl : undefined) : undefined,
+  };
+}
+
+/** One answer on the stage, playing by the same rules as the feed. It opens by a tap, so it may start with sound. */
+const PromptAnswerMedia: React.FC<{
+  response: PromptResponse;
+  active: boolean;
+  onProgress: (progress: number) => void;
+}> = ({ response, active, onProgress }) => {
+  const isPresent = useIsPresent();
+  const { photoUrl, videoUrl } = promptMedia(response);
+  const video = useBitVideo({
+    src: videoUrl,
+    posterUrl: photoUrl,
+    active: isPresent,
+    covered: !active,
+    soundByDefault: true,
+    durationSec: response.durationSec,
+  });
+
+  useEffect(() => {
+    if (isPresent && videoUrl) onProgress(video.progress);
+  }, [isPresent, videoUrl, video.progress, onProgress]);
+
+  return (
+    <>
+      <FullScreenMedia photoUrl={photoUrl} alt="Daily prompt moment" video={video} />
+      <div className="pointer-events-none absolute inset-0 flex items-center justify-center [&>*]:pointer-events-auto">
+        <StoppedVideoButton video={video} />
+      </div>
+      {videoUrl && (
+        <button
+          type="button"
+          onClick={() => {
+            playSoftTap();
+            video.toggleSound();
+          }}
+          aria-label={video.soundOn ? 'Turn sound off' : 'Turn sound on'}
+          className="absolute bottom-3 right-3.5 z-10 flex items-center gap-1.5 h-8 px-3 rounded-full bg-black/55 backdrop-blur-md text-white text-[11.5px] font-medium cursor-pointer"
+        >
+          {video.soundOn ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+          <span>{video.soundOn ? 'Sound on' : 'Sound off'}</span>
+        </button>
+      )}
+    </>
+  );
+};
+
 /**
  * Pure In-The-Moment Daily Prompt Viewer:
  * - Zero notes/captions, zero text comments
@@ -53,6 +114,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
   friendsMap,
   hasUserAnswered,
   expiresAt,
+  covered = false,
   onClose,
   onSelectFriend,
   onOpenPromptAnswer,
@@ -63,7 +125,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
     Math.min(Math.max(initialIndex, 0), Math.max(prompt.responses.length - 1, 0))
   );
   const [direction, setDirection] = useState(0);
-  const [muted, setMuted] = useState(false);
+  const [videoProgress, setVideoProgress] = useState(0);
   const [inspectingVisualReply, setInspectingVisualReply] = useState<PromptVisualReply | null>(
     null
   );
@@ -88,7 +150,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
 
   useEffect(() => {
     setInspectingVisualReply(null);
-  }, [current?.id]);
+  }, [current?.id, isLocked]);
 
   // Fixes C-P2-2: NEVER deadlock returning null when responses is empty (fresh server / newly triggered prompt!)
   const hasVisibleResponse = Boolean(current && author);
@@ -111,11 +173,9 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
     onShowToast('Saving a copy');
   };
 
-  const activeVideoSrc = current?.videoUrl;
-  const activePhotoSrc = current?.mediaUrl;
-  const photoIsActuallyVideo = Boolean(
-    activePhotoSrc && /\.(?:mp4|mov|webm)(?:\?|$)/i.test(activePhotoSrc)
-  );
+  const currentMedia = current ? promptMedia(current) : undefined;
+  const inspectedReply = inspectingVisualReply ? promptMedia(inspectingVisualReply) : undefined;
+  const inspectedAuthor = inspectingVisualReply ? friendsMap[inspectingVisualReply.authorId] : undefined;
 
   return (
     <motion.div
@@ -145,7 +205,9 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
                       i < index
                         ? '100%'
                         : i === index
-                          ? '100%'
+                          ? currentMedia?.videoUrl
+                            ? `${videoProgress * 100}%`
+                            : '100%'
                           : '0%',
                   }}
                   transition={{ duration: 0.2 }}
@@ -242,25 +304,18 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
               }}
               className="absolute inset-0"
             >
-              {!isLocked && current.mediaType === 'video' && (activeVideoSrc || photoIsActuallyVideo) ? (
-                <video
-                  key={activeVideoSrc || activePhotoSrc}
-                  src={activeVideoSrc || activePhotoSrc}
-                  poster={photoIsActuallyVideo ? undefined : activePhotoSrc}
-                  playsInline
-                  loop
-                  autoPlay
-                  muted={muted}
-                  className="w-full h-full object-cover"
+              {!isLocked ? (
+                <PromptAnswerMedia
+                  response={current}
+                  active={!covered && !inspectingVisualReply}
+                  onProgress={setVideoProgress}
                 />
-              ) : activePhotoSrc && !photoIsActuallyVideo ? (
+              ) : currentMedia?.photoUrl ? (
                 <img
-                  src={activePhotoSrc}
+                  src={currentMedia.photoUrl}
                   alt="Daily prompt moment"
                   draggable={false}
-                  className={`w-full h-full object-cover transition-all duration-500 ${
-                    isLocked ? 'blur-2xl scale-110 brightness-45' : ''
-                  } ${!isLocked && current.mediaType === 'video' ? 'animate-video-motion' : ''}`}
+                  className="w-full h-full object-cover blur-2xl scale-110 brightness-45"
                 />
               ) : (
                 <div className="w-full h-full bg-[#111113]" />
@@ -345,17 +400,6 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
             <ChevronRight className="w-5 h-5" />
           </button>
         )}
-
-        {!isLocked && hasVisibleResponse && current && current.mediaType === 'video' && (
-          <button
-            type="button"
-            onClick={() => setMuted((m) => !m)}
-            className="absolute bottom-3 right-3.5 z-10 flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/55 backdrop-blur-md text-white text-[11px] font-medium cursor-pointer"
-          >
-            {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
-            <span>{current.durationSec ? `${formatAudioTime(current.durationSec)} Video` : 'Video'}</span>
-          </button>
-        )}
       </div>
 
       {/* Bottom Ephemeral Photo/Video Replies Tray (ZERO text notes or text comments!) */}
@@ -430,67 +474,45 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
 
       {/* Full-Screen Visual Reply Inspector */}
       <AnimatePresence>
-        {inspectingVisualReply && (
-          <motion.div
-            initial={{ opacity: 0, scale: 0.94 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.94 }}
-            onClick={() => setInspectingVisualReply(null)}
-            className="absolute inset-0 z-40 bg-black/94 backdrop-blur-xl p-4 flex flex-col justify-between"
-          >
-            <div className="flex items-center justify-between safe-top pt-2">
-              <div className="flex items-center gap-2">
-                {friendsMap[inspectingVisualReply.authorId] && (
-                  <Avatar friend={friendsMap[inspectingVisualReply.authorId]} size="xs" />
-                )}
-                <div>
-                  <p className="text-[13.5px] font-semibold text-white">
-                    {friendsMap[inspectingVisualReply.authorId]?.isYou
-                      ? 'Your visual reply'
-                      : `${friendsMap[inspectingVisualReply.authorId]?.firstName}'s visual reply`}
-                  </p>
-                  <p className="text-[11px] text-white/55">
-                    {inspectingVisualReply.timestamp} · Deletes at next prompt
-                  </p>
+        {inspectingVisualReply && inspectedReply && (
+          <MediaLightbox
+            key={inspectingVisualReply.id}
+            photoUrl={inspectedReply.photoUrl}
+            videoUrl={inspectedReply.videoUrl}
+            alt="Visual reply"
+            soundByDefault
+            onClose={() => setInspectingVisualReply(null)}
+            header={
+              <>
+                <div className="flex items-center gap-2 min-w-0">
+                  {inspectedAuthor && <Avatar friend={inspectedAuthor} size="xs" />}
+                  <div className="min-w-0">
+                    <p className="text-[13.5px] font-semibold text-white truncate">
+                      {inspectedAuthor?.isYou
+                        ? 'Your visual reply'
+                        : `${inspectedAuthor?.firstName}'s visual reply`}
+                    </p>
+                    <p className="text-[11px] text-white/70">
+                      {inspectingVisualReply.timestamp} · Deletes at next prompt
+                    </p>
+                  </div>
                 </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setInspectingVisualReply(null)}
-                className="w-8 h-8 rounded-full bg-white/15 text-white flex items-center justify-center cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className="relative my-auto rounded-[24px] overflow-hidden max-h-[72%] protected-media"
-            >
-              {inspectingVisualReply.mediaType === 'video' && inspectingVisualReply.videoUrl ? (
-                <video
-                  src={inspectingVisualReply.videoUrl}
-                  playsInline
-                  loop
-                  autoPlay
-                  muted={muted}
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <img
-                  src={inspectingVisualReply.mediaUrl}
-                  alt="Visual reply"
-                  draggable={false}
-                  className="w-full h-full object-cover"
-                />
-              )}
-            </div>
-
-            <p className="text-[11.5px] text-white/50 text-center pb-4 safe-bottom">
-              Ephemeral visual reply · Not saved to anyone&apos;s profile
-            </p>
-          </motion.div>
+                <button
+                  type="button"
+                  onClick={() => setInspectingVisualReply(null)}
+                  aria-label="Close visual reply"
+                  className="w-8 h-8 rounded-full media-glass-btn text-white flex items-center justify-center shrink-0 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </>
+            }
+            footer={
+              <p className="text-[11.5px] text-white/60 text-center">
+                Ephemeral visual reply · Not saved to anyone&apos;s profile
+              </p>
+            }
+          />
         )}
       </AnimatePresence>
     </motion.div>
