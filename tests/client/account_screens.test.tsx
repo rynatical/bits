@@ -85,7 +85,7 @@ describe('signing up needs an invite', () => {
 });
 
 describe('settings keep testing tools for admins who ask for them', () => {
-  const settings = (isAdmin: boolean, here: { id: string; mine: boolean } | null = null, waiting: unknown[] = []) => {
+  const settings = (isAdmin: boolean, here: { id: string; mine: boolean } | null = null, waiting: unknown[] = [], onClose = vi.fn()) => {
     vi.spyOn(bitsApi, 'getPushDevices').mockResolvedValue({ devices: [], here });
     vi.spyOn(bitsApi, 'getAdminWaitlist').mockResolvedValue({ pendingCount: 1, entries: waiting, testFlightCsv: 'a,b' } as never);
     vi.spyOn(bitsApi, 'getUpdateStatus').mockRejectedValue(new Error('offline'));
@@ -95,7 +95,7 @@ describe('settings keep testing tools for admins who ask for them', () => {
         appearance="auto"
         isAdmin={isAdmin}
         notifPrefs={{ replies: true, mentions: true, videoReplies: true, nfcConnects: true, dailyPrompt: true }}
-        onClose={vi.fn()}
+        onClose={onClose}
         onChooseAppearance={vi.fn()}
         onUpdateNotifPrefs={vi.fn()}
         onExportAllData={vi.fn()}
@@ -104,6 +104,16 @@ describe('settings keep testing tools for admins who ask for them', () => {
       />
     );
   };
+
+  it('is a dialog with a name, takes the focus, and closes with Escape', () => {
+    const onClose = vi.fn();
+    settings(false, null, [], onClose);
+    const sheet = screen.getByRole('dialog', { name: 'Preferences' });
+    expect(sheet).toHaveAttribute('aria-modal', 'true');
+    expect(sheet).toHaveFocus();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 
   it('shows members nothing technical, even on a phone where an admin had it on', () => {
     window.localStorage.setItem('bits_debug', '1');

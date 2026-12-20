@@ -288,12 +288,14 @@ describe('FriendMenu', () => {
     for (const words of [
       'Ben Friend',
       "You both stop seeing each other's posts, comments and Daily Prompt answers right away.",
+      'What each of you shared is not deleted, only hidden from the other.',
+      "What your activity lists say about each other is deleted, and so is your choice about notifications for Ben's posts.",
       'Ben is not told.',
-      'Nothing is deleted.',
-      'To connect again, you need to meet and scan a new invite.',
+      'A new invite connects you again, sent or scanned. Then you both see everything again. Old invites no longer work.',
     ]) {
       expect(sheet).toHaveTextContent(words);
     }
+    expect(sheet).not.toHaveTextContent(/nothing is deleted|you need to meet/i);
     tap('Hold to remove Ben');
     expect(screen.getByRole('status')).toHaveTextContent('Keep holding to remove');
     tap('Keep in circle');
