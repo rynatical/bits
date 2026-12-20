@@ -150,7 +150,7 @@ export const EditAvatarSheet: React.FC<EditAvatarSheetProps> = ({ person, onClos
                 whileTap={{ scale: 0.9 }}
                 onClick={() => stopAndLeave(onClose)}
                 aria-label="Close"
-                className="relative before:absolute before:-inset-1.5 w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer"
+                className="tap-area w-8 h-8 rounded-full bg-[var(--bg-secondary)] text-[var(--label-secondary)] flex items-center justify-center cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </motion.button>
