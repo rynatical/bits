@@ -602,6 +602,7 @@ export function App() {
       } catch (err) {
         if (active && isSignedOut(err)) {
           endSession(); // signed out on another phone, or the password changed
+          showToast('You were signed out');
           return;
         }
         // Otherwise no connection or a restart: try again quietly
@@ -1333,6 +1334,27 @@ export function App() {
   );
   const feedCovered = screensCovered || visibleScreens.length > 0;
 
+  // Over everything, sheets and the sign-in screen included
+  const toastLayer = createPortal(
+    <AnimatePresence>
+      {toast && (
+        <motion.div
+          initial={{ opacity: 0, y: -18, scale: 0.92 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: -14, scale: 0.94 }}
+          transition={{ type: 'spring', stiffness: 460, damping: 32 }}
+          role="status"
+          className="pointer-events-none fixed top-14 inset-x-0 mx-auto w-full max-w-[430px] px-4 z-[90] flex justify-center safe-top"
+        >
+          <div className="glass-pill message-pill rounded-full px-4 py-2 text-[12.5px] font-semibold text-[var(--label-primary)] text-center max-w-[330px]">
+            {toast}
+          </div>
+        </motion.div>
+      )}
+    </AnimatePresence>,
+    document.body
+  );
+
   // ===========================================================================
   // BOOT / NFC INVITE / LANDING / AUTH GATES
   // ===========================================================================
@@ -1399,6 +1421,7 @@ export function App() {
   if (!currentUser || !you) {
     return (
       <MobileShell surfaceMode={surfaceMode}>
+        {toastLayer}
         {unauthedScreen === 'landing' && !pendingSignupInvite ? (
           <LandingPage
             accentColor={darkMode ? activePalette.accentDark : activePalette.accentLight}
@@ -1856,26 +1879,7 @@ export function App() {
           ))}
         </AnimatePresence>
 
-        {/* Toast, over everything, sheets included. Solid, as it may lie on a picture or on text */}
-        {createPortal(
-        <AnimatePresence>
-          {toast && (
-            <motion.div
-              initial={{ opacity: 0, y: -18, scale: 0.92 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: -14, scale: 0.94 }}
-              transition={{ type: 'spring', stiffness: 460, damping: 32 }}
-              role="status"
-              className="pointer-events-none fixed top-14 inset-x-0 mx-auto w-full max-w-[430px] px-4 z-[90] flex justify-center safe-top"
-            >
-              <div className="rounded-[20px] bg-[var(--bg-card)] border border-[var(--separator)] shadow-[var(--shadow-float)] px-4 py-2 text-[13px] font-semibold text-[var(--label-primary)] text-center max-w-[330px]">
-                {toast}
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>,
-        document.body
-        )}
+        {toastLayer}
 
         {/* Daily Prompt Viewer */}
         <AnimatePresence>
@@ -2043,7 +2047,10 @@ export function App() {
               user={{ handle: you.handle, name: you.name }}
               onClose={() => setShowAccount(false)}
               onRenamed={showOwnProfile}
-              onAccountDeleted={endSession}
+              onAccountDeleted={() => {
+                endSession();
+                showToast('Your account was deleted');
+              }}
               onShowToast={showToast}
             />
           )}

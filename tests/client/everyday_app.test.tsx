@@ -100,6 +100,28 @@ describe('your own posts', () => {
   });
 });
 
+describe('when your account is gone from this phone', () => {
+  it('says that it was deleted', async () => {
+    await start();
+    await tap(/^Profile/);
+    await tap('Preferences');
+    await tap(/^Account/);
+    await tap('Delete account');
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'my password' } });
+    await hold(/^Hold to delete/);
+    expect(screen.getByPlaceholderText('yourname')).toBeInTheDocument(); // the sign-in screen
+    expect(screen.getByText('Your account was deleted')).toBeInTheDocument();
+  });
+
+  it('says so when you were signed out from another device', async () => {
+    await start();
+    server.signedIn = false;
+    for (let i = 0; i < 100 && !screen.queryByPlaceholderText('yourname'); i++) await wait(200);
+    expect(screen.getByPlaceholderText('yourname')).toBeInTheDocument();
+    expect(screen.getByText('You were signed out')).toBeInTheDocument();
+  });
+});
+
 describe('a video reply to a bit that was deleted', () => {
   it('says so, and is nothing to tap', async () => {
     server.posts = [
