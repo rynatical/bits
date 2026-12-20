@@ -2013,7 +2013,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       res.status(429).setHeader('Retry-After', String(rl.retryAfterSec)).json({ error: 'Wait before triggering another prompt' });
       return;
     }
-    const created = await promptScheduler.triggerNow();
+    const created = await promptScheduler.triggerNow(Date.now(), { test: true });
     res.status(201).json({ id: created.id, secondsRemaining: created.secondsRemaining });
   });
 

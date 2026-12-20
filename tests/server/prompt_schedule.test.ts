@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import request from 'supertest';
 import { createBitsServer } from '../../server/app.ts';
 import { pickPromptTime, type PromptTimingRules } from '../../server/promptTiming.ts';
 import { CURATED_DAILY_PROMPTS } from '../../server/promptScheduler.ts';
@@ -145,6 +146,37 @@ describe('the running scheduler', () => {
     expect(again.scheduledAt).toBeGreaterThan(at(5, 13, 15));
     expect(await srv.promptScheduler.tick(again.scheduledAt + 1000)).toBe(true);
     expect(firedAt()).toHaveLength(1);
+  });
+
+  it("still sends the day's own prompt after an admin tried one out", async () => {
+    const planned = srv.promptScheduler.ensureScheduleForDate(at(5, 0, 1)).scheduledAt;
+    await srv.promptScheduler.triggerNow(at(5, 0, 45), { test: true });
+
+    expect(srv.promptScheduler.ensureScheduleForDate(at(5, 0, 46))).toMatchObject({ scheduledAt: planned, triggered: false });
+    expect(await srv.promptScheduler.tick(planned + 1000)).toBe(true);
+    expect(firedAt()).toEqual([at(5, 0, 45), planned + 1000]);
+    expect(await srv.promptScheduler.tick(planned + 60_000)).toBe(false);
+  });
+
+  it("still sends the day's own prompt when the test came before the day was planned", async () => {
+    await srv.promptScheduler.triggerNow(at(5, 0, 0), { test: true });
+
+    const plan = srv.promptScheduler.ensureScheduleForDate(at(5, 0, 1));
+    expect(plan.triggered).toBe(false);
+    expect(await srv.promptScheduler.tick(plan.scheduledAt + 1000)).toBe(true);
+  });
+
+  it('counts the test button as a test', async () => {
+    const admin = await request(srv.app)
+      .post('/api/auth/register')
+      .send({ handle: 'host', displayName: 'Host', password: 'a-long-password' })
+      .expect(201);
+    const before = srv.promptScheduler.ensureScheduleForDate(Date.now());
+
+    await request(srv.app).post('/api/prompt/trigger').set('Cookie', admin.headers['set-cookie']).expect(201);
+
+    expect(firedAt()).toHaveLength(1);
+    expect(srv.promptScheduler.ensureScheduleForDate(Date.now())).toEqual(before);
   });
 
   it('asks questions about the start or end of the day only then', async () => {

@@ -198,7 +198,7 @@ export class DailyPromptScheduler {
 
   /**
    * Plans today's single trigger minute if not already planned, or again if the server was off when it was due.
-   * If a prompt was already created today (e.g. demo seed or manual admin trigger), marks today as triggered.
+   * If a prompt was already created today (e.g. demo seed), marks today as triggered.
    */
   ensureScheduleForDate(nowMs = Date.now()): PromptScheduleRecord {
     const todayKey = localDateKey(nowMs);
@@ -258,8 +258,14 @@ export class DailyPromptScheduler {
   /**
    * Triggers a fresh 10-minute Daily Prompt immediately, deletes previous ephemeral visual replies + media,
    * fans out the generic push notification (never revealing the question!), and emits `prompt.triggered`.
+   * A test leaves the day's own prompt as planned.
    */
-  async triggerNow(nowMs = Date.now()): Promise<{ id: string; secondsRemaining: number; question: string }> {
+  async triggerNow(
+    nowMs = Date.now(),
+    opts: { test?: boolean } = {}
+  ): Promise<{ id: string; secondsRemaining: number; question: string }> {
+    if (opts.test) this.ensureScheduleForDate(nowMs);
+
     const oldReplyUrls = this.db
       .prepare('SELECT media_url, video_url FROM prompt_visual_replies')
       .all() as Array<{ media_url: string; video_url: string | null }>;
@@ -285,12 +291,14 @@ export class DailyPromptScheduler {
       )
       .run(id, question, nowMs, expiresAt);
 
-    this.saveSchedule({
-      dateKey: localDateKey(nowMs),
-      scheduledAt: nowMs,
-      triggered: true,
-      promptId: id,
-    });
+    if (!opts.test) {
+      this.saveSchedule({
+        dateKey: localDateKey(nowMs),
+        scheduledAt: nowMs,
+        triggered: true,
+        promptId: id,
+      });
+    }
 
     // Strictly NEVER reveal the prompt question in the push notification!
     const allUsers = this.db.prepare('SELECT id FROM users').all() as { id: string }[];
