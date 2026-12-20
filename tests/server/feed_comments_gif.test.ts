@@ -287,6 +287,26 @@ describe('Feed, Lazy Comments, @Mentions, GIF Allowlist, Video Reply Privacy & M
     await upload('audio', 'audio/webm;codecs=opus', mp4).expect(400); // the bytes are not WebM
   });
 
+  it("lists all of one author's posts with counts for their profile, only inside the circle", async () => {
+    const me = (await request(srv.app).get('/api/auth/me').set('Cookie', ryanCookies).expect(200)).body.user.id;
+    const before = await request(srv.app).get(`/api/feed?author=${me}`).set('Cookie', mayaCookies).expect(200);
+    for (let i = 0; i < 4; i++) {
+      await request(srv.app)
+        .post('/api/posts')
+        .set('Cookie', i === 3 ? mayaCookies : ryanCookies)
+        .send({ type: 'discussion', text: `Thought ${i}` })
+        .expect(201);
+    }
+
+    const first = await request(srv.app).get(`/api/feed?author=${me}&limit=2`).set('Cookie', mayaCookies).expect(200);
+    expect(first.body.posts).toHaveLength(2);
+    expect(first.body.posts.every((p: { authorId: string }) => p.authorId === me)).toBe(true);
+    expect(first.body.hasMore).toBe(true);
+    expect(first.body.counts).toEqual({ bits: before.body.counts.bits, talk: before.body.counts.talk + 3 });
+
+    await request(srv.app).get(`/api/feed?author=${me}`).set('Cookie', strangerCookies).expect(403);
+  });
+
   it('redacts video reply original poster when original poster is outside viewer circle', async () => {
     // Jordan (outside Ryan's circle) posts a Talk
     const jordanPost = await request(srv.app)

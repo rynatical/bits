@@ -1,8 +1,17 @@
 import { CommentGif } from '../types';
 
-export interface GifSearchResult {
-  items: CommentGif[];
+export interface GifProvider {
+  name: 'KLIPY' | 'GIPHY';
+  /** Both providers require this mark where their search is used. */
   attribution: string;
+}
+
+/** The provider's hourly limit for the whole app is used up. */
+export class GifBusyError extends Error {}
+
+function assertAnswered(res: Response, provider: string): void {
+  if (res.status === 429) throw new GifBusyError(`${provider} is over its hourly limit`);
+  if (!res.ok) throw new Error(`${provider} answered ${res.status}`);
 }
 
 function gifProviderKeys() {
@@ -14,10 +23,12 @@ function gifProviderKeys() {
   };
 }
 
-/** False until a provider key is built in; the app then offers no GIF button at all. */
-export function isGifSearchConfigured(): boolean {
+/** null until a provider key is built in; the app then offers no GIF button at all. */
+export function gifProvider(): GifProvider | null {
   const { klipyKey, giphyKey } = gifProviderKeys();
-  return Boolean(klipyKey || giphyKey);
+  if (klipyKey) return { name: 'KLIPY', attribution: 'Powered by KLIPY' };
+  if (giphyKey) return { name: 'GIPHY', attribution: 'Powered By GIPHY' };
+  return null;
 }
 
 /**
@@ -29,7 +40,7 @@ export function isGifSearchConfigured(): boolean {
 export async function searchOfficialGifs(
   query: string,
   fetchFn: typeof fetch = fetch
-): Promise<GifSearchResult> {
+): Promise<CommentGif[]> {
   const { klipyKey, giphyKey } = gifProviderKeys();
   const q = query.trim();
 
@@ -39,11 +50,11 @@ export async function searchOfficialGifs(
       ? `https://api.klipy.com/api/v1/${encodeURIComponent(klipyKey)}/gifs/search?q=${encodeURIComponent(q)}&per_page=18`
       : `https://api.klipy.com/api/v1/${encodeURIComponent(klipyKey)}/gifs/trending?per_page=18`;
     const res = await fetchFn(endpoint);
-    if (!res.ok) throw new Error(`KLIPY answered ${res.status}`);
+    assertAnswered(res, 'KLIPY');
     const json = (await res.json()) as {
       data?: { data?: Array<{ slug?: string; id?: string | number; title?: string; file?: { sm?: { mp4?: { url?: string; width?: number; height?: number }; webp?: { url?: string } } } }> };
     };
-    const items: CommentGif[] = (json.data?.data ?? [])
+    return (json.data?.data ?? [])
       .map((g) => ({
         provider: 'klipy' as const,
         id: String(g.id ?? g.slug ?? 'klipy'),
@@ -54,7 +65,6 @@ export async function searchOfficialGifs(
         title: g.title || 'GIF',
       }))
       .filter((g) => Boolean(g.mp4Url || g.webpUrl));
-    return { items, attribution: 'Search KLIPY' };
   }
 
   // 2. GIPHY API (Primary mobile-side provider — official MP4 + WebP renditions)
@@ -63,7 +73,7 @@ export async function searchOfficialGifs(
       ? `https://api.giphy.com/v1/gifs/search?api_key=${encodeURIComponent(giphyKey)}&q=${encodeURIComponent(q)}&limit=18&rating=pg-13`
       : `https://api.giphy.com/v1/gifs/trending?api_key=${encodeURIComponent(giphyKey)}&limit=18&rating=pg-13`;
     const res = await fetchFn(base);
-    if (!res.ok) throw new Error(`GIPHY answered ${res.status}`);
+    assertAnswered(res, 'GIPHY');
     const json = (await res.json()) as {
       data?: Array<{
         id: string;
@@ -73,7 +83,7 @@ export async function searchOfficialGifs(
         };
       }>;
     };
-    const items: CommentGif[] = (json.data ?? [])
+    return (json.data ?? [])
       .map((g) => ({
         provider: 'giphy' as const,
         id: g.id,
@@ -84,8 +94,7 @@ export async function searchOfficialGifs(
         title: g.title || 'GIF',
       }))
       .filter((g) => Boolean(g.mp4Url || g.webpUrl));
-    return { items, attribution: 'Powered By GIPHY' };
   }
 
-  return { items: [], attribution: '' };
+  return [];
 }

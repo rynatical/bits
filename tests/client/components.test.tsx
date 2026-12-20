@@ -46,7 +46,6 @@ const FRIENDS_MAP: Record<string, Friend> = {
     bio: '',
     avatarGradient: '#222',
     metViaNfcDate: 'Now',
-    metContext: '',
     mutualFriendIds: [],
     isYou: true,
   },
@@ -59,7 +58,6 @@ const FRIENDS_MAP: Record<string, Friend> = {
     bio: '',
     avatarGradient: '#333',
     metViaNfcDate: 'Oct',
-    metContext: '',
     mutualFriendIds: [],
   },
   priya: {
@@ -71,7 +69,6 @@ const FRIENDS_MAP: Record<string, Friend> = {
     bio: '',
     avatarGradient: '#444',
     metViaNfcDate: 'Nov',
-    metContext: '',
     mutualFriendIds: [],
   },
 };
@@ -316,7 +313,7 @@ describe('CommentsSheet (@Mentions Autocomplete, Official GIFs, Await-Before-Cle
 
     // Open in-app GIF keyboard drawer
     fireEvent.click(screen.getByRole('button', { name: /Open GIF keyboard/i }));
-    expect(await screen.findByPlaceholderText(/Search GIPHY GIFs/i)).toBeInTheDocument();
+    expect(await screen.findByPlaceholderText(/Search GIPHY/i)).toBeInTheDocument();
     vi.unstubAllGlobals();
   });
 
@@ -452,11 +449,7 @@ describe('AuthenticityModal & LandingPage', () => {
       <DailyPromptViewer
         prompt={{
           id: 'p_fresh',
-          dateLabel: 'Today',
           question: 'Show what is in front of you right now.',
-          triggeredAtLabel: 'Now',
-          windowMinutes: 10,
-          awakeHoursLabel: '8 AM - 10 PM',
           responses: [],
         }}
         initialIndex={0}
@@ -516,6 +509,26 @@ describe('AuthenticityModal & LandingPage', () => {
     expect(joinSpy).toHaveBeenCalledWith(
       expect.objectContaining({ appleIdEmail: 'alex@icloud.com', inviteCode: 'ryan-tag' })
     );
+    expect(joinSpy.mock.calls[0][0].waitlistClaimToken).toBeUndefined();
+
+    // A second inviter on the same phone: the earlier token goes along, so both are remembered
+    cleanup();
+    render(
+      <NfcInviteView
+        code="second-tag"
+        accentColor="#C8F542"
+        isSignedIn={false}
+        onProceedToSignup={vi.fn()}
+        onConnected={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+    const again = (await screen.findByLabelText(/Apple ID Email/i)) as HTMLInputElement;
+    fireEvent.change(again, { target: { value: 'alex@icloud.com' } });
+    fireEvent.submit(again.closest('form')!);
+    await waitFor(() => expect(joinSpy).toHaveBeenCalledTimes(2));
+    expect(joinSpy.mock.calls[1][0].waitlistClaimToken).toBe('tok_123');
+    window.localStorage.clear();
 
     previewSpy.mockRestore();
     joinSpy.mockRestore();

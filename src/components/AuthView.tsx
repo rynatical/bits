@@ -7,20 +7,19 @@ import {
   KeyRound,
   Loader2,
   Nfc,
-  ShieldCheck,
-  Sparkles,
 } from 'lucide-react';
 import { ApiUser, bitsApi } from '../api/client';
 import { BitsWordmark } from './BitsLogos';
-import { WAITLIST_CLAIM_STORAGE_KEY } from './NfcInviteView';
 import { playSoftTap } from '../utils/sound';
+import { clearWaitlistClaim, readWaitlistClaim } from '../utils/waitlistClaim';
 
 type AuthScreenMode = 'login' | 'register' | 'recover';
 
 interface AuthViewProps {
   initialMode?: AuthScreenMode;
   accentColor: string;
-  demoEnabled?: boolean;
+  /** A new server has no accounts: its first one needs no invite. */
+  firstAccount?: boolean;
   inviteContext?: {
     code: string;
     inviterName: string;
@@ -35,39 +34,30 @@ interface AuthViewProps {
 
 /**
  * Production Auth Flow:
- * - Sign Up -> Displays one-time Recovery Code (`BITS-XXXX-XXXX-XXXX-XXXX`) to save in Notes
- * - Sign In -> Handle + Password (+ quick Demo Circle Sign In option for instant local testing)
+ * - Sign Up (invited people only) -> Displays one-time Recovery Code to save in Notes
+ * - Sign In -> Handle + Password
  * - Forgot Password -> Handle + saved Recovery Code -> resets password & rotates to fresh code
- * - NFC Invite Banner -> auto-connects mutually with inviter right after signup/login!
+ * - Invite Banner -> auto-connects mutually with inviter right after signup/login!
  */
 export const AuthView: React.FC<AuthViewProps> = ({
   initialMode = 'login',
   accentColor,
-  demoEnabled = false,
+  firstAccount = false,
   inviteContext,
   onBackToLanding,
   onAuthComplete,
 }) => {
-  const [mode, setMode] = useState<AuthScreenMode>(inviteContext ? 'register' : initialMode);
+  const [savedWaitlist] = useState(readWaitlistClaim);
+  const canCreateAccount = Boolean(inviteContext || savedWaitlist || firstAccount);
+  const [mode, setMode] = useState<AuthScreenMode>(() => {
+    const wanted = inviteContext ? 'register' : initialMode;
+    return wanted === 'register' && !canCreateAccount ? 'login' : wanted;
+  });
   const [handle, setHandle] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
   const [recoveryCodeInput, setRecoveryCodeInput] = useState('');
   const [newPassword, setNewPassword] = useState('');
-  const [savedWaitlist] = useState<{
-    claimToken?: string;
-    appleIdEmail?: string;
-    inviterName?: string;
-    inviterHandle?: string;
-  } | null>(() => {
-    try {
-      const raw = window.localStorage.getItem(WAITLIST_CLAIM_STORAGE_KEY);
-      return raw ? JSON.parse(raw) : null;
-    } catch {
-      return null;
-    }
-  });
-  const [appleIdEmail, setAppleIdEmail] = useState(savedWaitlist?.appleIdEmail ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -79,6 +69,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
     isRotated?: boolean;
   } | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   const [savedChecked, setSavedChecked] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -92,14 +83,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
           displayName,
           password,
           inviteCode: inviteContext?.code,
-          appleIdEmail: appleIdEmail.trim() || undefined,
           waitlistClaimToken: savedWaitlist?.claimToken,
         });
-        try {
-          window.localStorage.removeItem(WAITLIST_CLAIM_STORAGE_KEY);
-        } catch {
-          // ignore
-        }
+        clearWaitlistClaim();
         setPendingRecovery({
           code: res.recoveryCode,
           user: res.user,
@@ -131,23 +117,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
     }
   };
 
-  const handleDemoLogin = async () => {
-    setError(null);
-    setBusy(true);
-    try {
-      const res = await bitsApi.login({
-        handle: 'ryan',
-        password: 'bits-demo-123',
-        inviteCode: inviteContext?.code,
-      });
-      onAuthComplete(res.user, res.connectedWith);
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Demo account unavailable');
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleCopyRecovery = async () => {
     if (!pendingRecovery) return;
     playSoftTap();
@@ -157,7 +126,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
       );
       setCopiedCode(true);
     } catch {
-      setCopiedCode(true);
+      setCopyFailed(true);
     }
   };
 
@@ -187,7 +156,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             <div className="rounded-[18px] bg-[var(--warm-tint)] border border-[var(--warm-accent)]/35 p-3.5 flex items-center gap-2.5 text-[13px] font-semibold">
               <Nfc className="w-4 h-4 text-[var(--warm-accent)] shrink-0" />
               <span>
-                Connected with <strong>{pendingRecovery.connectedWith.displayName}</strong> via NFC!
+                Connected with <strong>{pendingRecovery.connectedWith.displayName}</strong>!
               </span>
             </div>
           )}
@@ -220,6 +189,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 </>
               )}
             </motion.button>
+            {copyFailed && (
+              <p className="text-[12px] text-[var(--label-secondary)]">
+                Copying isn&apos;t possible here. Press and hold the code, or write it down.
+              </p>
+            )}
           </div>
 
           <label className="flex items-start gap-2.5 text-[13px] text-[var(--label-secondary)] cursor-pointer select-none px-1">
@@ -270,7 +244,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
           <div className="w-16" />
         </div>
 
-        {/* NFC Invite OR Saved Waitlist Tap Banner */}
+        {/* Invite or saved waitlist banner */}
         {(inviteContext || (mode === 'register' && savedWaitlist?.inviterName)) && (
           <div className="ios-card rounded-[22px] p-4 border-[var(--warm-accent)]/40 bg-[var(--warm-tint)] flex items-start gap-3">
             <span className="w-10 h-10 rounded-full bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] flex items-center justify-center shrink-0">
@@ -279,7 +253,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             <div className="min-w-0">
               <p className="text-[14px] font-bold">
                 {inviteContext
-                  ? `${inviteContext.inviterName} invited you via NFC`
+                  ? `${inviteContext.inviterName} invited you`
                   : `${savedWaitlist?.inviterName} tapped you in earlier`}
               </p>
               <p className="text-[12.5px] text-[var(--label-secondary)] leading-snug mt-0.5">
@@ -291,13 +265,15 @@ export const AuthView: React.FC<AuthViewProps> = ({
         )}
 
         {/* Mode Switcher */}
-        <div className="grid grid-cols-3 p-1 rounded-[14px] bg-[var(--bg-secondary)]">
+        <div
+          className={`grid ${canCreateAccount ? 'grid-cols-3' : 'grid-cols-2'} p-1 rounded-[14px] bg-[var(--bg-secondary)]`}
+        >
           {(
             [
               { id: 'login', label: 'Sign In' },
-              { id: 'register', label: 'Create' },
+              ...(canCreateAccount ? [{ id: 'register', label: 'Create' } as const] : []),
               { id: 'recover', label: 'Forgot PW' },
-            ] as const
+            ] satisfies { id: AuthScreenMode; label: string }[]
           ).map((tab) => (
             <button
               key={tab.id}
@@ -328,6 +304,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
               required
               autoCapitalize="none"
               autoCorrect="off"
+              autoComplete="username"
               value={handle}
               onChange={(e) => setHandle(e.target.value)}
               placeholder="yourname"
@@ -344,23 +321,10 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 <input
                   type="text"
                   required
+                  autoComplete="name"
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
-                  placeholder="Ryan"
-                  className="w-full h-11 px-3.5 rounded-[14px] bg-[var(--bg-secondary)] text-[16px] text-[var(--label-primary)] outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="text-[11.5px] font-semibold text-[var(--label-secondary)] block mb-1">
-                  Apple ID Email (optional · links earlier NFC waitlist taps)
-                </label>
-                <input
-                  type="email"
-                  autoCapitalize="none"
-                  value={appleIdEmail}
-                  onChange={(e) => setAppleIdEmail(e.target.value)}
-                  placeholder="you@icloud.com"
+                  placeholder="Your name"
                   className="w-full h-11 px-3.5 rounded-[14px] bg-[var(--bg-secondary)] text-[16px] text-[var(--label-primary)] outline-none"
                 />
               </div>
@@ -376,9 +340,10 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 type="password"
                 required
                 minLength={8}
+                autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="At least 8 characters"
+                placeholder={mode === 'register' ? 'At least 8 characters' : 'Your password'}
                 className="w-full h-11 px-3.5 rounded-[14px] bg-[var(--bg-secondary)] text-[16px] text-[var(--label-primary)] outline-none"
               />
             </div>
@@ -407,6 +372,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   type="password"
                   required
                   minLength={8}
+                  autoComplete="new-password"
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
                   placeholder="New password (8+ chars)"
@@ -434,37 +400,17 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 ? 'Create Account & Get Recovery Code'
                 : mode === 'login'
                   ? 'Sign In'
-                  : 'Reset Password & Rotate Code'}
+                  : 'Reset Password & Get New Code'}
             </span>
           </motion.button>
         </form>
 
-        {/* Quick 1-Tap Local Demo Circle Sign In — ONLY shown when server has BITS_SEED_DEMO=1 (Fixes M-P2-6!) */}
-        {demoEnabled && (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={handleDemoLogin}
-            className="w-full ios-card rounded-[18px] p-3.5 flex items-center justify-between gap-2 text-left cursor-pointer"
-          >
-            <div className="flex items-center gap-2.5 min-w-0">
-              <Sparkles className="w-4 h-4 text-[var(--warm-accent)] shrink-0" />
-              <div className="min-w-0">
-                <p className="text-[13px] font-semibold">Quick Test Login (@ryan)</p>
-                <p className="text-[11px] text-[var(--label-secondary)] truncate">
-                  Pre-seeded circle · 720p media · all Talk &amp; GIF examples
-                </p>
-              </div>
-            </div>
-            <span className="text-[12px] font-bold text-[var(--warm-accent)] shrink-0">Enter →</span>
-          </button>
+        {!canCreateAccount && (
+          <p className="text-[12.5px] text-[var(--label-secondary)] text-center">
+            New here? bits is invite-only: ask a friend for their invite.
+          </p>
         )}
       </div>
-
-      <p className="text-[11.5px] text-[var(--label-tertiary)] text-center flex items-center justify-center gap-1.5">
-        <ShieldCheck className="w-3.5 h-3.5 text-[var(--warm-accent)]" />
-        <span>Hybrid Post-Quantum ML-KEM-768 + X25519 encrypted session</span>
-      </p>
     </div>
   );
 };

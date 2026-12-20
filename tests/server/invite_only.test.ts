@@ -64,6 +64,21 @@ describe('Signup is invite-only', () => {
     expect(srv.db.prepare('SELECT COUNT(*) AS c FROM users').get()).toEqual({ c: 2 });
   });
 
+  it('tells the app when a new server still waits for its first account, and only then', async () => {
+    const fresh = createBitsServer({ dataDir: path.join(tmpDir, 'fresh'), pushOffline: true });
+    try {
+      expect((await request(fresh.app).get('/healthz').expect(200)).body.firstAccount).toBe(true);
+      await request(fresh.app)
+        .post('/api/auth/register')
+        .send({ handle: 'host', displayName: 'Host', password: 'Password123!' })
+        .expect(201);
+      expect((await request(fresh.app).get('/healthz').expect(200)).body.firstAccount).toBe(false);
+    } finally {
+      await fresh.close();
+    }
+    expect((await request(srv.app).get('/healthz').expect(200)).body.firstAccount).toBe(false);
+  });
+
   it('accepts signup with a valid invite and connects the two people', async () => {
     const res = await signup('alex', { inviteCode: await inviteFrom(ryan) }).expect(201);
 

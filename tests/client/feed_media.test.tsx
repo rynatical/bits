@@ -2,6 +2,7 @@
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { bitsApi } from '../../src/api/client.ts';
 import { DailyPromptViewer } from '../../src/components/DailyPromptViewer.tsx';
 import { FeedCard } from '../../src/components/FeedCard.tsx';
 import { ProfileView } from '../../src/components/ProfileView.tsx';
@@ -282,16 +283,22 @@ describe('video sound', () => {
 describe('other full-screen places', () => {
   it('gives the profile lightbox the same shape rule and sound button', async () => {
     const post = videoPost('clip');
+    vi.spyOn(bitsApi, 'getPostsBy').mockResolvedValue({
+      posts: [post],
+      nextCursor: null,
+      hasMore: false,
+      counts: { bits: 1, talk: 0 },
+    });
     const { container } = render(
       <ProfileView
         profile={ROBIN}
         friendsMap={FRIENDS}
-        posts={[post]}
         isOwnProfile={false}
         onSelectFriend={vi.fn()}
         onShowToast={vi.fn()}
       />
     );
+    await settle();
     fireEvent.click(container.querySelector('.grid button.protected-media')!);
     await settle();
     const el = videoOf(container, post.videoUrl!);
@@ -308,11 +315,7 @@ describe('other full-screen places', () => {
 
   const prompt: DailyPrompt = {
     id: 'p',
-    dateLabel: 'Today',
     question: 'What is in front of you?',
-    triggeredAtLabel: '',
-    windowMinutes: 10,
-    awakeHoursLabel: '',
     responses: [
       {
         id: 'r1',
