@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bitsApi } from '../../src/api/client.ts';
 import { Avatar } from '../../src/components/Avatar.tsx';
 import { FeedCard } from '../../src/components/FeedCard.tsx';
@@ -53,6 +53,58 @@ describe('Avatar', () => {
 
     rerender(<Avatar friend={{ ...MAYA, avatarUrl: '/media/two.jpg' }} />);
     expect(picture(container)).toHaveAttribute('src', '/media/two.jpg');
+  });
+
+  describe('that could not load', () => {
+    beforeEach(() => void vi.useFakeTimers());
+    afterEach(() => void vi.useRealTimers());
+    const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+
+    it('tries again after a while, less and less often, and shows initials in between', async () => {
+      const { container } = render(<Avatar friend={WITH_PICTURE} />);
+      const tries: number[] = [];
+      const begin = Date.now();
+      for (let second = 0; second < 1800; second++) {
+        if (picture(container)) {
+          tries.push(Math.round((Date.now() - begin) / 1000));
+          fireEvent.error(picture(container)!);
+          expect(picture(container)).toBeNull();
+          expect(screen.getByText('ML')).toBeInTheDocument();
+        }
+        await wait(1000);
+      }
+      const pauses = tries.slice(1).map((at, i) => at - tries[i]);
+      expect(pauses[0]).toBeLessThanOrEqual(15);
+      expect(pauses).toEqual([...pauses].sort((a, b) => a - b));
+      expect(pauses.at(-1)).toBeLessThanOrEqual(300); // and never gives up
+      expect(tries.length).toBeLessThan(12);
+
+      await wait(300_000);
+      expect(picture(container)).toHaveAttribute('src', '/media/one.jpg');
+      await wait(3_600_000);
+      expect(picture(container)).toHaveAttribute('src', '/media/one.jpg'); // it loaded this time, so it stays
+    });
+
+    it('tries again as soon as the connection is back', async () => {
+      const { container } = render(<Avatar friend={WITH_PICTURE} />);
+      fireEvent.error(picture(container)!);
+      await wait(1000);
+      expect(picture(container)).toBeNull();
+      fireEvent(window, new Event('online'));
+      expect(picture(container)).toHaveAttribute('src', '/media/one.jpg');
+    });
+
+    it('does not wait with another picture', async () => {
+      const { container, rerender } = render(<Avatar friend={WITH_PICTURE} />);
+      fireEvent.error(picture(container)!);
+      rerender(<Avatar friend={{ ...MAYA, avatarUrl: '/media/two.jpg' }} />);
+      const second = picture(container);
+      await wait(600_000);
+      expect(picture(container)).toBe(second); // left alone by the waiting for the first one
+      rerender(<Avatar friend={MAYA} />);
+      await wait(600_000);
+      expect(picture(container)).toBeNull();
+    });
   });
 });
 

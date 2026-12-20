@@ -17,12 +17,12 @@ export function installServer() {
   vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
     const url = String(input);
     const method = init?.method ?? 'GET';
-    const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+    const body = typeof init?.body === 'string' ? JSON.parse(init.body) : (init?.body ?? undefined);
     server.calls.push(`${method} ${url}`);
     if (body !== undefined) server.sent[url] = body;
     if (server.offline) throw new TypeError('Failed to fetch');
     if (server.restarting) return new Response('<html>502 Bad Gateway</html>', { status: 502 });
-    const { status, body: answer } = server.instead[url.split('?')[0]] ?? ask(method, url, body);
+    const { status, body: answer } = server.instead[url.split('?')[0]] ?? ask(method, url, body, new Headers(init?.headers));
     return new Response(answer === undefined ? 'Cannot find that' : JSON.stringify(answer), {
       status,
       headers: { 'x-bits-app': '1' },

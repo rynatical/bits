@@ -19,7 +19,7 @@ export const person = (id: string, name: string) => ({
   role: 'member',
   createdAt: 1,
 });
-type Person = ReturnType<typeof person>;
+type Person = ReturnType<typeof person> & { avatarUrl?: string };
 
 /** What a test says about a post. Everything that can be worked out from the rest is worked out. */
 export type PostSeed = Partial<Omit<FeedPost, 'replies' | 'commentsLoaded'>> & { id: string; authorId: string; type: string };
@@ -51,7 +51,7 @@ const fresh = () => ({
   comments: {} as Record<string, Seed[]>,
   /** The question, the answers of everybody, and how much time is left */
   prompt: null as Seed | null,
-  me: person('sam', 'Sam'),
+  me: person('sam', 'Sam') as Person,
   /** Everyone in your circle. Anybody else is a stranger. */
   circle: [person('kim', 'Kim')] as Person[],
   activity: [] as Seed[],
@@ -59,6 +59,8 @@ const fresh = () => ({
   prefs: { replies: true, mentions: true, videoReplies: true, nfcConnects: true, dailyPrompt: true, newPosts: true },
   invites: [] as Seed[],
   events: [] as { seq: number; type: string; at: number; payload?: Record<string, unknown> }[],
+  /** Which save your profile picture came from, as the phone called it */
+  saveId: undefined as string | undefined,
   /** Which kind of file each uploaded key is */
   uploads: {} as Record<string, string>,
   /** "METHOD /path?query" of every request, in order. */
@@ -251,11 +253,14 @@ function tooLong(name: string, text: string | undefined, max: number): Answer | 
 const sentBefore = <T extends Seed>(list: T[], clientId: unknown) =>
   clientId ? list.find((item) => item.clientId === clientId && item.authorId === server.me.id) : undefined;
 
+const pictureAnswer = () => ({ user: { ...server.me, notifPrefs: server.prefs }, saveId: server.saveId });
+
 interface Asked {
   id: string;
   other: string;
   query: URLSearchParams;
   body: Record<string, any>;
+  headers: Headers;
 }
 
 export const routes: Record<string, (asked: Asked) => Answer> = {
@@ -281,11 +286,29 @@ export const routes: Record<string, (asked: Asked) => Answer> = {
     if (refused) return refused;
     server.me = {
       ...person(server.me.id, name ?? server.me.displayName),
+      avatarUrl: server.me.avatarUrl,
       bio: words(bio) ?? '',
       ...(words(currentVibe) && { currentVibe: words(currentVibe) }),
     };
     happens('profile.updated', { userId: server.me.id });
     return ok({ user: { ...server.me, notifPrefs: server.prefs } });
+  },
+  'GET /api/profile/avatar': () => ok(pictureAnswer()),
+  'PUT /api/profile/avatar': ({ body, headers }) => {
+    if (!(body instanceof Uint8Array || body instanceof Blob)) {
+      return refuse(400, "This file isn't a picture bits can use. Try another one.");
+    }
+    server.me = { ...server.me, avatarUrl: `/media/${newId('face')}.jpg` };
+    server.saveId = headers.get('X-Bits-Save-Id') ?? undefined;
+    happens('profile.updated', { userId: server.me.id });
+    return ok(pictureAnswer());
+  },
+  'DELETE /api/profile/avatar': () => {
+    const had = server.me.avatarUrl;
+    server.me = { ...server.me, avatarUrl: undefined };
+    server.saveId = undefined;
+    if (had) happens('profile.updated', { userId: server.me.id });
+    return ok(pictureAnswer());
   },
   'POST /api/account/delete': () => {
     server.signedIn = false;
@@ -626,12 +649,12 @@ export const asked = new Set<string>();
 
 const OPEN_TO_ALL = ['/healthz', '/api/auth/login', '/api/auth/logout'];
 
-export function ask(method: string, url: string, body: Record<string, any> = {}): Answer {
+export function ask(method: string, url: string, body: Record<string, any> = {}, headers = new Headers()): Answer {
   const { pathname, searchParams } = new URL(url, 'http://stand.in');
   if (!server.signedIn && !OPEN_TO_ALL.includes(pathname)) return refuse(401, 'Authentication required');
   const found = find(method, pathname);
   if (!found) return { status: 404, body: undefined };
   asked.add(found.route);
   const [id, other] = [found.id, found.other].map(decodeURIComponent);
-  return routes[found.route]({ id, other, query: searchParams, body });
+  return routes[found.route]({ id, other, query: searchParams, body, headers });
 }

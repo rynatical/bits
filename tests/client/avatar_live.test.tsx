@@ -4,61 +4,18 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { MotionGlobalConfig } from 'framer-motion';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../../src/App.tsx';
+import { happens, installServer, server, talk } from './appServer.ts';
 
-/** A small stand-in for the server: the whole app runs on it and talks to it through fetch. */
-let pictures: Record<string, string | undefined>;
-let events: { seq: number; type: string; at: number; payload: { userId: string } }[];
-let checks: number;
-let offlineFor: string | null;
-let signedIn: boolean;
-
-const person = (id: string, displayName: string) => ({
-  id,
-  handle: id,
-  displayName,
-  firstName: displayName,
-  initials: displayName.slice(0, 2).toUpperCase(),
-  bio: '',
-  avatarGradient: '#333',
-  avatarUrl: pictures[id],
-  role: 'member',
-});
-const talk = (id: string, authorId: string, createdAt: number) => ({
-  id,
-  authorId,
-  type: 'discussion',
-  text: `Words from ${authorId}`,
-  timestamp: 'now',
-  createdAt,
-  commentCount: 0,
-  replies: [],
-});
-
-function answer(url: URL, method: string): unknown {
-  const path = url.pathname;
-  if (path === '/api/live') {
-    checks++;
-    const seen = Number(url.searchParams.get('since')?.split(':')[1] ?? events.length);
-    return { bootId: 'b', version: '1', seq: events.length, reset: false, events: events.slice(seen) };
-  }
-  if (path === '/api/profile/avatar' && method === 'DELETE') {
-    pictures.sam = undefined;
-    pictureChanged('sam');
-    return { user: person('sam', 'Sam') };
-  }
-  if (path === '/api/auth/login') signedIn = true;
-  if (path === '/api/auth/login' || path === '/api/auth/me') return { user: person('sam', 'Sam') };
-  if (path === '/healthz') return { version: '1', firstAccount: false };
-  if (path === '/api/circle') return { friends: [{ ...person('kim', 'Kim'), metViaNfcDate: 'May 1', mutualFriendIds: [] }] };
-  if (path === '/api/posts/p2') return { post: talk('p2', 'kim', 2) };
-  if (path === '/api/feed') return { posts: [talk('p2', 'kim', 2), talk('p1', 'sam', 1)], nextCursor: null, hasMore: false, counts: { bits: 0, talk: 1 } };
-  if (path === '/api/prompt/today') return { prompt: null };
-  if (path.endsWith('/prefs')) return { prefs: {} };
-  return undefined;
-}
-
-const pictureChanged = (userId: string) =>
-  events.push({ seq: events.length + 1, type: 'profile.updated', at: 0, payload: { userId } });
+const pictureOf = (who: 'kim' | 'sam', avatarUrl: string | undefined) => {
+  if (who === 'sam') server.me = { ...server.me, avatarUrl };
+  else server.circle = server.circle.map((f) => ({ ...f, avatarUrl }));
+};
+/** They change it on their phone. */
+const change = (who: 'kim' | 'sam', avatarUrl: string | undefined) => {
+  pictureOf(who, avatarUrl);
+  happens('profile.updated', { userId: who });
+};
+const checks = () => server.calls.filter((call) => call.startsWith('GET /api/live')).length;
 /** In short steps, because React holds its updates back until each `act` ends. */
 const wait = async (ms: number) => {
   for (let left = ms; left > 0; left -= 100) await act(async () => void (await vi.advanceTimersByTimeAsync(Math.min(left, 100))));
@@ -88,29 +45,16 @@ afterAll(() => {
 
 beforeEach(async () => {
   window.localStorage.clear();
-  window.history.replaceState(null, '', '/'); // the app opens what the address says, and the last test left one
-  pictures = { sam: '/media/sam-1.jpg', kim: '/media/kim-1.jpg' };
-  events = [];
-  checks = 0;
-  offlineFor = null;
-  signedIn = true;
-  globalThis.ResizeObserver = class {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  };
-  Element.prototype.scrollTo = vi.fn() as never;
-  vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
-    const url = new URL(String(input), 'http://x');
-    await new Promise((done) => setTimeout(done, 20)); // like a real network, so a loop shows up as too many checks
-    if (url.pathname === offlineFor) throw new TypeError('Failed to fetch');
-    const refused = !signedIn && url.pathname.startsWith('/api/') && url.pathname !== '/api/auth/login';
-    const body = refused ? { error: 'Authentication required' } : answer(url, init?.method ?? 'GET');
-    return new Response(JSON.stringify(body ?? { error: 'Not found' }), {
-      status: refused ? 401 : body ? 200 : 404,
-      headers: { 'x-bits-app': '1' },
-    });
+  installServer();
+  const { fetch } = globalThis;
+  // Like a real network, so a loop shows up as too many checks
+  vi.stubGlobal('fetch', async (...request: Parameters<typeof fetch>) => {
+    await new Promise((done) => setTimeout(done, 20));
+    return fetch(...request);
   });
+  server.posts = [talk('p2', 'Words from kim'), talk('p1', 'Words from sam', { authorId: 'sam' })];
+  pictureOf('sam', '/media/sam-1.jpg');
+  pictureOf('kim', '/media/kim-1.jpg');
   render(<App />);
   await wait(3000);
 });
@@ -123,21 +67,18 @@ describe('a new profile picture in an app that is already open', () => {
   it("replaces a friend's picture, and goes back to initials when they remove it", async () => {
     expect(shown('Kim')).toBe('/media/kim-1.jpg');
 
-    pictures.kim = '/media/kim-2.jpg';
-    pictureChanged('kim');
+    change('kim', '/media/kim-2.jpg');
     await wait(6000);
     expect(shown('Kim')).toBe('/media/kim-2.jpg');
 
-    pictures.kim = undefined;
-    pictureChanged('kim');
+    change('kim', undefined);
     await wait(6000);
     expect(shown('Kim')).toBeUndefined();
     expect(screen.getAllByRole('button', { name: 'View Kim' })[0]).toHaveTextContent('KI');
   });
 
   it('follows your own picture when you change it on another phone', async () => {
-    pictures.sam = '/media/sam-2.jpg';
-    pictureChanged('sam');
+    change('sam', '/media/sam-2.jpg');
     await wait(6000);
     expect(shown('Sam')).toBe('/media/sam-2.jpg');
   });
@@ -151,10 +92,20 @@ describe('a new profile picture in an app that is already open', () => {
     const author = () => within(pushed()).getByRole('button', { name: 'View Kim' }).querySelector('img');
     expect(author()).toHaveAttribute('src', '/media/kim-1.jpg');
 
-    pictures.kim = '/media/kim-2.jpg';
-    pictureChanged('kim');
+    change('kim', '/media/kim-2.jpg');
     await wait(6000);
     expect(author()).toHaveAttribute('src', '/media/kim-2.jpg');
+  });
+
+  it('goes everywhere at once when the friendship ends', async () => {
+    await tap('View Kim');
+    expect(document.querySelectorAll('img[src="/media/kim-1.jpg"]').length).toBeGreaterThan(1);
+    server.circle = [];
+    happens('circle.disconnected', { userA: 'kim', userB: 'sam' });
+    await wait(6000);
+    expect(document.querySelector('img[src="/media/kim-1.jpg"]')).toBeNull();
+    await tap('Circle');
+    expect(screen.queryByText('Kim')).toBeNull();
   });
 
   it('can be changed from your own profile opened over the feed', async () => {
@@ -164,26 +115,25 @@ describe('a new profile picture in an app that is already open', () => {
   });
 
   it('tries again when the connection drops at that moment', async () => {
-    pictures.kim = '/media/kim-2.jpg';
-    offlineFor = '/api/circle';
-    pictureChanged('kim');
-    checks = 0;
+    change('kim', '/media/kim-2.jpg');
+    server.instead['/api/circle'] = { status: 502, body: {} };
+    const before = checks();
     await wait(11_000);
     expect(shown('Kim')).toBe('/media/kim-1.jpg');
-    expect(checks).toBeLessThanOrEqual(3); // at the normal pace, not in a hurry
+    expect(checks() - before).toBeLessThanOrEqual(3); // at the normal pace, not in a hurry
 
-    offlineFor = null;
+    delete server.instead['/api/circle'];
     await wait(6000);
     expect(shown('Kim')).toBe('/media/kim-2.jpg');
   });
 
   it('keeps checking at its normal pace afterwards', async () => {
-    pictureChanged('kim');
+    change('kim', '/media/kim-2.jpg');
     await wait(6000);
-    checks = 0;
+    const before = checks();
     await wait(30_000);
-    expect(checks).toBeGreaterThanOrEqual(5);
-    expect(checks).toBeLessThanOrEqual(7);
+    expect(checks() - before).toBeGreaterThanOrEqual(5);
+    expect(checks() - before).toBeLessThanOrEqual(7);
   });
 
   it('shows your initials everywhere at once when you remove your own', async () => {
@@ -203,7 +153,7 @@ describe('a new profile picture in an app that is already open', () => {
 
   it('does not come back to the picture sheet when the sign-in ended while it was open', async () => {
     await openSheet();
-    signedIn = false;
+    server.signedIn = false;
     await wait(6000);
     fireEvent.change(screen.getByPlaceholderText('yourname'), { target: { value: 'sam' } });
     fireEvent.change(screen.getByPlaceholderText('Your password'), { target: { value: 'a long password' } });

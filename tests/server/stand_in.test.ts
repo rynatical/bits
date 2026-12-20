@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Answer, ask, asked, happens, person, post, resetServer, routes, server, talk } from '../client/standIn.ts';
+import { jpeg } from './helpers.ts';
 import { FILES, PASSWORD, Person, World } from './world.ts';
 
 /**
@@ -34,6 +35,7 @@ const real: Side = {
   ids: {},
   async ask(method, url, body) {
     const req = world.call(sam, method.toLowerCase() as 'get', url);
+    if (body instanceof Uint8Array) req.set('Content-Type', 'image/jpeg');
     const res = await (body ? req.send(body) : req);
     await aMoment();
     return { status: res.status, body: res.body };
@@ -57,6 +59,7 @@ async function friendsShare() {
   const stranger = await world.join('dan2', 'Dan');
   await world.befriend(kim, sam); // Kim's link, so Sam has none open
   await world.befriend(kim, cleo);
+  await world.call(kim, 'put', '/api/profile/avatar').set('Content-Type', 'image/jpeg').send(jpeg()).expect(200);
   const up = (kind: keyof typeof FILES) => world.upload(kim, kind);
   const made = async (id: Promise<string>) => (await aMoment(), await id);
   const photo = await made(world.post(kim, { type: 'photo', mediaKey: await up('photo'), proxyDataUrl: PROXY, caption: 'Low tide' }));
@@ -79,6 +82,7 @@ async function friendsShare() {
   real.ids = { sam: sam.id, kim: kim.id, photo, clip, voice, thought, hidden, hello, answer, spoken, moving };
 
   resetServer();
+  server.circle = [{ ...person('kim', 'Kim'), avatarUrl: '/media/kim.jpg' }];
   server.posts = [
     talk('p9', 'Not for Sam', { authorId: 'dan' }),
     talk('p4', 'Who is in for Friday?'),
@@ -301,6 +305,14 @@ const script: Array<Question | (() => Promise<void>)> = [
   q('PATCH /api/profile', { displayName: 'x'.repeat(41) }),
   q('PATCH /api/profile', { bio: 'x'.repeat(222) }),
   q('PATCH /api/profile', { currentVibe: 'x'.repeat(50) }),
+  q('GET /api/profile/avatar'),
+  q('PUT /api/profile/avatar', { not: 'a picture' }),
+  q('DELETE /api/profile/avatar'),
+  q('PUT /api/profile/avatar', jpeg()),
+  q('GET /api/profile/avatar'),
+  q('PATCH /api/profile', { bio: 'With a picture' }),
+  q('GET /api/auth/me'),
+  q('DELETE /api/profile/avatar'),
   q('GET /api/live?since={live}'),
   q('DELETE /api/circle/{kim}'),
   q('DELETE /api/circle/{kim}'),

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
 import { Camera } from 'lucide-react';
 import { Friend } from '../types';
@@ -20,20 +20,39 @@ const SIZE_MAP = {
   xl: 'w-20 h-20 text-[26px]',
 };
 
+/** After the first failure, then three times as long each time */
+const TRY_AGAIN_MS = 10_000;
+const LONGEST_WAIT_MS = 300_000;
+
 /**
- * Lies over the initials, which show through until it has loaded and stay when it cannot. The parent must be
+ * Lies over the initials, which show through until it has loaded and while it cannot. The parent must be
  * `relative`. Decoded together with the rest of the page so a picture that was seen before does not blink.
  */
 export const AvatarPicture: React.FC<{ url?: string }> = ({ url }) => {
-  const [failedUrl, setFailedUrl] = useState<string>();
-  if (!url || url === failedUrl) return null;
+  const [last, setLast] = useState<{ url: string; fails: number; waiting: boolean } | null>(null);
+  const failed = last && last.url === url ? last : null;
+  useEffect(() => {
+    if (!failed?.waiting) return;
+    const tryAgain = (fails: number) => setLast({ ...failed, fails, waiting: false });
+    const online = () => tryAgain(0);
+    const timer = window.setTimeout(
+      () => tryAgain(failed.fails),
+      Math.min(LONGEST_WAIT_MS, TRY_AGAIN_MS * 3 ** (failed.fails - 1))
+    );
+    window.addEventListener('online', online);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('online', online);
+    };
+  }, [failed]);
+  if (!url || failed?.waiting) return null;
   return (
     <img
       src={url}
       alt=""
       decoding="sync"
       draggable={false}
-      onError={() => setFailedUrl(url)}
+      onError={() => setLast({ url, fails: (failed?.fails ?? 0) + 1, waiting: true })}
       className="absolute inset-0 w-full h-full rounded-full object-cover pointer-events-none"
     />
   );
