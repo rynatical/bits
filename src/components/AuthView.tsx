@@ -169,7 +169,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             </p>
             <div
               data-testid="recovery-code-display"
-              className="font-mono text-[17px] font-bold tracking-[0.06em] py-3 px-2 rounded-[14px] bg-[var(--bg-secondary)] text-[var(--warm-accent)] select-all break-all"
+              className="font-mono text-[17px] font-bold tracking-[0.06em] py-3 px-2 rounded-[14px] bg-[var(--bg-secondary)] text-[var(--warm-accent)] select-all [overflow-wrap:anywhere]"
             >
               {pendingRecovery.code}
             </div>

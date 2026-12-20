@@ -194,28 +194,26 @@ const PasswordPage: React.FC<PageProps & { invites: OpenInvite[] | null }> = ({
 }) => {
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
-  const [code, setCode] = useState<string | null>(null);
+  const [made, setMade] = useState<{ code: string; signedOut: string } | null>(null);
   const { busy, error, run } = useRequest();
 
-  if (code) {
+  if (made) {
     return (
-      <NewCodeSheet code={code} onSaved={onBack}>
-        Your password is changed. The recovery code you had does not work any more. If you forget your password,
-        this new one is the only way back into your account. You won&apos;t see it again.
+      <NewCodeSheet code={made.code} onSaved={onBack}>
+        Your password is changed{made.signedOut && `, and ${made.signedOut}`}. The recovery code you had does not work
+        any more. If you forget your password, this new one is the only way back into your account. You won&apos;t see
+        it again.
       </NewCodeSheet>
     );
   }
 
   const save = () =>
     void run(async () => {
-      const { signedOut, recoveryCode } = await bitsApi.changePassword(current, next);
-      onShowToast(
-        signedOut === 0
-          ? 'Password changed'
-          : `Password changed. ${signedOut} other ${signedOut === 1 ? 'device was' : 'devices were'} signed out.`
-      );
-      if (recoveryCode) setCode(recoveryCode);
-      else onBack();
+      const { signedOut: count, recoveryCode } = await bitsApi.changePassword(current, next);
+      const signedOut = count === 0 ? '' : `${count} other ${count === 1 ? 'device was' : 'devices were'} signed out`;
+      if (recoveryCode) return setMade({ code: recoveryCode, signedOut });
+      onShowToast(signedOut ? `Password changed. ${signedOut}.` : 'Password changed');
+      onBack();
     });
   return (
     <FormPage title="Password" {...{ busy, onClose, onBack }} onSubmit={save}>
@@ -341,7 +339,7 @@ const NewCodeSheet: React.FC<{ code: string; onSaved: () => void; children: Reac
       <div className="pb-4 space-y-4">
         <Note>{children}</Note>
         <div className="ios-card rounded-[22px] p-5 space-y-3.5 text-center">
-          <p className="font-mono text-[17px] font-bold tracking-[0.06em] py-3 px-2 rounded-[14px] bg-[var(--bg-secondary)] text-[var(--warm-accent)] select-all break-all">
+          <p className="font-mono text-[17px] font-bold tracking-[0.06em] py-3 px-2 rounded-[14px] bg-[var(--bg-secondary)] text-[var(--warm-accent)] select-all [overflow-wrap:anywhere]">
             {code}
           </p>
           <button

@@ -92,14 +92,16 @@ describe('AccountSheet', () => {
   it('shows the new recovery code that comes with a new password, until it is saved', async () => {
     vi.spyOn(bitsApi, 'getOpenInvites').mockResolvedValue({ invites: [] });
     vi.spyOn(bitsApi, 'changePassword').mockResolvedValue({
-      ok: true, signedOut: 0, invitesCancelled: 0, waitingCancelled: 0, recoveryCode: 'BITS-EEEE-FFFF-GGGG-HHHH',
+      ok: true, signedOut: 2, invitesCancelled: 0, waitingCancelled: 0, recoveryCode: 'BITS-EEEE-FFFF-GGGG-HHHH',
     });
     const { onClose, onShowToast } = open('Password');
     type('Current password', 'right');
     type('New password', 'long enough');
     tap('Change password');
     expect(await screen.findByText('BITS-EEEE-FFFF-GGGG-HHHH')).toBeInTheDocument();
-    expect(screen.getByRole('dialog')).toHaveTextContent('Your password is changed. The recovery code you had does not work any more.');
+    expect(screen.getByRole('dialog')).toHaveTextContent(
+      'Your password is changed, and 2 other devices were signed out. The recovery code you had does not work any more.'
+    );
     expect(screen.queryByRole('button', { name: 'Close' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Back' })).toBeNull();
     fireEvent.keyDown(document, { key: 'Escape' });
@@ -109,7 +111,7 @@ describe('AccountSheet', () => {
     tap('Done');
     expect(screen.queryByText('BITS-EEEE-FFFF-GGGG-HHHH')).toBeNull();
     expect(screen.getByRole('dialog', { name: 'Account' })).toBeInTheDocument();
-    expect(onShowToast).toHaveBeenCalledWith('Password changed');
+    expect(onShowToast).not.toHaveBeenCalled(); // it would lie over the title of the code
   });
 
   describe('devices', () => {
