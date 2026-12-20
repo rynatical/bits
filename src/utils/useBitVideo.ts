@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { MediaTrouble, useMediaFile } from './mediaFile';
+import { MediaTrouble, NETWORK_ERROR, useMediaFile } from './mediaFile';
 import { usePageVisible } from './pageVisibility';
 import type { PictureSize } from './pictureShape';
 import {
@@ -46,8 +46,6 @@ export interface BitVideo {
   toggleSound: () => void;
   tryAgain: () => Promise<unknown>;
 }
-
-const NETWORK_ERROR = 2; // MediaError.MEDIA_ERR_NETWORK: it had begun to load
 
 /** Plays one video by the shared rules: only on screen, one at a time, one sound choice for all. */
 export function useBitVideo({

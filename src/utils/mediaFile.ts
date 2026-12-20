@@ -24,6 +24,9 @@ export function mediaWords(kind: MediaKind, trouble: MediaTrouble): string {
   return kind === 'photo' ? "This photo can't be shown on this phone." : `This ${kind} can't play on this phone.`;
 }
 
+/** MediaError.MEDIA_ERR_NETWORK: it had begun to load. */
+export const NETWORK_ERROR = 2;
+
 /** How long a file may take without a sign of life before the person hears about it. */
 const LONGEST_WAIT_MS = 20_000;
 

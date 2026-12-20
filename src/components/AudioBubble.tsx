@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Pause, Play, Sparkles } from 'lucide-react';
+import { MediaTrouble, mediaWords, NETWORK_ERROR, useMediaFile } from '../utils/mediaFile';
 import { playDetentClick } from '../utils/sound';
 import { pauseVoicePlayback, playVoice } from '../utils/voicePlayback';
+import { TryAgainButton } from './TryAgainButton';
 
 export function formatAudioTime(totalSec: number): string {
   const clamped = Math.max(0, Math.round(totalSec));
@@ -16,13 +18,19 @@ function useAudioPlayback(audioUrl: string, durationSec: number) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [playing, setPlaying] = useState(false);
   const [progress, setProgress] = useState(0);
-  const [failed, setFailed] = useState(false);
+  /** Asked for, but nothing to be heard yet */
+  const [starved, setStarved] = useState(false);
+  /** The person has tapped it and waits for the sound. Later it must not start all of a sudden. */
+  const wantedRef = useRef(false);
+  const { trouble, round, loaded, failed, alive } = useMediaFile(audioUrl, { expected: starved, showsLife: true });
 
   useEffect(
     () => () => {
       const audio = audioRef.current;
       audioRef.current = null;
       if (!audio) return;
+      audio.onerror = null;
+      audio.onsuspend = null;
       pauseVoicePlayback(audio);
       audio.removeAttribute('src');
       audio.load();
@@ -32,17 +40,26 @@ function useAudioPlayback(audioUrl: string, durationSec: number) {
 
   const getAudio = () => {
     if (!audioRef.current) {
-      const audio = new Audio(audioUrl);
+      const audio = new Audio();
+      audio.src = audioUrl;
+      const hasData = () => {
+        loaded();
+        setStarved(false);
+      };
       audio.onended = () => {
         setPlaying(false);
         setProgress(0);
       };
       audio.ontimeupdate = () => setProgress(Math.min(1, audio.currentTime / Math.max(1, durationSec)));
       audio.onpause = () => setPlaying(false);
+      audio.onwaiting = () => setStarved(true);
+      audio.onprogress = alive;
+      audio.oncanplay = hasData;
+      audio.onplaying = hasData;
+      audio.onsuspend = loaded; // some phones load no more than this before a tap
       audio.onerror = () => {
         setPlaying(false);
-        setFailed(true);
-        audioRef.current = null; // the next tap starts over
+        failed(audio.error?.code === NETWORK_ERROR);
       };
       audioRef.current = audio;
     }
@@ -50,12 +67,35 @@ function useAudioPlayback(audioUrl: string, durationSec: number) {
   };
 
   const play = () => {
+    const audio = getAudio();
+    if (audio.error) audio.src = audioUrl; // it failed before: from the beginning
+    wantedRef.current = true;
     setPlaying(true);
-    setFailed(false);
-    playVoice(getAudio()).catch(() => setPlaying(false));
+    setStarved(audio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA);
+    return playVoice(audio).catch(() => setPlaying(false));
   };
+
+  // Fetched anew. The server has it, so right after the tap it plays; otherwise it only gets ready.
+  const lastRound = useRef(round);
+  useEffect(() => {
+    if (round === lastRound.current) return;
+    lastRound.current = round;
+    const audio = getAudio();
+    audio.preload = 'auto';
+    audio.src = audioUrl;
+    if (wantedRef.current) void play();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [round]);
+  useEffect(() => {
+    if (!trouble) return;
+    wantedRef.current = false;
+    setStarved(false);
+  }, [trouble]);
+
   const pause = () => {
+    wantedRef.current = false;
     setPlaying(false);
+    setStarved(false);
     if (audioRef.current) pauseVoicePlayback(audioRef.current);
   };
   const seek = (ratio: number) => {
@@ -75,14 +115,43 @@ function useAudioPlayback(audioUrl: string, durationSec: number) {
     return () => window.clearInterval(timer);
   }, [playing, durationSec]);
 
-  return { playing, progress, failed, play, pause, seek };
+  return { playing, progress, trouble, loading: starved && !trouble, play, pause, seek };
 }
+
+/** Instead of a player that could not play anything. */
+const RecordingNotice: React.FC<{ trouble: MediaTrouble; onTry: () => Promise<unknown>; className: string }> = ({
+  trouble,
+  onTry,
+  className,
+}) => (
+  <div role="status" className={`flex items-center justify-center text-[var(--label-secondary)] ${className}`}>
+    <span className="text-[12.5px] leading-[1.3]">{mediaWords('recording', trouble)}</span>
+    {trouble === 'waiting' && (
+      <TryAgainButton
+        onTry={onTry}
+        className="tap-area shrink-0 h-9 px-3.5 bg-[var(--accent)] text-[var(--accent-fg)] text-[12.5px]"
+      />
+    )}
+  </div>
+);
 
 interface AudioBubbleProps {
   audioUrl: string;
   durationSec: number;
   bars?: number[];
   compact?: boolean;
+}
+
+/** True once something takes long enough to say so. */
+function useSlow(loading: boolean): boolean {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    setSlow(false);
+    if (!loading) return;
+    const timer = window.setTimeout(() => setSlow(true), 800);
+    return () => window.clearTimeout(timer);
+  }, [loading]);
+  return slow;
 }
 
 const DEFAULT_BARS = [28, 56, 84, 62, 92, 74, 42, 86, 58, 46, 76, 38, 60, 26];
@@ -93,9 +162,20 @@ export const AudioBubble: React.FC<AudioBubbleProps> = ({
   bars = DEFAULT_BARS,
   compact = false,
 }) => {
-  const { playing, progress, failed, play, pause } = useAudioPlayback(audioUrl, durationSec);
+  const { playing, progress, trouble, loading, play, pause } = useAudioPlayback(audioUrl, durationSec);
   const remaining = Math.max(0, Math.ceil(durationSec * (1 - progress)));
-  const formatted = failed ? "Can't play" : formatAudioTime(playing ? remaining : durationSec);
+  const formatted = formatAudioTime(playing ? remaining : durationSec);
+  const slow = useSlow(loading);
+
+  if (trouble) {
+    return (
+      <RecordingNotice
+        trouble={trouble}
+        onTry={play}
+        className="inline-flex w-fit max-w-full gap-2 rounded-[18px] bg-[var(--accent-soft)] px-3 py-1"
+      />
+    );
+  }
 
   return (
     <motion.button
@@ -151,7 +231,7 @@ export const AudioBubble: React.FC<AudioBubbleProps> = ({
       </div>
 
       <span className="text-[11.5px] font-semibold tabular-nums text-[var(--label-secondary)] pr-0.5">
-        {formatted}
+        {slow ? 'Loading…' : formatted}
       </span>
     </motion.button>
   );
@@ -186,7 +266,8 @@ export const HeroAudioPlayer: React.FC<HeroAudioPlayerProps> = ({
   const idleSize = isHero ? 96 : 56;
   const flatHeight = isHero ? 68 : 48;
 
-  const { playing, progress: position, failed, play, pause, seek } = useAudioPlayback(audioUrl, durationSec);
+  const { playing, progress: position, trouble, loading, play, pause, seek } = useAudioPlayback(audioUrl, durationSec);
+  const slow = useSlow(loading);
   const [scrubbing, setScrubbing] = useState(false);
   // Where the finger is while scrubbing; the recording moves there when it lifts.
   const [scrubRatio, setScrubRatio] = useState(0);
@@ -354,7 +435,16 @@ export const HeroAudioPlayer: React.FC<HeroAudioPlayerProps> = ({
     }
   };
 
+  /** A tap is dealt with when the finger lifts. A click that no finger made comes from a screen reader or a script. */
+  const lastTouchRef = useRef(-Infinity);
+  const handleClick = () => {
+    if (Date.now() - lastTouchRef.current < 700) return;
+    if (playing) pause();
+    else void play();
+  };
+
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    lastTouchRef.current = Date.now();
     if (holdTimerRef.current) {
       window.clearTimeout(holdTimerRef.current);
       holdTimerRef.current = null;
@@ -376,7 +466,7 @@ export const HeroAudioPlayer: React.FC<HeroAudioPlayerProps> = ({
     }
 
     if (st.mode === 'idle') {
-      if (!st.moved) play();
+      if (!st.moved) void play();
       return;
     }
 
@@ -428,131 +518,141 @@ export const HeroAudioPlayer: React.FC<HeroAudioPlayerProps> = ({
           )}
         </AnimatePresence>
 
-        <motion.div
-          ref={morphRef}
-          role="button"
-          tabIndex={0}
-          aria-label={playing ? 'Tap to pause or hold to scrub voice memo' : 'Play voice memo'}
-          onKeyDown={(e) => {
-            if (e.key === ' ' || e.key === 'Enter') {
-              e.preventDefault();
-              if (playing) pause();
-              else play();
-            }
-          }}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerCancel}
-          animate={{ scale: scrubbing ? 1.015 : 1 }}
-          whileTap={!playing ? { scale: 0.985 } : undefined}
-          transition={{ type: 'spring', stiffness: 460, damping: 32 }}
-          style={{ touchAction: scrubbing ? 'none' : 'pan-y' }}
-          className={`relative w-full h-[60px] rounded-[22px] overflow-hidden select-none cursor-pointer transition-colors duration-200 ${
-            scrubbing
-              ? 'bg-[var(--bg-secondary)] border-2 border-[var(--warm-accent)] shadow-md'
-              : 'bg-[var(--bg-secondary)] border border-[var(--separator)]'
-          }`}
-        >
-          <AnimatePresence initial={false}>
-            {!playing ? (
-              /* IDLE INLINE STATE: Clean Play circle + crisp label + duration (rock-solid geometry) */
-              <motion.div
-                key="inline-idle"
-                initial={{ opacity: 0, scale: 0.96 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.96 }}
-                transition={{ duration: 0.18, ease: 'easeOut' }}
-                className="absolute inset-0 px-3 flex items-center justify-between gap-3"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <span className="relative w-10 h-10 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] flex items-center justify-center shrink-0 shadow-xs">
-                    {progress > 0.01 && (
-                      <svg
-                        width={40}
-                        height={40}
-                        viewBox="0 0 40 40"
-                        className="pointer-events-none absolute inset-0 -rotate-90"
-                      >
-                        <circle
-                          cx={20}
-                          cy={20}
-                          r={17}
-                          fill="none"
-                          stroke="var(--warm-accent)"
-                          strokeWidth={2.5}
-                          strokeLinecap="round"
-                          strokeDasharray={2 * Math.PI * 17}
-                          strokeDashoffset={2 * Math.PI * 17 * (1 - progress)}
-                        />
-                      </svg>
-                    )}
-                    <Play className="w-4 h-4 fill-current translate-x-[1px]" />
-                  </span>
-                  <div className="min-w-0">
-                    <p className="text-[13.5px] font-semibold text-[var(--label-primary)] leading-tight">
-                      Voice memo
-                    </p>
-                    <p className="text-[11.5px] text-[var(--label-tertiary)] leading-tight mt-0.5">
-                      {failed ? "This recording can't play on this phone" : 'Tap to play'}
-                    </p>
+        {trouble && (
+          <RecordingNotice
+            trouble={trouble}
+            onTry={play}
+            className="w-full h-[60px] gap-3 rounded-[22px] px-4 bg-[var(--bg-secondary)] border border-[var(--separator)]"
+          />
+        )}
+        {!trouble && (
+          <motion.div
+            ref={morphRef}
+            role="button"
+            tabIndex={0}
+            aria-label={playing ? 'Tap to pause or hold to scrub voice memo' : 'Play voice memo'}
+            onKeyDown={(e) => {
+              if (e.key === ' ' || e.key === 'Enter') {
+                e.preventDefault();
+                if (playing) pause();
+                else void play();
+              }
+            }}
+            onClick={handleClick}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerCancel}
+            animate={{ scale: scrubbing ? 1.015 : 1 }}
+            whileTap={!playing ? { scale: 0.985 } : undefined}
+            transition={{ type: 'spring', stiffness: 460, damping: 32 }}
+            style={{ touchAction: scrubbing ? 'none' : 'pan-y' }}
+            className={`relative w-full h-[60px] rounded-[22px] overflow-hidden select-none cursor-pointer transition-colors duration-200 ${
+              scrubbing
+                ? 'bg-[var(--bg-secondary)] border-2 border-[var(--warm-accent)] shadow-md'
+                : 'bg-[var(--bg-secondary)] border border-[var(--separator)]'
+            }`}
+          >
+            <AnimatePresence initial={false}>
+              {!playing ? (
+                /* IDLE INLINE STATE: Clean Play circle + crisp label + duration (rock-solid geometry) */
+                <motion.div
+                  key="inline-idle"
+                  initial={{ opacity: 0, scale: 0.96 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.96 }}
+                  transition={{ duration: 0.18, ease: 'easeOut' }}
+                  className="absolute inset-0 px-3 flex items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="relative w-10 h-10 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] flex items-center justify-center shrink-0 shadow-xs">
+                      {progress > 0.01 && (
+                        <svg
+                          width={40}
+                          height={40}
+                          viewBox="0 0 40 40"
+                          className="pointer-events-none absolute inset-0 -rotate-90"
+                        >
+                          <circle
+                            cx={20}
+                            cy={20}
+                            r={17}
+                            fill="none"
+                            stroke="var(--warm-accent)"
+                            strokeWidth={2.5}
+                            strokeLinecap="round"
+                            strokeDasharray={2 * Math.PI * 17}
+                            strokeDashoffset={2 * Math.PI * 17 * (1 - progress)}
+                          />
+                        </svg>
+                      )}
+                      <Play className="w-4 h-4 fill-current translate-x-[1px]" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-[13.5px] font-semibold text-[var(--label-primary)] leading-tight">
+                        Voice memo
+                      </p>
+                      <p className="text-[11.5px] text-[var(--label-tertiary)] leading-tight mt-0.5">
+                        {slow ? 'Loading…' : 'Tap to play'}
+                      </p>
+                    </div>
                   </div>
-                </div>
 
-                <span className="text-[12.5px] font-semibold tabular-nums text-[var(--label-secondary)] pr-1 shrink-0">
-                  {progress > 0.01
-                    ? `${formatAudioTime(elapsedSec)} / ${formatAudioTime(durationSec)}`
-                    : formatAudioTime(durationSec)}
-                </span>
-              </motion.div>
-            ) : (
-              /* PLAYING INLINE STATE: Smoothly flattened full-width waveform inside identical pill */
-              <motion.div
-                key="inline-wave"
-                initial={{ opacity: 0, scaleX: 0.88 }}
-                animate={{ opacity: 1, scaleX: 1 }}
-                exit={{ opacity: 0, scaleX: 0.92 }}
-                transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                className="absolute inset-0 px-3.5 flex items-center justify-between gap-[3px] origin-left"
-              >
-                {bars.map((height, idx) => {
-                  const barRatio = idx / Math.max(1, bars.length - 1);
-                  const isPlayed = barRatio <= progress;
-                  return (
-                    <motion.span
-                      key={idx}
-                      initial={{ scaleY: 0.25 }}
-                      animate={{
-                        scaleY: scrubbing ? 1 : [1, 0.72 + (idx % 4) * 0.14, 1],
-                      }}
-                      transition={
-                        scrubbing
-                          ? { duration: 0.1 }
-                          : {
-                              repeat: Infinity,
-                              duration: 0.52 + (idx % 5) * 0.07,
-                              ease: 'easeInOut',
-                            }
-                      }
-                      className="flex-1 max-w-[4px] rounded-full transition-colors duration-100"
-                      style={{
-                        height: `${Math.max(22, Math.min(68, height * 0.72))}%`,
-                        backgroundColor: isPlayed ? 'var(--warm-accent)' : 'var(--label-primary)',
-                        opacity: isPlayed ? 1 : 0.24,
-                      }}
-                    />
-                  );
-                })}
+                  <span className="text-[12.5px] font-semibold tabular-nums text-[var(--label-secondary)] pr-1 shrink-0">
+                    {progress > 0.01
+                      ? `${formatAudioTime(elapsedSec)} / ${formatAudioTime(durationSec)}`
+                      : formatAudioTime(durationSec)}
+                  </span>
+                </motion.div>
+              ) : (
+                /* PLAYING INLINE STATE: Smoothly flattened full-width waveform inside identical pill */
+                <motion.div
+                  key="inline-wave"
+                  initial={{ opacity: 0, scaleX: 0.88 }}
+                  animate={{ opacity: 1, scaleX: 1 }}
+                  exit={{ opacity: 0, scaleX: 0.92 }}
+                  transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                  className="absolute inset-0 px-3.5 flex items-center justify-between gap-[3px] origin-left"
+                >
+                  {bars.map((height, idx) => {
+                    const barRatio = idx / Math.max(1, bars.length - 1);
+                    const isPlayed = barRatio <= progress;
+                    return (
+                      <motion.span
+                        key={idx}
+                        initial={{ scaleY: 0.25 }}
+                        animate={{
+                          scaleY: scrubbing ? 1 : [1, 0.72 + (idx % 4) * 0.14, 1],
+                        }}
+                        transition={
+                          scrubbing
+                            ? { duration: 0.1 }
+                            : {
+                                repeat: Infinity,
+                                duration: 0.52 + (idx % 5) * 0.07,
+                                ease: 'easeInOut',
+                              }
+                        }
+                        className="flex-1 max-w-[4px] rounded-full transition-colors duration-100"
+                        style={{
+                          height: `${Math.max(22, Math.min(68, height * 0.72))}%`,
+                          backgroundColor: isPlayed ? 'var(--warm-accent)' : 'var(--label-primary)',
+                          opacity: isPlayed ? 1 : 0.24,
+                        }}
+                      />
+                    );
+                  })}
 
-                <motion.span
-                  animate={{ opacity: scrubbing ? 1 : 0.7, scaleY: scrubbing ? 1.08 : 0.9 }}
-                  style={{ left: `calc(14px + (100% - 28px) * ${progress})` }}
-                  className="pointer-events-none absolute top-2.5 bottom-2.5 w-[2.5px] -translate-x-1/2 rounded-full bg-[var(--warm-accent)]"
-                />
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </motion.div>
+                  <motion.span
+                    animate={{ opacity: scrubbing ? 1 : 0.7, scaleY: scrubbing ? 1.08 : 0.9 }}
+                    style={{ left: `calc(14px + (100% - 28px) * ${progress})` }}
+                    className="pointer-events-none absolute top-2.5 bottom-2.5 w-[2.5px] -translate-x-1/2 rounded-full bg-[var(--warm-accent)]"
+                  />
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </motion.div>
+        )}
 
         {/* Rock-solid fixed-height footer row (zero vertical jump when toggling!) */}
         <div
@@ -565,7 +665,7 @@ export const HeroAudioPlayer: React.FC<HeroAudioPlayerProps> = ({
                 {formatAudioTime(elapsedSec)}
               </span>
               <span className="text-[11px] font-medium text-[var(--label-tertiary)]">
-                {scrubbing ? 'Scrubbing…' : 'Tap to pause · Hold to scrub'}
+                {scrubbing ? 'Scrubbing…' : slow ? 'Loading…' : 'Tap to pause · Hold to scrub'}
               </span>
               <span className="font-semibold text-[var(--label-secondary)]">
                 {formatAudioTime(durationSec)}
@@ -601,140 +701,144 @@ export const HeroAudioPlayer: React.FC<HeroAudioPlayerProps> = ({
 
         {/* Fixed-height morph stage so caption underneath stays rock-solid without jumping */}
         <div style={{ height: idleSize + 8 }} className="w-full flex items-center justify-center">
-          <motion.div
-            ref={morphRef}
-            role="button"
-            tabIndex={0}
-            aria-label={playing ? 'Tap to pause or hold to scrub voice memo' : 'Play voice memo'}
-            onKeyDown={(e) => {
-              if (e.key === ' ' || e.key === 'Enter') {
-                e.preventDefault();
-                if (playing) pause();
-                else play();
-              }
-            }}
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            onPointerCancel={handlePointerCancel}
-            animate={{
-              width: playing ? containerWidth : idleSize,
-              height: playing ? flatHeight : idleSize,
-              borderRadius: playing ? 24 : idleSize / 2,
-              scale: scrubbing ? 1.018 : 1,
-            }}
-            whileTap={!playing ? { scale: 0.92 } : undefined}
-            transition={{
-              type: 'spring',
-              stiffness: 380,
-              damping: 31,
-              mass: 0.82,
-            }}
-            style={{
-              touchAction: scrubbing ? 'none' : 'pan-y',
-            }}
-            className={`relative overflow-hidden select-none cursor-pointer flex items-center justify-center transition-colors duration-200 ${
-              playing
-                ? scrubbing
-                  ? 'bg-[var(--bg-secondary)] border-2 border-[var(--warm-accent)] shadow-md'
-                  : 'bg-[var(--bg-secondary)] border border-[var(--separator)] shadow-xs'
-                : 'bg-[var(--accent)] text-[var(--accent-fg)] shadow-lg'
-            }`}
-          >
-            {!playing && progress > 0.01 && (
-              <svg
-                width={idleSize}
-                height={idleSize}
-                viewBox={`0 0 ${idleSize} ${idleSize}`}
-                className="pointer-events-none absolute inset-0 -rotate-90"
-              >
-                <circle
-                  cx={idleSize / 2}
-                  cy={idleSize / 2}
-                  r={ringRadius}
-                  fill="none"
-                  stroke="var(--warm-accent)"
-                  strokeWidth={3.5}
-                  strokeLinecap="round"
-                  strokeDasharray={ringCircumference}
-                  strokeDashoffset={ringOffset}
-                />
-              </svg>
-            )}
-
-            {/* Overlapping crossfade (zero empty-box flash!) */}
-            <AnimatePresence initial={false}>
-              {!playing ? (
-                <motion.span
-                  key="play-icon"
-                  initial={{ opacity: 0, scale: 0.6 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  exit={{ opacity: 0, scale: 0.5 }}
-                  transition={{ duration: 0.14 }}
-                  className="absolute inset-0 flex items-center justify-center"
+          {trouble && <RecordingNotice trouble={trouble} onTry={play} className="flex-col gap-3 text-center" />}
+          {!trouble && (
+            <motion.div
+              ref={morphRef}
+              role="button"
+              tabIndex={0}
+              aria-label={playing ? 'Tap to pause or hold to scrub voice memo' : 'Play voice memo'}
+              onKeyDown={(e) => {
+                if (e.key === ' ' || e.key === 'Enter') {
+                  e.preventDefault();
+                  if (playing) pause();
+                  else void play();
+                }
+              }}
+              onClick={handleClick}
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              onPointerCancel={handlePointerCancel}
+              animate={{
+                width: playing ? containerWidth : idleSize,
+                height: playing ? flatHeight : idleSize,
+                borderRadius: playing ? 24 : idleSize / 2,
+                scale: scrubbing ? 1.018 : 1,
+              }}
+              whileTap={!playing ? { scale: 0.92 } : undefined}
+              transition={{
+                type: 'spring',
+                stiffness: 380,
+                damping: 31,
+                mass: 0.82,
+              }}
+              style={{
+                touchAction: scrubbing ? 'none' : 'pan-y',
+              }}
+              className={`relative overflow-hidden select-none cursor-pointer flex items-center justify-center transition-colors duration-200 ${
+                playing
+                  ? scrubbing
+                    ? 'bg-[var(--bg-secondary)] border-2 border-[var(--warm-accent)] shadow-md'
+                    : 'bg-[var(--bg-secondary)] border border-[var(--separator)] shadow-xs'
+                  : 'bg-[var(--accent)] text-[var(--accent-fg)] shadow-lg'
+              }`}
+            >
+              {!playing && progress > 0.01 && (
+                <svg
+                  width={idleSize}
+                  height={idleSize}
+                  viewBox={`0 0 ${idleSize} ${idleSize}`}
+                  className="pointer-events-none absolute inset-0 -rotate-90"
                 >
-                  <Play className="w-9 h-9 translate-x-[2.5px] fill-current" />
-                </motion.span>
-              ) : (
-                <motion.div
-                  key="waveform"
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.18 }}
-                  className="absolute inset-0 px-3.5 flex items-center justify-between gap-[3px]"
-                >
-                  {bars.map((height, idx) => {
-                    const barRatio = idx / Math.max(1, bars.length - 1);
-                    const isPlayed = barRatio <= progress;
-                    const centerDist = Math.abs(idx - (bars.length - 1) / 2);
-                    return (
-                      <motion.span
-                        key={idx}
-                        initial={{ scaleY: 0.15, opacity: 0 }}
-                        animate={{
-                          scaleY: scrubbing ? 1 : [1, 0.72 + (idx % 4) * 0.15, 1],
-                          opacity: 1,
-                        }}
-                        transition={
-                          scrubbing
-                            ? { duration: 0.12 }
-                            : {
-                                opacity: { duration: 0.16, delay: centerDist * 0.006 },
-                                scaleY: {
-                                  delay: centerDist * 0.008,
-                                  repeat: Infinity,
-                                  duration: 0.55 + (idx % 5) * 0.08,
-                                  ease: 'easeInOut',
-                                },
-                              }
-                        }
-                        className="flex-1 max-w-[4.5px] rounded-full transition-colors duration-100"
-                        style={{
-                          height: `${Math.max(20, Math.min(76, height * 0.78))}%`,
-                          backgroundColor: isPlayed
-                            ? 'var(--warm-accent)'
-                            : 'var(--label-primary)',
-                          opacity: isPlayed ? 1 : 0.24,
-                        }}
-                      />
-                    );
-                  })}
-
-                  <motion.span
-                    animate={{
-                      opacity: scrubbing ? 1 : 0.55,
-                      scaleY: scrubbing ? 1.08 : 0.85,
-                    }}
-                    style={{
-                      left: `calc(14px + (100% - 28px) * ${progress})`,
-                    }}
-                    className="pointer-events-none absolute top-2 bottom-2 w-[2.5px] -translate-x-1/2 rounded-full bg-[var(--warm-accent)]"
+                  <circle
+                    cx={idleSize / 2}
+                    cy={idleSize / 2}
+                    r={ringRadius}
+                    fill="none"
+                    stroke="var(--warm-accent)"
+                    strokeWidth={3.5}
+                    strokeLinecap="round"
+                    strokeDasharray={ringCircumference}
+                    strokeDashoffset={ringOffset}
                   />
-                </motion.div>
+                </svg>
               )}
-            </AnimatePresence>
-          </motion.div>
+
+              {/* Overlapping crossfade (zero empty-box flash!) */}
+              <AnimatePresence initial={false}>
+                {!playing ? (
+                  <motion.span
+                    key="play-icon"
+                    initial={{ opacity: 0, scale: 0.6 }}
+                    animate={{ opacity: 1, scale: 1 }}
+                    exit={{ opacity: 0, scale: 0.5 }}
+                    transition={{ duration: 0.14 }}
+                    className="absolute inset-0 flex items-center justify-center"
+                  >
+                    <Play className="w-9 h-9 translate-x-[2.5px] fill-current" />
+                  </motion.span>
+                ) : (
+                  <motion.div
+                    key="waveform"
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    transition={{ duration: 0.18 }}
+                    className="absolute inset-0 px-3.5 flex items-center justify-between gap-[3px]"
+                  >
+                    {bars.map((height, idx) => {
+                      const barRatio = idx / Math.max(1, bars.length - 1);
+                      const isPlayed = barRatio <= progress;
+                      const centerDist = Math.abs(idx - (bars.length - 1) / 2);
+                      return (
+                        <motion.span
+                          key={idx}
+                          initial={{ scaleY: 0.15, opacity: 0 }}
+                          animate={{
+                            scaleY: scrubbing ? 1 : [1, 0.72 + (idx % 4) * 0.15, 1],
+                            opacity: 1,
+                          }}
+                          transition={
+                            scrubbing
+                              ? { duration: 0.12 }
+                              : {
+                                  opacity: { duration: 0.16, delay: centerDist * 0.006 },
+                                  scaleY: {
+                                    delay: centerDist * 0.008,
+                                    repeat: Infinity,
+                                    duration: 0.55 + (idx % 5) * 0.08,
+                                    ease: 'easeInOut',
+                                  },
+                                }
+                          }
+                          className="flex-1 max-w-[4.5px] rounded-full transition-colors duration-100"
+                          style={{
+                            height: `${Math.max(20, Math.min(76, height * 0.78))}%`,
+                            backgroundColor: isPlayed
+                              ? 'var(--warm-accent)'
+                              : 'var(--label-primary)',
+                            opacity: isPlayed ? 1 : 0.24,
+                          }}
+                        />
+                      );
+                    })}
+
+                    <motion.span
+                      animate={{
+                        opacity: scrubbing ? 1 : 0.55,
+                        scaleY: scrubbing ? 1.08 : 0.85,
+                      }}
+                      style={{
+                        left: `calc(14px + (100% - 28px) * ${progress})`,
+                      }}
+                      className="pointer-events-none absolute top-2 bottom-2 w-[2.5px] -translate-x-1/2 rounded-full bg-[var(--warm-accent)]"
+                    />
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </motion.div>
+          )}
         </div>
 
         {/* Clean Timing + Subtle Gesture Hint */}
@@ -745,7 +849,7 @@ export const HeroAudioPlayer: React.FC<HeroAudioPlayerProps> = ({
                 {formatAudioTime(elapsedSec)}
               </span>
               <span className="text-[11px] font-medium text-[var(--label-tertiary)]">
-                {scrubbing ? 'Scrubbing…' : 'Tap to pause · Hold to scrub'}
+                {scrubbing ? 'Scrubbing…' : slow ? 'Loading…' : 'Tap to pause · Hold to scrub'}
               </span>
               <span className="font-semibold text-[var(--label-secondary)]">
                 {formatAudioTime(durationSec)}
@@ -758,9 +862,11 @@ export const HeroAudioPlayer: React.FC<HeroAudioPlayerProps> = ({
                   ? `${formatAudioTime(elapsedSec)} / ${formatAudioTime(durationSec)}`
                   : formatAudioTime(durationSec)}
               </span>
-              <span className="text-[11.5px] text-[var(--label-tertiary)]">
-                · {failed ? "Can't play on this phone" : 'Tap to play'}
-              </span>
+              {!trouble && (
+                <span className="text-[11.5px] text-[var(--label-tertiary)]">
+                  · {slow ? 'Loading…' : 'Tap to play'}
+                </span>
+              )}
             </div>
           )}
         </div>
