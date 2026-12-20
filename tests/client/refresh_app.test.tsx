@@ -3,6 +3,7 @@ import React from 'react';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MotionGlobalConfig } from 'framer-motion';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { bitsApi } from '../../src/api/client.ts';
 import { App } from '../../src/App.tsx';
 import { clearDrafts } from '../../src/utils/drafts.ts';
 import { happens, installServer, person, server, talk, wait } from './appServer.ts';
@@ -118,6 +119,15 @@ describe('pulling down', () => {
     expect(screen.getByText('Up to date')).toBeInTheDocument();
   });
 
+  it('on the feed also brings the Daily Prompt that has just started', async () => {
+    server.prompt = null;
+    await start();
+    expect(screen.queryByText(/^0\d:\d\d$/)).toBeNull();
+    server.prompt = { id: 'q2', question: 'What made you laugh?', windowMinutes: 10, secondsRemaining: 500, locked: true, answeredBy: [], responses: [] };
+    await pullDown(screen.getByText('Newest thought'));
+    expect(screen.getByText(/^08:\d\d$/)).toBeInTheDocument();
+  });
+
   it.each(pages)('leaves $page as it is without a connection, and says so', async ({ open, grab, stays }) => {
     await start();
     await open();
@@ -202,6 +212,42 @@ describe('a friend who is gone', () => {
     await kimLeaves();
     expect(screen.queryByText('Kim was here')).toBeNull();
     expect(screen.getByText('Thanks')).toBeInTheDocument();
+  });
+
+  it('takes their posts and answers along at once, even when nothing else can be loaded just then', async () => {
+    server.prompt = {
+      id: 'q1', question: 'What is in front of you?', windowMinutes: 10, secondsRemaining: 0, locked: false, answeredBy: ['kim', 'lea'],
+      responses: [answer('a1', 'kim'), answer('a2', 'lea')],
+    };
+    server.posts[0] = talk('p9', '', {
+      authorId: 'lea', type: 'video-reply', videoUrl: '/media/v.mp4', mediaUrl: '/media/v.jpg',
+      replyingTo: { postId: 'p3', authorId: 'kim', authorName: 'Kim', snippet: 'Newest thought', originalInCircle: true },
+    });
+    await start();
+    expect(screen.getAllByText(/Newest thought/).length).toBeGreaterThan(0);
+    expect(screen.getByText('1/5')).toBeInTheDocument();
+    await tap('Open Daily Prompt');
+    expect(screen.getByText('1 / 2')).toBeInTheDocument();
+    vi.spyOn(bitsApi, 'getFeed').mockRejectedValue(new TypeError('Failed to fetch'));
+    vi.spyOn(bitsApi, 'getTodayPrompt').mockRejectedValue(new TypeError('Failed to fetch'));
+    await kimLeaves();
+    expect(screen.queryByText(/Newest thought/)).toBeNull(); // not as a post, nor as what Lea answered
+    expect(screen.queryByText('Kim')).toBeNull();
+    expect(screen.getByText('1/2')).toBeInTheDocument(); // no empty pages where theirs were
+    expect(screen.queryByText('1 / 2')).toBeNull();
+    expect(screen.getByAltText('Daily prompt moment')).toBeInTheDocument(); // Lea's
+  });
+
+  it('leaves an old post of yours open that the feed has not loaded', async () => {
+    server.elsewhere = [talk('p5', 'My own words', { authorId: 'sam' })]; // such a post comes without its comments
+    await start();
+    await tap('Profile');
+    await tap(/^Talk/);
+    await tap(/My own words/);
+    expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument();
+    await kimLeaves();
+    expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument();
+    expect(screen.getAllByText('My own words').length).toBeGreaterThan(0);
   });
 
   it('closes the comments of their own post', async () => {
