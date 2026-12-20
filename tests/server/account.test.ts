@@ -224,9 +224,11 @@ describe('Your account', () => {
       expect((await signUp('iris', { inviteCode: code })).body.connectedWith.handle).toBe('ben');
     });
 
-    it('stay when only a device is signed out', async () => {
+    it('stay when only one device is signed out', async () => {
+      await w.signInAgain(w.ben);
       const code = await w.invite(w.ben);
-      await w.call(w.ben, 'delete', '/api/auth/sessions').expect(200);
+      const { sessions } = (await w.call(w.ben, 'get', '/api/auth/sessions').expect(200)).body;
+      await w.call(w.ben, 'delete', `/api/auth/sessions/${sessions[1].id}`).expect(200);
       await w.call(null, 'get', `/api/nfc/invites/${code}`).expect(200);
     });
   });
@@ -315,7 +317,7 @@ describe('Your account', () => {
       await turnOnPush(tablet, 'tablet');
       w.srv.db.prepare("UPDATE push_subscriptions SET session_hash = NULL WHERE label = 'tablet'").run();
 
-      await w.call(w.ben, 'delete', '/api/auth/sessions').send(PHONE).expect(200, { ok: true, signedOut: 2 });
+      await w.call(w.ben, 'delete', '/api/auth/sessions').send(PHONE).expect(200, { ok: true, signedOut: 2, invitesCancelled: 2, waitingCancelled: 0 });
 
       expect([await isSignedIn(w.ben), await isSignedIn(tablet), await isSignedIn(laptop)]).toEqual([true, false, false]);
       expect(await isSignedIn(copy)).toBe(false);

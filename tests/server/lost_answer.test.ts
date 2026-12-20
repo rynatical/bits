@@ -524,7 +524,7 @@ describe('When the answer gets lost on its way and the app sends the same again'
     later(20 * MINUTE);
     expect([await statusOf(w.ben), await statusOf(other)]).toEqual([200, 401]);
     const copy = { ...w.ben };
-    await signOutOthers(w.ben).expect(200, { ok: true, signedOut: 0 });
+    await signOutOthers(w.ben).expect(200, { ok: true, signedOut: 0, invitesCancelled: 0, waitingCancelled: 0 });
     expect(await statusOf(w.ben)).toBe(200);
     expect(await statusOf(copy)).not.toBe(200);
     later(2 * MINUTE);

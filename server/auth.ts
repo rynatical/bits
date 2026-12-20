@@ -190,7 +190,11 @@ export function getAuthenticatedUser(db: DatabaseSync, req: Request, forRetry = 
     return null;
   }
 
-  newTokenArrived(hashSessionToken(token));
+  const since = newTokenArrived(hashSessionToken(token));
+  if (since !== undefined) {
+    dropPush(db, 'session_hash = ? AND updated_at >= ?', tokenHash, since);
+    cancelAllInvites(db, row.id);
+  }
   if (opens === 'everything' && req.headers['x-bits-background'] !== '1') {
     db.prepare('UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?').run(now, tokenHash);
   }
@@ -240,7 +244,7 @@ export function isStillSignedIn(db: DatabaseSync, req: Request): boolean {
 const NOTE_KEPT_MS = 90 * 24 * 60 * 60 * 1000;
 
 /** Ends notifications that nobody turned off, and leaves a note so that they come back with the next sign-in there. */
-function dropPush(db: DatabaseSync, where: string, ...params: string[]) {
+function dropPush(db: DatabaseSync, where: string, ...params: Array<string | number>) {
   db.prepare(
     `INSERT OR REPLACE INTO push_dropped (endpoint_key, user_id, label, dropped_at)
      SELECT endpoint_key, user_id, label, ? FROM push_subscriptions WHERE ${where}`
@@ -296,7 +300,7 @@ export function endUnheardSession(db: DatabaseSync, req: Request) {
  * of the cookie that stays can have turned on notifications for a phone of their own. So only those that the app
  * says are its own stay, and without that none do: the app gets them back with the note.
  */
-export function endOtherSessions(db: DatabaseSync, userId: string, keepHash: string | null, pushEndpoint?: unknown): number {
+function endOtherSessions(db: DatabaseSync, userId: string, keepHash: string | null, pushEndpoint?: unknown): number {
   const here = keepHash && typeof pushEndpoint === 'string' ? pushEndpoint : '';
   dropPush(db, 'user_id = ? AND endpoint <> ?', userId, here);
   db.prepare('UPDATE push_subscriptions SET session_hash = ? WHERE user_id = ?').run(keepHash, userId);
@@ -305,9 +309,9 @@ export function endOtherSessions(db: DatabaseSync, userId: string, keepHash: str
 }
 
 /**
- * For when the password was changed or the recovery code used, because somebody else may have had
- * the account: signs out every device but `keepHash` and ends every open invite, so that nobody
- * gets into this circle with one from before.
+ * For when somebody else may have had the account: a new password, the recovery code, signing out all others.
+ * Signs out every device but `keepHash` and ends every open invite, so that nobody gets into this circle
+ * with one from before.
  */
 export function lockOthersOut(db: DatabaseSync, userId: string, keepHash: string | null, pushEndpoint?: unknown) {
   const signedOut = endOtherSessions(db, userId, keepHash, pushEndpoint);

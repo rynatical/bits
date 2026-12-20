@@ -5,7 +5,6 @@ import { Attempts, attemptIdOf } from './attempts.ts';
 import {
   clearSessionCookie,
   describeDevice,
-  endOtherSessions,
   endSession,
   findRecoveryCode,
   generateRecoveryCode,
@@ -230,13 +229,13 @@ export function mountAccountRoutes(app: Express, context: Context) {
   });
 
   app.delete('/api/auth/sessions', requireAuth, (req: AuthedRequest, res) => {
-    const { signedOut, token } = inTransaction(db, () => ({
-      signedOut: endOtherSessions(db, req.user!.id, sessionHashOf(req), req.body?.pushEndpoint),
+    const { ended, token } = inTransaction(db, () => ({
+      ended: lockOthersOut(db, req.user!.id, sessionHashOf(req), req.body?.pushEndpoint),
       // A copy of this device's cookie is another device too
       token: replaceToken(db, sessionHashOf(req), 'everything'),
     }));
     setSessionCookie(res, token, isSecureReq(req));
-    res.json({ ok: true, signedOut });
+    res.json({ ok: true, ...ended });
   });
 
   app.delete('/api/auth/sessions/:id', requireAuth, (req: AuthedRequest, res) => {

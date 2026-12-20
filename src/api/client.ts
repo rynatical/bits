@@ -474,7 +474,11 @@ export const bitsApi = {
   getDevices: () => apiFetch<{ sessions: SignedInDevice[] }>('/api/auth/sessions', { cache: 'no-store' }),
   signOutDevice: (id: string) =>
     apiFetch<{ ok: true }>(`/api/auth/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  signOutOtherDevices: () => signingOutOthers<{ ok: true; signedOut: number }>('/api/auth/sessions', { method: 'DELETE' }),
+  signOutOtherDevices: () =>
+    signingOutOthers<{ ok: true; signedOut: number; invitesCancelled: number; waitingCancelled: number }>(
+      '/api/auth/sessions',
+      { method: 'DELETE' }
+    ),
   newRecoveryCode: (password: string) =>
     apiFetch<{ recoveryCode: string }>('/api/auth/recovery-code', {
       method: 'POST',
