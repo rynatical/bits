@@ -1,0 +1,162 @@
+import type { DatabaseSync } from 'node:sqlite';
+import express, { Express, Request, RequestHandler } from 'express';
+import type { SlidingWindowLimiter } from './auth.ts';
+import type { MediaStorageManager } from './storage.ts';
+import type { LiveEventBus } from './updates.ts';
+
+/** The app sends a 512 px square, well under this. */
+export const MAX_AVATAR_BYTES = 512 * 1024;
+const MAX_AVATAR_SIDE = 1024;
+
+/**
+ * Marks a profile picture's row in media_objects. It sits next to post media so that GET /media and the
+ * daily backup treat both the same, but it never went through the camera check, so posts must refuse it.
+ */
+export const AVATAR_AUTH_SOURCE = 'profile-picture';
+
+// What a decoder needs: file header, colour profile, colour transform. Everything else in an APPn or
+// comment segment (EXIF with the place and phone, XMP, thumbnails) is dropped.
+const KEPT_SEGMENTS = ['JFIF\0', 'ICC_PROFILE\0', 'Adobe'];
+
+/** Returns the picture with nothing hidden in it, or null when the bytes are not a whole, normal-sized JPEG. */
+export function cleanAvatarJpeg(buf: Buffer): Buffer | null {
+  if (buf.length < 4 || buf.readUInt16BE(0) !== 0xffd8) return null;
+  const kept = [buf.subarray(0, 2)];
+  let hasSize = false;
+  let hasImage = false;
+
+  let pos = 2;
+  while (pos + 2 <= buf.length) {
+    if (buf[pos] !== 0xff) return null;
+    const marker = buf[pos + 1];
+    if (marker === 0xd9) {
+      if (!hasSize || !hasImage) return null;
+      kept.push(buf.subarray(pos, pos + 2));
+      return Buffer.concat(kept); // anything after the end of the picture is left behind
+    }
+
+    if (pos + 4 > buf.length) return null;
+    const length = buf.readUInt16BE(pos + 2);
+    let end = pos + 2 + length;
+    if (length < 2 || end > buf.length) return null;
+    const payload = buf.subarray(pos + 4, end);
+
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      if (payload.length < 5) return null;
+      const height = payload.readUInt16BE(1);
+      const width = payload.readUInt16BE(3);
+      if (!width || !height || width > MAX_AVATAR_SIDE || height > MAX_AVATAR_SIDE) return null;
+      hasSize = true;
+    }
+    if (marker === 0xda) {
+      // Image data runs to the next real marker: 0xff00 is an escaped byte, 0xffd0-d7 are restarts.
+      hasImage = true;
+      while (
+        end < buf.length &&
+        (buf[end] !== 0xff || buf[end + 1] === 0x00 || (buf[end + 1] >= 0xd0 && buf[end + 1] <= 0xd7))
+      ) {
+        end++;
+      }
+    }
+
+    const optional = (marker >= 0xe0 && marker <= 0xef) || marker === 0xfe;
+    if (!optional || KEPT_SEGMENTS.some((id) => payload.subarray(0, id.length).toString('latin1') === id)) {
+      kept.push(buf.subarray(pos, end));
+    }
+    pos = end;
+  }
+  return null;
+}
+
+interface AvatarRouteDeps {
+  db: DatabaseSync;
+  storage: MediaStorageManager;
+  bus: LiveEventBus;
+  limiter: SlidingWindowLimiter;
+  requireAuth: RequestHandler;
+  /** The same user object every other route returns. */
+  publicUser: (userId: string) => unknown;
+}
+
+export function mountAvatarRoutes(app: Express, deps: AvatarRouteDeps) {
+  const { db, storage, bus, limiter, requireAuth, publicUser } = deps;
+  const userId = (req: Request) => (req as Request & { user: { id: string } }).user.id;
+
+  /** Points the person at their new picture (null: initials), then deletes the old one's record and file. */
+  async function replaceAvatar(ownerId: string, nextKey: string | null) {
+    // Read here, not from the session: another phone may have changed it while this one was uploading.
+    const { avatar_key: oldKey } = db.prepare('SELECT avatar_key FROM users WHERE id = ?').get(ownerId) as {
+      avatar_key: string | null;
+    };
+    if (!oldKey && !nextKey) return;
+    db.prepare('UPDATE users SET avatar_key = ? WHERE id = ?').run(nextKey, ownerId);
+    bus.publish('profile.updated', { userId: ownerId });
+    if (oldKey) {
+      db.prepare('DELETE FROM media_objects WHERE media_key = ?').run(oldKey);
+      await storage.deleteMedia(oldKey);
+    }
+  }
+
+  const limitChanges: RequestHandler = (req, res, next) => {
+    const rl = limiter.check(`avatar:${userId(req)}`, 20, 10 * 60_000);
+    if (rl.allowed) return next();
+    res
+      .status(429)
+      .setHeader('Retry-After', String(rl.retryAfterSec))
+      .json({ error: "You've changed your picture a lot. Try again in a few minutes." });
+  };
+
+  const parseJpeg = express.raw({ type: 'image/jpeg', limit: MAX_AVATAR_BYTES });
+  const readJpeg: RequestHandler = (req, res, next) =>
+    parseJpeg(req, res, (err?: unknown) => {
+      if (!err) return next();
+      const tooLarge = (err as { status?: number }).status === 413;
+      res
+        .status(tooLarge ? 413 : 400)
+        .json({ error: tooLarge ? 'This picture is too large.' : "This picture didn't arrive. Try again." });
+    });
+
+  // The body is the JPEG itself: upright, square, at most 1024 px a side.
+  app.put('/api/profile/avatar', requireAuth, limitChanges, readJpeg, async (req, res) => {
+    const picture = Buffer.isBuffer(req.body) ? cleanAvatarJpeg(req.body) : null;
+    if (!picture) {
+      res.status(400).json({ error: "This file isn't a picture bits can use. Try another one." });
+      return;
+    }
+    try {
+      const saved = await storage.saveVerifiedMedia(picture, 'image/jpeg', 'photo');
+      db.prepare(
+        `INSERT INTO media_objects (media_key, owner_id, kind, mime_type, auth_source, size_bytes, created_at)
+         VALUES (?, ?, 'photo', ?, ?, ?, ?)`
+      ).run(saved.mediaKey, userId(req), saved.mimeType, AVATAR_AUTH_SOURCE, saved.sizeBytes, Date.now());
+      await replaceAvatar(userId(req), saved.mediaKey);
+      res.json({ user: publicUser(userId(req)) });
+    } catch (err: unknown) {
+      const status = (err as { statusCode?: number }).statusCode;
+      res.status(status ?? 500).json({
+        error: status ? (err as Error).message : "Your picture couldn't be saved. Try again.",
+      });
+    }
+  });
+
+  app.delete('/api/profile/avatar', requireAuth, async (req, res) => {
+    await replaceAvatar(userId(req), null);
+    res.json({ user: publicUser(userId(req)) });
+  });
+
+  // For the invite page, which people see before they have an account. Not kept by the browser, so it
+  // stops working with the invite and follows a changed picture.
+  app.get('/api/nfc/invites/:code/avatar', async (req, res) => {
+    const row = db
+      .prepare(
+        `SELECT u.avatar_key FROM nfc_invites i JOIN users u ON u.id = i.creator_user_id
+         WHERE i.code = ? AND i.expires_at >= ? AND i.uses < i.max_uses`
+      )
+      .get(String(req.params.code), Date.now()) as { avatar_key: string | null } | undefined;
+    if (!row?.avatar_key) {
+      res.status(404).json({ error: 'No picture' });
+      return;
+    }
+    await storage.serveMedia(row.avatar_key, req, res, 'private, no-store');
+  });
+}

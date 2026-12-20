@@ -20,6 +20,7 @@ import {
   SlidingWindowLimiter,
   verifySecretAsync,
 } from './auth.ts';
+import { AVATAR_AUTH_SOURCE, mountAvatarRoutes } from './avatars.ts';
 import {
   decryptPayloadAead,
   deserializeHybridKeyPair,
@@ -131,6 +132,7 @@ function formatUserPublic(row: {
   bio: string;
   current_vibe: string;
   avatar_gradient: string;
+  avatar_key: string | null;
   role?: string;
   notif_prefs_json?: string;
   created_at?: number;
@@ -149,6 +151,7 @@ function formatUserPublic(row: {
     bio: row.bio,
     currentVibe: row.current_vibe || undefined,
     avatarGradient: row.avatar_gradient,
+    avatarUrl: row.avatar_key ? `/media/${row.avatar_key}` : undefined,
     role: row.role ?? 'member',
     notifPrefs: row.notif_prefs_json ? parseNotifPrefs(row.notif_prefs_json) : undefined,
     createdAt: row.created_at,
@@ -198,8 +201,8 @@ function sanitizeVideoEdit(
       const k = u.slice('/media/'.length);
       if (MEDIA_KEY_RE.test(k)) {
         const owned = db
-          .prepare('SELECT 1 FROM media_objects WHERE media_key = ? AND owner_id = ?')
-          .get(k, ownerId);
+          .prepare('SELECT 1 FROM media_objects WHERE media_key = ? AND owner_id = ? AND auth_source != ?')
+          .get(k, ownerId, AVATAR_AUTH_SOURCE);
         if (owned) safe.secondLayerUrl = u;
       }
     }
@@ -428,7 +431,8 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       const row = db
         .prepare('SELECT media_key, owner_id, kind, auth_source FROM media_objects WHERE media_key = ?')
         .get(key) as { media_key: string; owner_id: string; kind: string; auth_source: string } | undefined;
-      if (!row || row.owner_id !== ownerId) {
+      // Profile pictures skip the camera check, so they are not media anyone can post.
+      if (!row || row.owner_id !== ownerId || row.auth_source === AVATAR_AUTH_SOURCE) {
         return { ok: false, error: 'Media object not found or not owned by caller' };
       }
       // Fixes H-P2-2: prevent kind confusion (e.g. uploading unverified MP4 as kind='audio' then attaching as videoKey!)
@@ -781,7 +785,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
 
     const userRow = db
       .prepare(
-        'SELECT id, handle, display_name, bio, current_vibe, avatar_gradient, role, notif_prefs_json, created_at FROM users WHERE id = ?'
+        'SELECT id, handle, display_name, bio, current_vibe, avatar_gradient, avatar_key, role, notif_prefs_json, created_at FROM users WHERE id = ?'
       )
       .get(id) as unknown as SessionUserRow;
 
@@ -806,7 +810,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
 
     const row = db
       .prepare(
-        'SELECT id, handle, display_name, bio, current_vibe, avatar_gradient, role, notif_prefs_json, password_hash, created_at FROM users WHERE handle = ?'
+        'SELECT id, handle, display_name, bio, current_vibe, avatar_gradient, avatar_key, role, notif_prefs_json, password_hash, created_at FROM users WHERE handle = ?'
       )
       .get(handle) as (SessionUserRow & { password_hash: string }) | undefined;
 
@@ -845,7 +849,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
 
     const row = db
       .prepare(
-        'SELECT id, handle, display_name, bio, current_vibe, avatar_gradient, role, notif_prefs_json, recovery_code_hash, created_at FROM users WHERE handle = ?'
+        'SELECT id, handle, display_name, bio, current_vibe, avatar_gradient, avatar_key, role, notif_prefs_json, recovery_code_hash, created_at FROM users WHERE handle = ?'
       )
       .get(handle) as (SessionUserRow & { recovery_code_hash: string }) | undefined;
 
@@ -904,10 +908,26 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     );
     const updated = db
       .prepare(
-        'SELECT id, handle, display_name, bio, current_vibe, avatar_gradient, role, notif_prefs_json, created_at FROM users WHERE id = ?'
+        'SELECT id, handle, display_name, bio, current_vibe, avatar_gradient, avatar_key, role, notif_prefs_json, created_at FROM users WHERE id = ?'
       )
       .get(req.user!.id) as unknown as SessionUserRow;
     res.json({ user: formatUserPublic(updated) });
+  });
+
+  mountAvatarRoutes(app, {
+    db,
+    storage,
+    bus,
+    limiter,
+    requireAuth,
+    publicUser: (id) =>
+      formatUserPublic(
+        db
+          .prepare(
+            'SELECT id, handle, display_name, bio, current_vibe, avatar_gradient, avatar_key, role, notif_prefs_json, created_at FROM users WHERE id = ?'
+          )
+          .get(id) as unknown as SessionUserRow
+      ),
   });
 
   // =========================================================================
@@ -921,7 +941,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     const friends = friendIds.map((fid) => {
       const u = db
         .prepare(
-          'SELECT id, handle, display_name, bio, current_vibe, avatar_gradient, created_at FROM users WHERE id = ?'
+          'SELECT id, handle, display_name, bio, current_vibe, avatar_gradient, avatar_key, created_at FROM users WHERE id = ?'
         )
         .get(fid) as unknown as SessionUserRow;
       const [a, b] = orderedPair(myId, fid);
@@ -1004,7 +1024,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     }
 
     const creator = db
-      .prepare('SELECT id, handle, display_name, bio, current_vibe, avatar_gradient FROM users WHERE id = ?')
+      .prepare('SELECT id, handle, display_name, bio, current_vibe, avatar_gradient, avatar_key FROM users WHERE id = ?')
       .get(inv.creator_user_id) as unknown as SessionUserRow;
     const pub = formatUserPublic(creator);
     res.json({
@@ -1016,6 +1036,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
         displayName: pub.displayName,
         initials: pub.initials,
         avatarGradient: pub.avatarGradient,
+        avatarUrl: pub.avatarUrl && `/api/nfc/invites/${inv.code}/avatar`,
       },
     });
   });
@@ -2120,6 +2141,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
           const authorId = typeof ev.payload?.authorId === 'string' ? ev.payload.authorId : '';
           return circleSet.has(authorId);
         }
+        if (ev.type === 'profile.updated') return circleSet.has(String(ev.payload?.userId));
         if (ev.type === 'circle.connected') {
           return ev.payload?.userA === myId || ev.payload?.userB === myId;
         }

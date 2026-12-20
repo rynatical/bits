@@ -65,7 +65,8 @@ export function openBitsDatabase(dataDir: string): DatabaseSync {
       recovery_code_hash TEXT NOT NULL,
       role TEXT NOT NULL DEFAULT 'member',
       notif_prefs_json TEXT NOT NULL,
-      created_at INTEGER NOT NULL
+      created_at INTEGER NOT NULL,
+      avatar_key TEXT -- media_objects key of the profile picture; NULL shows initials
     );
 
     CREATE TABLE IF NOT EXISTS sessions (
@@ -244,7 +245,12 @@ export function openBitsDatabase(dataDir: string): DatabaseSync {
     db.exec('ALTER TABLE waitlist_referrals ADD COLUMN claim_token_hash TEXT;');
   }
 
-  db.exec('PRAGMA user_version = 4;');
+  const userColumns = db.prepare("SELECT name FROM pragma_table_info('users')").all() as { name: string }[];
+  if (!userColumns.some((c) => c.name === 'avatar_key')) {
+    db.exec('ALTER TABLE users ADD COLUMN avatar_key TEXT;');
+  }
+
+  db.exec('PRAGMA user_version = 5;');
   return db;
 }
 

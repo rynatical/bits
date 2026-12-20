@@ -344,7 +344,12 @@ export class MediaStorageManager {
     }
   }
 
-  async serveMedia(mediaKey: string, req: Request, res: Response) {
+  async serveMedia(
+    mediaKey: string,
+    req: Request,
+    res: Response,
+    cacheControl = 'private, max-age=31536000, immutable'
+  ) {
     if (!/^[a-f0-9]{32}\.[a-z0-9]{2,5}$/.test(mediaKey)) {
       res.status(400).json({ error: 'Invalid media key' });
       return;
@@ -381,7 +386,7 @@ export class MediaStorageManager {
     res.setHeader('ETag', etag);
     res.setHeader('Accept-Ranges', 'bytes');
     // Private cache only + hard nosniff/sandbox against any browser content sniffing!
-    res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
+    res.setHeader('Cache-Control', cacheControl);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
 
