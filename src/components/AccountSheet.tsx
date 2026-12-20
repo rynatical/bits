@@ -190,7 +190,10 @@ const PasswordPage: React.FC<PageProps> = ({ user, onClose, onBack, onShowToast 
     });
   return (
     <FormPage title="Password" {...{ busy, onClose, onBack }} onSubmit={save}>
-      <Note>Your other devices are signed out. This one stays signed in.</Note>
+      <Note>
+        Your other devices are signed out, and invite links you have shared stop working. This device stays
+        signed in.
+      </Note>
       {/* Tells password managers which account this is */}
       <input type="text" autoComplete="username" value={user.handle} readOnly hidden />
       <PasswordField label="Current password" value={current} onChange={setCurrent} />

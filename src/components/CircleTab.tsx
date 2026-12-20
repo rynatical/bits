@@ -1,6 +1,6 @@
 import React from 'react';
 import { motion } from 'framer-motion';
-import { ChevronRight, EyeOff, Nfc, Sparkles } from 'lucide-react';
+import { ChevronRight, EyeOff, Link2, Nfc, Sparkles } from 'lucide-react';
 import { Friend } from '../types';
 import { Avatar } from './Avatar';
 import { playSoftTap } from '../utils/sound';
@@ -9,6 +9,7 @@ interface CircleTabProps {
   friends: Friend[];
   friendsMap: Record<string, Friend>;
   onOpenNfc: () => void;
+  onOpenInvites: () => void;
   onSelectFriend: (friendId: string) => void;
 }
 
@@ -16,6 +17,7 @@ export const CircleTab: React.FC<CircleTabProps> = ({
   friends,
   friendsMap,
   onOpenNfc,
+  onOpenInvites,
   onSelectFriend,
 }) => {
   const realFriends = friends.filter((f) => !f.isYou);
@@ -61,6 +63,19 @@ export const CircleTab: React.FC<CircleTabProps> = ({
           </div>
         </div>
       </motion.button>
+
+      <button
+        type="button"
+        onClick={() => {
+          playSoftTap();
+          onOpenInvites();
+        }}
+        className="ios-card w-full h-12 px-4 rounded-[18px] flex items-center gap-2.5 text-left text-[14px] font-semibold text-[var(--label-primary)] active:bg-[var(--bg-secondary)] cursor-pointer"
+      >
+        <Link2 className="w-4 h-4 text-[var(--warm-accent)]" aria-hidden />
+        <span className="flex-1">Open invites</span>
+        <ChevronRight className="w-4 h-4 text-[var(--label-tertiary)]" aria-hidden />
+      </button>
 
       {/* Mutual-only privacy note */}
       <div className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-[18px] bg-[var(--bg-card)] border border-[var(--separator)] text-[12px] text-[var(--label-secondary)]">

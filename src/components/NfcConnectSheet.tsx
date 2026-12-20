@@ -23,6 +23,7 @@ export const NfcConnectSheet: React.FC<NfcConnectSheetProps> = ({ onClose, onSho
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [inviteUrl, setInviteUrl] = useState<string>('');
+  const [endsAt, setEndsAt] = useState(0);
   const [copied, setCopied] = useState(false);
   const [writingTag, setWritingTag] = useState(false);
 
@@ -34,10 +35,11 @@ export const NfcConnectSheet: React.FC<NfcConnectSheetProps> = ({ onClose, onSho
     setLoading(true);
     setError(null);
     bitsApi
-      .createNfcInvite('Connected in person via NFC')
+      .createNfcInvite('Connected in person via NFC', true)
       .then((res) => {
         if (!cancelled) {
           setInviteUrl(res.invite.url);
+          setEndsAt(res.invite.expiresAt);
           setLoading(false);
         }
       })
@@ -168,7 +170,8 @@ export const NfcConnectSheet: React.FC<NfcConnectSheetProps> = ({ onClose, onSho
 
               <p className="text-[12px] text-[var(--label-secondary)] leading-snug max-w-[280px]">
                 A friend who scans this code can connect with you, or create an account and be
-                connected right away. It works for 14 days.
+                connected right away. It works until{' '}
+                {new Date(endsAt).toLocaleDateString('en-US', { month: 'long', day: 'numeric' })}.
               </p>
             </div>
 

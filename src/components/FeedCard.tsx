@@ -3,15 +3,16 @@ import { motion, useIsPresent } from 'framer-motion';
 import {
   ChevronDown,
   CornerDownRight,
-  Download,
   Lock,
   MessageCircle,
+  MoreHorizontal,
   Video,
 } from 'lucide-react';
 import { FeedPost, Friend } from '../types';
 import { formatAudioTime, HeroAudioPlayer } from './AudioBubble';
 import { Avatar } from './Avatar';
 import { FullScreenMedia, StoppedVideoButton, VideoControls } from './FullScreenMedia';
+import { SaveButton } from './SaveButton';
 import { playSoftTap } from '../utils/sound';
 import { useBitVideo } from '../utils/useBitVideo';
 
@@ -27,6 +28,8 @@ interface FeedCardProps {
   onOpenComments: (post: FeedPost) => void;
   onOpenOriginalPost?: (postId: string) => void;
   onStartVideoReply: (post: FeedPost, authorName: string) => void;
+  /** Only your own posts have a menu. */
+  onOpenMenu?: (postId: string) => void;
   onShowToast: (message: string) => void;
 }
 
@@ -60,6 +63,7 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
   onOpenComments,
   onOpenOriginalPost,
   onStartVideoReply,
+  onOpenMenu,
   onShowToast,
 }) => {
   const isActive = useIsPresent() && isActiveCard; // silent as soon as its screen starts closing
@@ -87,15 +91,7 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
       ? `brightness(${1 + brightness / 100}) contrast(${1 + contrast / 100})`
       : undefined;
 
-  const saveOwnCopy = () => {
-    const url = activeVideoSrc ?? activePhotoSrc;
-    if (!url) return;
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `bits-${post.id}${url.match(/\.[a-z0-9]+$/i)?.[0] ?? ''}`;
-    a.click();
-    onShowToast('Saving a copy');
-  };
+  const ownMediaUrl = author.isYou ? activeVideoSrc ?? activePhotoSrc : undefined;
 
   // GPU-composited translateY shift for bottom controls (zero layout reflow during 120Hz scroll! Fixes F8)
   const dockShiftClass = dockVisible ? '-translate-y-[64px]' : 'translate-y-0';
@@ -119,6 +115,7 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
     post.timestamp,
     isVideo && post.durationSec ? formatAudioTime(post.durationSec) : null,
     post.isOlder ? 'Earlier' : null,
+    post.editedAt ? 'Edited' : null,
   ].filter((part) => part !== null);
 
   return (
@@ -221,17 +218,35 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
           </div>
         </div>
 
-        {author.isYou && (activeVideoSrc ?? activePhotoSrc) && (
-          <motion.button
-            type="button"
-            whileTap={{ scale: 0.9 }}
-            onClick={saveOwnCopy}
-            title="Save a copy"
-            className="tap-area shrink-0 h-8 px-2.5 rounded-full media-glass-btn text-white text-[11px] font-medium flex items-center gap-1 cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Save</span>
-          </motion.button>
+        {author.isYou && (
+          <div className="shrink-0 flex items-center gap-2.5">
+            {ownMediaUrl && (
+              <SaveButton
+                url={ownMediaUrl}
+                kind={isVideo ? 'video' : 'photo'}
+                madeAt={post.createdAt}
+                onShowToast={onShowToast}
+                iconClass="w-3.5 h-3.5"
+                className="tap-area h-8 px-2.5 rounded-full media-glass-btn text-white text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+              >
+                <span>Save</span>
+              </SaveButton>
+            )}
+            {onOpenMenu && (
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.9 }}
+                onClick={() => {
+                  playSoftTap();
+                  onOpenMenu(post.id);
+                }}
+                aria-label="Post options"
+                className={`tap-area w-8 h-8 rounded-full border-[0.5px] flex items-center justify-center cursor-pointer ${look.button}`}
+              >
+                <MoreHorizontal className="w-4 h-4" />
+              </motion.button>
+            )}
+          </div>
         )}
       </div>
 
@@ -286,6 +301,14 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
       >
         {isDiscussion && <div className="h-px bg-[var(--separator)]" />}
         {post.replyingTo && (() => {
+          if (post.replyingTo.originalDeleted) {
+            return (
+              <p className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/42 backdrop-blur-md border border-white/15 text-[12px] text-white/85">
+                <CornerDownRight className="w-3.5 h-3.5 text-white/65 shrink-0" aria-hidden />
+                Video reply to a deleted bit
+              </p>
+            );
+          }
           const originalInCircle =
             typeof post.replyingTo.originalInCircle === 'boolean'
               ? post.replyingTo.originalInCircle
@@ -297,9 +320,7 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
                 whileTap={{ scale: 0.96 }}
                 onClick={() => {
                   playSoftTap();
-                  if (onOpenOriginalPost && post.replyingTo) {
-                    onOpenOriginalPost(post.replyingTo.postId);
-                  }
+                  if (post.replyingTo?.postId) onOpenOriginalPost?.(post.replyingTo.postId);
                 }}
                 className="tap-area inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/18 backdrop-blur-md border border-white/20 text-[12px] text-white max-w-full cursor-pointer shadow-sm"
               >

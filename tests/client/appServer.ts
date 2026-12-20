@@ -71,6 +71,18 @@ function answer(url: string, method: string, sent?: string): unknown {
   if (path === '/api/notifications/read') return { unread: (server.unread = 0) };
   if (path === '/api/auth/logout') return { ok: true };
   if (path === '/api/push/unsubscribe') return { removed: true };
+  if (path.startsWith('/api/circle/') && method === 'DELETE') {
+    const gone = path.split('/').pop();
+    server.circle = server.circle.filter((f) => f.id !== gone);
+    server.posts = posts.filter((p) => p.authorId !== gone);
+    return { ok: true };
+  }
+  if (path === '/api/profile' && sent) return { user: { ...person('sam', 'Sam'), ...JSON.parse(sent) } };
+  if (path === '/api/account/delete' || path.startsWith('/api/prompt/re')) return { ok: true, canAnswerAgain: true };
+  if (path === '/api/nfc/invites' && method === 'GET') return { invites: [] };
+  if (path === '/api/nfc/invites') {
+    return { invite: { code: 'abc', label: '', url: 'https://bits.example/connect/abc', path: '/connect/abc', expiresAt: Date.UTC(2030, 0, 3, 12) } };
+  }
   if (path === '/api/circle') return { friends: server.circle.map((f) => ({ ...f, metViaNfcDate: 'May 1', mutualFriendIds: [] })) };
   if (path === '/api/feed' && author) {
     const theirs = everything.filter((p) => p.authorId === author);
@@ -79,7 +91,8 @@ function answer(url: string, method: string, sent?: string): unknown {
   }
   if (path === '/api/feed') return { posts, nextCursor: null, hasMore: false };
   if (path === '/api/prompt/today') return { prompt: server.prompt };
-  if (path.endsWith('/prefs')) return { prefs: {} };
+  if (path.endsWith('/prefs')) return { prefs: { newPosts: true, ...(sent && JSON.parse(sent)) }, postsOffFor: [] };
+  if (path === '/api/push/devices') return { devices: [], here: null };
   if (path === '/api/live') {
     const since = new URL(url, 'http://x').searchParams.get('since')?.split(':')[1];
     return { bootId: 'b', version: '1', seq: events.length, reset: false, unread: server.unread, events: since ? events.slice(Number(since)) : [] };
@@ -91,6 +104,12 @@ function answer(url: string, method: string, sent?: string): unknown {
     return { comment };
   }
   const post = everything.find((p) => p.id === postId);
+  if (post && path === `/api/posts/${postId}` && method === 'DELETE') {
+    server.posts = posts.filter((p) => p !== post);
+    server.elsewhere = server.elsewhere.filter((p) => p !== post);
+    return { ok: true };
+  }
+  if (post && method === 'PATCH' && sent) return { post: Object.assign(post, JSON.parse(sent), { editedAt: 5000 }) };
   return post ? { post } : undefined;
 }
 

@@ -7,6 +7,7 @@ import {
   EyeOff,
   Loader2,
   MessageSquareText,
+  MoreHorizontal,
   Nfc,
   Pencil,
   Play,
@@ -14,12 +15,15 @@ import {
   Users,
 } from 'lucide-react';
 import { FeedPost, Friend } from '../types';
+import { ActivityRow } from './ActivitySheet';
 import { AudioBubble, formatAudioTime } from './AudioBubble';
 import { Avatar } from './Avatar';
 import { useAskBeforeLeaving } from './DiscardDialog';
+import { PullToRefresh, RefreshTitle } from './PullToRefresh';
 import { useDraft } from '../utils/drafts';
 import { playSoftTap } from '../utils/sound';
 import { useAuthorPosts } from '../utils/useAuthorPosts';
+import { useRefresh } from '../utils/useRefresh';
 
 interface ProfileViewProps {
   profile: Friend;
@@ -31,6 +35,13 @@ interface ProfileViewProps {
   onOpenPost?: (post: FeedPost) => void;
   onSelectFriend: (friendId: string) => void;
   onOpenSettings?: () => void;
+  /** On your own page: the list of what friends did, and how much of it is new. */
+  onOpenActivity?: () => void;
+  unread?: number;
+  /** On a friend's page */
+  onOpenMenu?: () => void;
+  /** Loads the person again; the posts are this page's own business. */
+  onRefresh?: () => Promise<unknown>;
   /** Resolves to whether it was saved; the editor stays open if not. */
   onUpdateProfile?: (changes: { bio: string; currentVibe: string }) => Promise<boolean>;
   onExportAllData?: () => void;
@@ -49,6 +60,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onBack,
   onSelectFriend,
   onOpenSettings,
+  onOpenActivity,
+  unread = 0,
+  onOpenMenu,
+  onRefresh,
   onUpdateProfile,
   onExportAllData,
   onShowToast,
@@ -62,8 +77,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   // Ref instead of state to avoid 120Hz scroll re-renders (Fixes M-P2-2!)
   const lastScrollTopRef = useRef(0);
 
-  const { posts: loadedPosts, counts, status, hasMore, loadMore } = useAuthorPosts(profile.id);
+  const { posts: loadedPosts, counts: loadedCounts, status, hasMore, loadMore, reload } = useAuthorPosts(profile.id);
+  const refresh = useRefresh(() => Promise.all([reload(), onRefresh?.()]));
+  const scrollRef = useRef<HTMLDivElement>(null);
   const posts = loadedPosts.flatMap((p) => (openedPosts?.[p.id] === null ? [] : openedPosts?.[p.id] ?? p));
+  const gone = loadedPosts.filter((p) => openedPosts?.[p.id] === null);
+  const goneTalk = gone.filter((p) => p.type === 'discussion').length;
+  const counts = loadedCounts && {
+    bits: loadedCounts.bits - (gone.length - goneTalk),
+    talk: loadedCounts.talk - goneTalk,
+  };
   const mediaPosts = posts.filter((p) => p.type !== 'discussion' && (p.mediaUrl || p.videoUrl));
   const discussionPosts = posts.filter((p) => p.type === 'discussion');
 
@@ -113,7 +136,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     <div className="relative h-full w-full flex flex-col bg-[var(--bg-grouped)] overflow-hidden">
       {question}
       {/* Compact top navigation bar */}
-      <div className="shrink-0 px-4 pt-2 pb-2 flex items-center justify-between safe-top">
+      <div className="shrink-0 px-4 pt-2 pb-2 flex items-center justify-between gap-2 safe-top">
         {onBack ? (
           <motion.button
             type="button"
@@ -122,7 +145,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               playSoftTap();
               onBack();
             }}
-            className="tap-area h-9 px-3 rounded-full bg-[var(--bg-card)] border border-[var(--separator)] text-[13.5px] font-semibold text-[var(--label-primary)] flex items-center gap-1 cursor-pointer shadow-2xs"
+            className="tap-area shrink-0 h-9 px-3 rounded-full bg-[var(--bg-card)] border border-[var(--separator)] text-[13.5px] font-semibold text-[var(--label-primary)] flex items-center gap-1 cursor-pointer shadow-2xs"
           >
             <ChevronLeft className="w-4 h-4 -ml-1" />
             <span>Back</span>
@@ -133,12 +156,27 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </span>
         )}
 
-        <div className="flex items-center gap-1.5">
+        <div className="min-w-0 flex items-center gap-2">
           {!isOwnProfile && (
-            <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-1 rounded-full bg-[var(--bg-card)] border border-[var(--separator)] text-[var(--label-secondary)]">
-              <EyeOff className="w-3 h-3" />
-              Only shared friends shown
+            <span className="min-w-0 inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-1 rounded-full bg-[var(--bg-card)] border border-[var(--separator)] text-[var(--label-secondary)]">
+              <EyeOff className="w-3 h-3 shrink-0" />
+              <span className="truncate">Only shared friends shown</span>
             </span>
+          )}
+
+          {!isOwnProfile && onOpenMenu && (
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.9 }}
+              onClick={() => {
+                playSoftTap();
+                onOpenMenu();
+              }}
+              aria-label={`Options for ${profile.firstName}`}
+              className="tap-area shrink-0 w-9 h-9 rounded-full bg-[var(--bg-card)] border border-[var(--separator)] text-[var(--label-primary)] flex items-center justify-center cursor-pointer shadow-2xs"
+            >
+              <MoreHorizontal className="w-4 h-4" />
+            </motion.button>
           )}
 
           {isOwnProfile && onOpenSettings && (
@@ -159,19 +197,26 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       </div>
 
       {/* Scrollable Profile Body */}
+      <PullToRefresh refresh={refresh} scrollRef={scrollRef} top="calc(env(safe-area-inset-top, 0px) + 54px)" />
       <div
+        ref={scrollRef}
         onScroll={handleScroll}
         className="flex-1 min-h-0 overflow-y-auto no-scrollbar px-4 pb-24 space-y-4"
       >
+        {onOpenActivity && <ActivityRow unread={unread} onClick={onOpenActivity} />}
+
         {/* Personal Profile Hero Card */}
         <div className="ios-card rounded-[28px] p-5 space-y-4">
           <div className="flex items-start gap-3.5">
             <Avatar friend={profile} size="lg" />
             <div className="flex-1 min-w-0 pt-0.5">
               <div className="flex items-center justify-between gap-2">
-                <h2 className="font-display text-[22px] font-bold tracking-[-0.03em] text-[var(--label-primary)] truncate">
-                  {profile.name}
-                </h2>
+                <RefreshTitle
+                  refresh={refresh}
+                  className="min-w-0 font-display text-[22px] font-bold tracking-[-0.03em] text-[var(--label-primary)]"
+                >
+                  <span className="block truncate">{profile.name}</span>
+                </RefreshTitle>
                 {isOwnProfile && !editing && (
                   <button
                     type="button"

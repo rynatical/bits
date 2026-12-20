@@ -3,7 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bitsApi } from '../../src/api/client.ts';
 import { linkPushToSignIn, rememberPushBeforeSignOut } from '../../src/utils/pushLink.ts';
 
-type Here = { on: boolean; mine: boolean; id: string | null; label: string | null } | null;
+type Here =
+  | { on: boolean; mine: boolean; id: string | null; label: string | null; droppedAtSignOut?: boolean }
+  | null;
 
 describe('keeping notifications on this phone with the person who is signed in', () => {
   let subscribe: ReturnType<typeof vi.spyOn>;
@@ -49,6 +51,15 @@ describe('keeping notifications on this phone with the person who is signed in',
     hasSubscription = false;
     await linkPushToSignIn('u_1');
     expect(subscribe).not.toHaveBeenCalled();
+  });
+
+  it('turns them on again when the server ended them only because another device was signed out', async () => {
+    here = { on: false, mine: false, id: null, label: null, droppedAtSignOut: true };
+    await linkPushToSignIn('u_1');
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    here = { on: true, mine: false, id: null, label: null, droppedAtSignOut: true }; // somebody else's now
+    await linkPushToSignIn('u_1');
+    expect(subscribe).toHaveBeenCalledTimes(1);
   });
 
   it('turns them on again for the same person who signed out here, once, and not for somebody else', async () => {
