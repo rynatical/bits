@@ -36,7 +36,11 @@ vi.mock('../../src/studio/media.ts', () => ({
     dispose = () => void (this.state.disposed = true);
   },
 }));
-vi.mock('../../src/studio/tidyFile.ts', () => ({ tidyVideoFile: async (b: Blob) => b }));
+const tidy = vi.hoisted(() => ({ loaded: false }));
+vi.mock('../../src/studio/tidyFile.ts', () => {
+  tidy.loaded = true;
+  return { tidyVideoFile: async (b: Blob) => b };
+});
 
 const clip = new File(['clip'], 'clip', { type: 'video/mp4' });
 let fakes: ReturnType<typeof installStudioFakes>;
@@ -77,6 +81,12 @@ afterEach(() => {
 });
 
 describe('the preview', () => {
+  it('loads what finishing a video needs at once, in case the connection is gone by then', async () => {
+    expect(tidy.loaded).toBe(false);
+    await open();
+    await vi.waitFor(() => expect(tidy.loaded).toBe(true));
+  });
+
   it("takes the clip's shape and sound", async () => {
     const project = await open();
     expect([canvas.width, canvas.height]).toEqual([720, 1280]);

@@ -82,6 +82,7 @@ export class StudioEngine {
 
   /** Opens the person's clip or photo and returns the untouched edit. */
   async open(file: Blob): Promise<StudioProject> {
+    void import('./tidyFile').catch(() => {}); // needed at the end, when the connection may be gone
     const sourceId = newId('source');
     const source = await this.keep(sourceId, file);
     const hasSound = !source.photo && (await this.mixer.addClipSound(sourceId, source, file));
@@ -304,7 +305,6 @@ export class StudioEngine {
     const main = mainTrack(project);
     const length = finishedSec(project);
     const turn = ++this.turn;
-    this.position = main.start;
     this.mixer.prepare(soundCues(project, main.start));
 
     let settle!: { resolve: () => void; reject: (err: MakeError) => void };

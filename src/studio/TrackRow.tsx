@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Copy, Eye, EyeOff, Trash2, Volume2, VolumeX } from 'lucide-react';
 import { playDetentClick } from '../utils/sound';
@@ -152,6 +152,11 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   ...bar
 }) => {
   const { track } = bar;
+  const rowRef = useRef<HTMLDivElement>(null);
+  // The volume opens below the bar, which may be out of sight on a small phone.
+  useEffect(() => {
+    if (expanded) rowRef.current?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+  }, [expanded]);
   const isSound = track.kind === 'sound';
   const badge = `relative after:absolute after:-inset-1 h-10 min-w-[36px] px-2 rounded-[10px] text-[11px] font-bold flex items-center justify-center border ${
     expanded ? 'border-white/45' : 'border-transparent'
@@ -161,7 +166,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   const HideIcon = isSound ? (track.hidden ? Volume2 : VolumeX) : track.hidden ? Eye : EyeOff;
 
   return (
-    <div className="space-y-1.5">
+    <div ref={rowRef} className="space-y-1.5">
       <div className="flex items-center gap-1.5">
         <div className="flex items-center gap-1 shrink-0">
           {track.kind === 'main' ? (

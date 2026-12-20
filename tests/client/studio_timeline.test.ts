@@ -225,6 +225,11 @@ describe('what is heard', () => {
       ['clip', 0, 4.5, 1.5],
       ['voice', 0, 0.7, 1.5],
     ]);
+    // Even when asked from before the cut, nothing from before it is heard.
+    expect(heard(cut, 0)).toEqual([
+      ['clip', 4.5, 4.5, 1.5],
+      ['voice', 4.5, 0.7, 1.5],
+    ]);
   });
 
   it('leaves out a muted sound and passes its volume on', () => {

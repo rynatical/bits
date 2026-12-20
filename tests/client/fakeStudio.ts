@@ -147,7 +147,7 @@ export function fakeCanvas() {
     getContext: () => ctx,
     toDataURL: () => `data:image/jpeg;base64,${btoa('\xff\xd8\xff\xd9')}`,
     captureStream: () => {
-      canvas.drawnBeforeStream = drawn.length;
+      if (canvas.drawnBeforeStream < 0) canvas.drawnBeforeStream = drawn.length;
       return new FakeStream([video]);
     },
   };

@@ -280,8 +280,13 @@ describe('VideoStudioPage', () => {
   });
 
   it('mutes, copies, turns down and removes a sound', async () => {
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
     await openStudio();
+    expect(scrolled).not.toHaveBeenCalled();
     click('A1 options');
+    // On a small phone the volume would open below the visible rows.
+    expect(scrolled.mock.contexts[0]).toContainElement(screen.getByLabelText('Volume'));
     click('Mute');
     expect(current().tracks[1].hidden).toBe(true);
     click('Turn sound on');
