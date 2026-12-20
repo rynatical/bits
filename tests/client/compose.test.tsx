@@ -44,6 +44,10 @@ describe('ComposeSheet only ever posts something the person captured', () => {
     const { container, onPublishPhoto, onPublishVideoQuick } = renderCompose(mode);
 
     expect(container.querySelector('img, video')).toBeNull();
+    // This browser has no camera: one plain sentence and the ways left, never an empty box
+    expect(screen.getByText(/camera can't open inside bits here/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Open phone camera/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: new RegExp(`Upload ${mode}`, 'i') })).toBeInTheDocument();
     expect(screen.getByText(STATUS_TEXT)).toBeInTheDocument();
     expect(container.textContent).not.toMatch(TECHNICAL);
     expect(postButton().disabled).toBe(true);
@@ -92,6 +96,79 @@ describe('ComposeSheet only ever posts something the person captured', () => {
 
     expect(await screen.findByText(/up to 30 seconds/i)).toBeInTheDocument();
     expect(postButton().disabled).toBe(true);
+  });
+});
+
+describe('ComposeSheet opens the camera by itself', () => {
+  const open: { video: boolean; audio: boolean; stopped: boolean }[] = [];
+  const getUserMedia = vi.fn(async (wanted: MediaStreamConstraints) => {
+    const entry = { video: Boolean(wanted.video), audio: Boolean(wanted.audio), stopped: false };
+    open.push(entry);
+    return {
+      getTracks: () => [{ stop: () => (entry.stopped = true) }],
+      getAudioTracks: () => [{}],
+      getVideoTracks: () => [{ addEventListener: () => {} }],
+    } as unknown as MediaStream;
+  });
+
+  beforeEach(() => {
+    open.length = 0;
+    getUserMedia.mockClear();
+    Object.defineProperty(window, 'isSecureContext', { value: true, configurable: true });
+    Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia }, configurable: true });
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockReturnValue(undefined);
+  });
+  afterEach(() => {
+    Object.defineProperty(window, 'isSecureContext', { value: undefined, configurable: true });
+    Object.defineProperty(navigator, 'mediaDevices', { value: undefined, configurable: true });
+  });
+
+  it('is ready on both tabs without a tap, and only one camera is ever on', async () => {
+    const { unmount } = renderCompose('video');
+    const shutter = () => screen.getByRole('button', { name: /^(Record video|Snap photo)$/ }) as HTMLButtonElement;
+    await waitFor(() => expect(open).toHaveLength(1));
+    expect(shutter()).toHaveAccessibleName('Record video');
+    expect(open).toEqual([{ video: true, audio: true, stopped: false }]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Photo' }));
+    await waitFor(() => expect(open).toHaveLength(2));
+    expect(open).toEqual([
+      { video: true, audio: true, stopped: true },
+      { video: true, audio: false, stopped: false },
+    ]);
+    expect(shutter()).toHaveAccessibleName('Snap photo');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Talk' }));
+    expect(open.every((s) => s.stopped)).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Video' }));
+    await waitFor(() => expect(open).toHaveLength(3));
+    unmount();
+    expect(open.every((s) => s.stopped)).toBe(true);
+  });
+
+  it('turns the camera off for an uploaded photo and on again for a retake', async () => {
+    vi.spyOn(mediaAuth, 'verifyMediaAuthenticity').mockResolvedValue({ ok: true, source: 'phone-camera' });
+    vi.spyOn(mediaAuth, 'downscaleImageTo720p').mockResolvedValue('data:image/jpeg;base64,/9j/real');
+    const { container } = renderCompose('photo');
+    await waitFor(() => expect(open).toHaveLength(1));
+
+    pickFile(container, 'image/*', new File(['x'], 'photo.heic', { type: 'text/plain' }));
+    expect(await screen.findByAltText('Your photo')).toBeInTheDocument();
+    expect(open.every((s) => s.stopped)).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: /Retake Photo/i }));
+    await waitFor(() => expect(open.filter((s) => !s.stopped)).toHaveLength(1));
+    expect(screen.queryByAltText('Your photo')).toBeNull();
+    expect(postButton().disabled).toBe(true);
+  });
+
+  it('says so in one sentence when the camera is refused, with uploading still possible', async () => {
+    getUserMedia.mockRejectedValueOnce(new DOMException('no', 'NotAllowedError'));
+    renderCompose('photo');
+
+    expect(await screen.findByText(/can't use the camera/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Upload Photo/i })).toBeInTheDocument();
   });
 });
 

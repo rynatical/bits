@@ -18,7 +18,6 @@ export interface Friend {
   currentVibe?: string;
   avatarGradient: string;
   metViaNfcDate: string;
-  metContext: string;
   /** IDs of friends in your circle that this person ALSO knows (followers are never exposed) */
   mutualFriendIds: string[];
   role?: string;
@@ -84,9 +83,9 @@ export interface PromptResponse {
   id: string;
   authorId: string;
   mediaType: 'photo' | 'video';
-  /** Official 720p Medium-Light photo or video poster */
+  /** The photo, or the video's poster */
   mediaUrl: string;
-  /** Official 720p Medium-Light video stream */
+  /** The video */
   videoUrl?: string;
   durationSec?: number;
   timestamp: string;
@@ -97,11 +96,7 @@ export interface PromptResponse {
 
 export interface DailyPrompt {
   id: string;
-  dateLabel: string;
   question: string;
-  triggeredAtLabel: string;
-  windowMinutes: number;
-  awakeHoursLabel: string;
   responses: PromptResponse[];
 }
 
@@ -116,11 +111,11 @@ export interface FeedPost {
   /** When the words were last changed. Missing if they never were */
   editedAt?: number;
   isOlder?: boolean;
-  /** Official 720p Medium-Light photo or video poster */
+  /** The photo, or the video's poster */
   mediaUrl?: string;
-  /** Low-res inline micro-proxy (~1.2 KB) rendered immediately while 720p loads */
+  /** Low-res inline micro-proxy (~1.2 KB) rendered immediately while the photo loads */
   proxyDataUrl?: string;
-  /** Official 720p Medium-Light video stream */
+  /** The video */
   videoUrl?: string;
   durationSec?: number;
   text?: string;

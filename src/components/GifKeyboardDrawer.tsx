@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import { Loader2, Search, X } from 'lucide-react';
 import { CommentGif } from '../types';
-import { searchOfficialGifs } from '../utils/gifClient';
+import { GifBusyError, gifProvider, searchOfficialGifs } from '../utils/gifClient';
 import { playSoftTap } from '../utils/sound';
 
 interface AutoplayGifProps {
@@ -96,41 +96,61 @@ interface GifKeyboardDrawerProps {
   onClose: () => void;
 }
 
+/** The providers allow few calls an hour for the whole app, so wait until typing stops. */
+const TYPING_PAUSE_MS = 400;
+const MIN_QUERY_LENGTH = 2;
+
 const QUICK_TAGS = ['Laugh', 'Yes', 'Celebration', 'Mood', 'Coffee', 'Mind Blown'];
 
 /**
  * In-app Instagram/iMessage-style GIF Keyboard Drawer.
- * Connects directly from mobile to official GIPHY (or KLIPY) API so zero GIF media hits the PC server.
+ * Connects directly from mobile to the official KLIPY or GIPHY API, so no GIF passes through our server.
  */
 export const GifKeyboardDrawer: React.FC<GifKeyboardDrawerProps> = ({ onSelectGif, onClose }) => {
   const [query, setQuery] = useState('');
   const [items, setItems] = useState<CommentGif[]>([]);
-  const [attribution, setAttribution] = useState('');
   const [loading, setLoading] = useState(true);
-  const [failed, setFailed] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const provider = gifProvider();
+  // Answers are kept only while this drawer is open
+  const answersRef = useRef(new Map<string, Promise<CommentGif[]>>());
+
+  const typed = query.trim().toLowerCase();
+  const search = typed.length >= MIN_QUERY_LENGTH ? typed : '';
 
   useEffect(() => {
     let cancelled = false;
+    const answers = answersRef.current;
     const timer = window.setTimeout(async () => {
       setLoading(true);
-      setFailed(false);
+      setProblem(null);
       try {
-        const res = await searchOfficialGifs(query);
-        if (cancelled) return;
-        setItems(res.items);
-        setAttribution(res.attribution);
-      } catch {
-        if (!cancelled) setFailed(true);
+        let answer = answers.get(search);
+        if (!answer) {
+          answer = searchOfficialGifs(search);
+          answers.set(search, answer);
+        }
+        const found = await answer;
+        if (!cancelled) setItems(found);
+      } catch (err: unknown) {
+        answers.delete(search);
+        if (!cancelled) {
+          setProblem(
+            err instanceof GifBusyError
+              ? 'GIFs are busy right now. Try again later.'
+              : "Couldn't load GIFs. Try again in a moment."
+          );
+        }
       } finally {
         if (!cancelled) setLoading(false);
       }
-    }, query ? 220 : 0);
+    }, search && !answers.has(search) ? TYPING_PAUSE_MS : 0);
 
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [query]);
+  }, [search]);
 
   return (
     <motion.div
@@ -148,7 +168,7 @@ export const GifKeyboardDrawer: React.FC<GifKeyboardDrawerProps> = ({ onSelectGi
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search GIPHY GIFs..."
+            placeholder={`Search ${provider?.name ?? 'GIFs'}`}
             className="flex-1 bg-transparent text-[16px] leading-none text-[var(--label-primary)] placeholder:text-[var(--label-tertiary)] outline-none"
           />
           {query && (
@@ -200,9 +220,9 @@ export const GifKeyboardDrawer: React.FC<GifKeyboardDrawerProps> = ({ onSelectGi
             <Loader2 className="w-4 h-4 animate-spin" />
             <span>Loading GIFs…</span>
           </div>
-        ) : failed || items.length === 0 ? (
+        ) : problem || items.length === 0 ? (
           <div className="h-full flex items-center justify-center text-[var(--label-tertiary)] text-[12px]">
-            {failed ? "Couldn't load GIFs. Try again in a moment." : 'No GIFs found.'}
+            {problem ?? 'No GIFs found.'}
           </div>
         ) : (
           <div className="grid grid-cols-2 gap-2">
@@ -227,11 +247,10 @@ export const GifKeyboardDrawer: React.FC<GifKeyboardDrawerProps> = ({ onSelectGi
         )}
       </div>
 
-      {/* Mandatory GIPHY / KLIPY Attribution Footer */}
-      <div className="px-3 py-1 border-t border-[var(--separator)] flex items-center justify-between text-[10px] text-[var(--label-tertiary)] shrink-0">
-        <span>For comments only</span>
-        <span className="font-semibold">{attribution}</span>
-      </div>
+      {/* Both providers require a clearly readable mark */}
+      <p className="px-3 py-1.5 border-t border-[var(--separator)] text-center text-[13px] font-bold text-[var(--label-primary)] shrink-0">
+        {provider?.attribution}
+      </p>
     </motion.div>
   );
 };

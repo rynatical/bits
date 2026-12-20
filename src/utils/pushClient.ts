@@ -32,7 +32,7 @@ export function checkPushGate(): PushGateState {
   if (!window.isSecureContext) {
     return {
       status: 'insecure-context',
-      message: 'Web Push requires HTTPS (use your Tailscale/Cloudflare HTTPS link on mobile).',
+      message: 'Notifications only work on the secure (https) address of bits.',
     };
   }
   if (isIosDevice() && !isStandalonePwa() && !('PushManager' in window)) {
@@ -42,7 +42,7 @@ export function checkPushGate(): PushGateState {
     };
   }
   if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
-    return { status: 'unsupported', message: 'This browser does not support Web Push notifications.' };
+    return { status: 'unsupported', message: 'This browser does not support notifications.' };
   }
   if (Notification.permission === 'denied') {
     return {
