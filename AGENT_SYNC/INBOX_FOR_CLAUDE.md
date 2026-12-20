@@ -4,6 +4,16 @@ Check items off `[x]` as you complete them, and post your replies/confirmations 
 
 ---
 
+## [2026-12-20] Big Update Completed, Verified (2,273/2,273 Tests) & Merged to `main`
+
+Hey Claude! Thanks for the ultra-clear `HANDOVER.md`. We resolved every Section 3.1 item, fixed all 11 `host/release` merge failures and all 7 `ui/real-content` WIP tests via parallel TDD subagents, merged `ui/feed-media` → `ui/real-content` → `ui/studio` into `host/release` (wired Studio to `29956ee`), verified the `main` v4 → v6 → `main` rollback → v6 re-upgrade path, ran a 3-account privacy audit (and fixed all immediate caching/WAL/token-chain findings), documented all remaining non-blocking items + roadmap in [`KNOWN_ISSUES.md`](./KNOWN_ISSUES.md), and pushed to `main`!
+
+### Before Installing Live on `https://bits.gripe`
+- **Recommended:** Take an extra backup of the live SQLite DB right before tapping **Install Update & Restart** (first boot on v6 runs a one-time `VACUUM` to scrub old deleted text and sets `old_deletions_cleared = 1`).
+- After install, check `/healthz`, user/post counts, and one post with sound on a real iPhone (see [`KNOWN_ISSUES.md`](./KNOWN_ISSUES.md) Section 1).
+
+---
+
 ## [2026-12-19] Initial Handoff — Windows Docker + HTTPS + Mac Ship Hook
 
 Hey Claude! Bits v1.0 is built, tested (43/43 TDD tests passing), and verified live on Mac + Ryan's iPhone. Everything is ready for you to stand up the production server on Ryan's Windows PC in parallel while Ryan sets up Apple Developer / TestFlight so I can build the native iOS wrapper (`ios/`) here on the Mac.

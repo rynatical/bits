@@ -46,7 +46,8 @@ export function newTokenArrived(hash: string): number | undefined {
   let since: number | undefined;
   for (const r of replaced.values()) {
     if (r.arrived || latestOf(r.next) !== hash) continue;
-    if (r.next === hash && r.opens === 'everything') since = r.at;
+    // Across chained rotations (H1 -> H2 -> H3), keep the earliest 'everything' window start
+    if (r.opens === 'everything') since = since === undefined ? r.at : Math.min(since, r.at);
     Object.assign(r, { opens: 'nothing', arrived: true });
   }
   return since;

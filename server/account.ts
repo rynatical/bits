@@ -290,6 +290,7 @@ export function mountAccountRoutes(app: Express, context: Context) {
       bus.publish('circle.disconnected', { userA, userB });
     }
     clearSessionCookie(res, isSecureReq(req));
+    res.setHeader('Clear-Site-Data', '"cache"');
     res.json({ ok: true });
   });
 }

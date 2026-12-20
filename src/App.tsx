@@ -74,7 +74,7 @@ import { listenForOpenRequests, OpenRequest, requestFromAddress } from './utils/
 import { getCurrentEndpoint, registerBitsServiceWorker } from './utils/pushClient';
 import { linkPushToSignIn, rememberPushBeforeSignOut } from './utils/pushLink';
 import { playDetentClick, playSoftTap } from './utils/sound';
-import { CodeTrouble, codeTroubleOf } from './utils/unsavedCode';
+import { codeIsSaved, CodeTrouble, codeTroubleOf } from './utils/unsavedCode';
 import { useAppearance } from './utils/useAppearance';
 import { readWaitlistClaim } from './utils/waitlistClaim';
 import { CapturedVideo } from './utils/captureFile';
@@ -540,7 +540,10 @@ export function App() {
     lostPosts.clear();
     callOff();
     setOutAfterAll(null);
-    if (!keepWords) clearDrafts();
+    if (!keepWords) {
+      clearDrafts();
+      codeIsSaved();
+    }
     setQuestion(null);
     liveCursorRef.current = null;
     prevSlideRef.current = 0;

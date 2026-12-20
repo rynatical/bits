@@ -416,6 +416,8 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   };
 
   app.use('/api', (req, res, next) => {
+    // Never cache private API JSON, viewer-dependent previews, or recovery-code payloads
+    res.setHeader('Cache-Control', 'no-store');
     if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
       next();
       return;
@@ -1049,6 +1051,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       logOut(db, req);
     }
     clearSessionCookie(res, isSecureReq(req));
+    res.setHeader('Clear-Site-Data', '"cache"');
     res.json({ ok: true });
   });
 
@@ -1210,6 +1213,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     const read = readerFor(db, new Set([creator.id, ...(viewer ? circleWithSelf(db, viewer.id) : [])]));
     const pub = formatUserPublic(creator, read);
     const wasRemoved = viewer && inviteIsFromBeforeRemoval(db, creator.id, viewer.id, inv.created_at);
+    res.setHeader('Vary', 'Cookie');
     res.json({
       code: inv.code,
       label: read(inv.label),
@@ -1519,11 +1523,13 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       return;
     }
     const isOwn = meta.owner_id === req.user!.id;
-    if (!isOwn && isPromptLockedFor(db, req.user!.id) && isOnlyInPrompt(db, mediaKey, meta.owner_id)) {
+    const onlyInPrompt = isOnlyInPrompt(db, mediaKey, meta.owner_id);
+    if (!isOwn && isPromptLockedFor(db, req.user!.id) && onlyInPrompt) {
       res.status(403).json({ error: "Answer today's prompt first to see this" });
       return;
     }
-    await storage.serveMedia(mediaKey, req, res);
+    // Ephemeral Daily Prompt photos/videos must never persist in HTTP disk cache after rollover
+    await storage.serveMedia(mediaKey, req, res, onlyInPrompt ? 'private, no-store' : undefined);
   });
 
   // =========================================================================

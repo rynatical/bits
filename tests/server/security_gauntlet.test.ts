@@ -5,6 +5,7 @@ import path from 'node:path';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BitsServerInstance, createBitsServer } from '../../server/app.ts';
+import { newTokenArrived, rememberReplaced } from '../../server/replacedTokens.ts';
 import { registerUnconnected } from './helpers.ts';
 import { isBlockedPushIp } from '../../server/push.ts';
 
@@ -470,5 +471,55 @@ describe('Gauntlet Security & Persistence Regression Suite (C1-C5, H1-H7, M1-M5)
       .set('Cookie', mayaCookies)
       .expect(200);
     expect(mayaComments.body.comments).toHaveLength(1);
+  });
+
+  it('Privacy Audit: enforces no-store on private APIs & ephemeral prompt media, Clear-Site-Data on logout, and earliest chain start in newTokenArrived', async () => {
+    const feed = await request(srv.app).get('/api/feed').set('Cookie', ryanCookies).expect(200);
+    expect(feed.headers['cache-control']).toBe('no-store');
+
+    const circle = await request(srv.app).get('/api/circle').set('Cookie', ryanCookies).expect(200);
+    expect(circle.headers['cache-control']).toBe('no-store');
+
+    const inv = await request(srv.app).post('/api/nfc/invites').set('Cookie', ryanCookies).send({}).expect(201);
+    const preview = await request(srv.app).get(`/api/nfc/invites/${inv.body.invite.code}`).expect(200);
+    expect(preview.headers['cache-control']).toBe('no-store');
+    expect(preview.headers['vary']).toContain('Cookie');
+
+    // Ephemeral Daily Prompt media MUST be served private, no-store (never immutable!)
+    const trig = await request(srv.app).post('/api/prompt/trigger').set('Cookie', ryanCookies).expect(201);
+    const promptId = trig.body.id;
+    const up = await request(srv.app)
+      .post('/api/media/upload')
+      .set('Cookie', ryanCookies)
+      .send({ kind: 'photo', mimeType: 'image/jpeg', dataBase64: makeSignedFakeJpeg().toString('base64') })
+      .expect(201);
+    await request(srv.app)
+      .post(`/api/prompt/${promptId}/responses`)
+      .set('Cookie', ryanCookies)
+      .send({ mediaType: 'photo', mediaKey: up.body.mediaKey })
+      .expect(201);
+
+    const promptMedia = await request(srv.app).get(`/media/${up.body.mediaKey}`).set('Cookie', ryanCookies).expect(200);
+    expect(promptMedia.headers['cache-control']).toBe('private, no-store');
+
+    // Logout clears browser HTTP media cache via Clear-Site-Data
+    const logout = await request(srv.app).post('/api/auth/logout').set('Cookie', jordanCookies).expect(200);
+    expect(logout.headers['clear-site-data']).toBe('"cache"');
+
+    // Multi-hop replaced token chain (H1 -> H2 -> H3) must return the EARLIEST 'everything' start time
+    const [h1, h2, h3] = [
+      `audit_h1_${Date.now()}`,
+      `audit_h2_${Date.now()}`,
+      `audit_h3_${Date.now()}`,
+    ];
+    const tBefore = Date.now();
+    rememberReplaced(h1, h2, 'everything', 60_000);
+    await new Promise((r) => setTimeout(r, 15));
+    const tBetween = Date.now();
+    rememberReplaced(h2, h3, 'everything', 60_000);
+    const since = newTokenArrived(h3);
+    expect(since).toBeDefined();
+    expect(since!).toBeGreaterThanOrEqual(tBefore);
+    expect(since!).toBeLessThan(tBetween);
   });
 });
