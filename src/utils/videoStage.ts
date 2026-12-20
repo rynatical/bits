@@ -1,8 +1,10 @@
+import { pauseVoicePlayback } from './voicePlayback';
+
 /**
  * Everything that decides which video may be heard.
  *
  * - One sound choice for the whole visit: turn sound on once and the next videos have it too.
- * - One video on stage at a time: whichever starts pauses the one before it.
+ * - One video on stage at a time: whichever starts pauses the one before it, and any voice message.
  * - One small set of <video> elements, reused from card to card. iPhones allow sound per element,
  *   and only after a tap, so a fresh element on every card would fall silent on every swipe.
  */
@@ -33,6 +35,7 @@ let onStage: HTMLVideoElement | null = null;
 
 export function takeStage(el: HTMLVideoElement) {
   if (onStage && onStage !== el) onStage.pause();
+  pauseVoicePlayback();
   onStage = el;
 }
 

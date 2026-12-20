@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { usePageVisible } from './pageVisibility';
 import type { PictureSize } from './pictureShape';
 import {
   acquireVideo,
@@ -40,12 +41,6 @@ export interface BitVideo {
   toggleSound: () => void;
 }
 
-function subscribeVisibility(fn: () => void) {
-  document.addEventListener('visibilitychange', fn);
-  return () => document.removeEventListener('visibilitychange', fn);
-}
-const isPageVisible = () => document.visibilityState !== 'hidden';
-
 /** Plays one video by the shared rules: only on screen, one at a time, one sound choice for all. */
 export function useBitVideo({
   src,
@@ -63,7 +58,7 @@ export function useBitVideo({
   const [progress, setProgress] = useState(0);
   const [soundBlocked, setSoundBlocked] = useState(false);
 
-  const pageVisible = useSyncExternalStore(subscribeVisibility, isPageVisible);
+  const pageVisible = usePageVisible();
   const soundWanted = useSyncExternalStore(subscribeSoundChoice, getSoundChoice) ?? soundByDefault;
   const onScreen = active && !covered && pageVisible;
 

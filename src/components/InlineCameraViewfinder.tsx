@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
-import { Camera, MicOff, RefreshCw, Square, Video, X } from 'lucide-react';
+import { Camera, Loader2, MicOff, RefreshCw, Square, Video, X } from 'lucide-react';
 import { embedBitsSignatureInJpegDataUrl, stampBitsSignatureOnVideoBlob } from '../utils/mediaAuth';
+import { usePageVisible } from '../utils/pageVisibility';
 import { proxyPictureSize, savedPictureSize } from '../utils/pictureShape';
 import { playSoftTap, playVoiceNoteCue } from '../utils/sound';
 
@@ -10,11 +11,22 @@ export type InlineCameraCaptureResult =
   | { kind: 'photo'; mediaUrl: string; proxyDataUrl: string }
   | { kind: 'video'; mediaUrl: string; videoUrl: string; durationSec: number };
 
+/** Why the camera is not there: the person said no, there is none (or it is busy), or this browser has no access. */
+export type CameraProblem = 'refused' | 'missing' | 'unsupported';
+
+const CAMERA_PROBLEM_TEXT: Record<CameraProblem, string> = {
+  refused: "bits can't use the camera. Allow it in your browser settings, or use your phone's camera.",
+  missing: 'bits found no camera it can use. Another app may be using it.',
+  unsupported: "The camera can't open inside bits here. Use your phone's camera instead.",
+};
+
 interface InlineCameraViewfinderProps {
   mode: 'photo' | 'video';
   maxVideoSec?: number;
   onCapture: (result: InlineCameraCaptureResult) => void;
   onFallbackNativeCamera: () => void;
+  /** Told once per failed start, so the parent can offer something else. Until it does, the reason shows here. */
+  onUnavailable?: (problem: CameraProblem) => void;
   onCancel?: () => void;
 }
 
@@ -68,6 +80,7 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
   maxVideoSec = 30,
   onCapture,
   onFallbackNativeCamera,
+  onUnavailable,
   onCancel,
 }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -81,8 +94,15 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
   const [ready, setReady] = useState(false);
   const [recording, setRecording] = useState(false);
   const [recSec, setRecSec] = useState(0);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [problem, setProblem] = useState<CameraProblem | null>(null);
   const [noSound, setNoSound] = useState(false);
+
+  const onUnavailableRef = useRef(onUnavailable);
+  onUnavailableRef.current = onUnavailable;
+
+  // The camera and microphone are only held while someone is looking, or until a recording is wrapped up
+  const pageVisible = usePageVisible();
+  const cameraWanted = pageVisible || recording;
 
   const stopStream = useCallback(() => {
     if (recorderRef.current && recorderRef.current.state !== 'inactive') {
@@ -106,12 +126,21 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
   }, []);
 
   useEffect(() => {
+    if (!cameraWanted) return;
     let cancelled = false;
     setReady(false);
-    setErrorMsg(null);
+    setProblem(null);
+
+    const report = (reason: CameraProblem) => {
+      if (cancelled) return;
+      stopStream();
+      setReady(false);
+      setProblem(reason);
+      onUnavailableRef.current?.(reason);
+    };
 
     if (!canUseInlineCamera()) {
-      setErrorMsg("The camera can't open inside bits here. Use your phone's camera instead.");
+      report('unsupported');
       return;
     }
 
@@ -123,24 +152,26 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
         }
         streamRef.current = stream;
         setNoSound(mode === 'video' && stream.getAudioTracks().length === 0);
+        // Only fires when something else ends it: access taken away, or another app took the camera
+        stream.getVideoTracks()[0]?.addEventListener('ended', () => {
+          if (recorderRef.current?.state !== 'recording') report('missing');
+        });
         const vid = videoRef.current;
         if (vid) {
           vid.srcObject = stream;
           vid.play().catch(() => {});
         }
-        setReady(true);
       })
-      .catch(() => {
-        if (!cancelled) {
-          setErrorMsg("bits can't use the camera. Allow it in your browser settings, or use your phone's camera.");
-        }
+      .catch((err: unknown) => {
+        const name = err instanceof DOMException ? err.name : '';
+        report(name === 'NotAllowedError' || name === 'SecurityError' ? 'refused' : 'missing');
       });
 
     return () => {
       cancelled = true;
       stopStream();
     };
-  }, [facingMode, mode, stopStream]);
+  }, [facingMode, mode, stopStream, cameraWanted]);
 
   const snapCanvasFrame = useCallback(
     (mirrored: boolean): { photoUrl: string; proxyUrl: string } | null => {
@@ -205,6 +236,11 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
     }
   }, [recording, recSec, maxVideoSec, finishVideoRecording]);
 
+  // Locking the phone or leaving the app ends the recording and keeps what there is
+  useEffect(() => {
+    if (!pageVisible) finishVideoRecording();
+  }, [pageVisible, finishVideoRecording]);
+
   const handleToggleRecordVideo = () => {
     if (recording) {
       finishVideoRecording();
@@ -255,10 +291,10 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
     }
   };
 
-  if (errorMsg) {
+  if (problem) {
     return (
       <div className="relative rounded-[22px] overflow-hidden aspect-[4/3] bg-[#0e0e10] border border-white/12 p-5 flex flex-col items-center justify-center text-center gap-3">
-        <p className="text-[12.5px] text-white/75 leading-snug max-w-[260px]">{errorMsg}</p>
+        <p className="text-[12.5px] text-white/75 leading-snug max-w-[260px]">{CAMERA_PROBLEM_TEXT[problem]}</p>
         <div className="flex items-center gap-2">
           <button
             type="button"
@@ -289,8 +325,18 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
         autoPlay
         muted
         playsInline
+        onLoadedMetadata={() => setReady(true)}
         className={`w-full h-full object-cover ${facingMode === 'user' ? 'scale-x-[-1]' : ''}`}
       />
+
+      {!ready && (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+          <span className="text-white/75 text-[12px] font-medium inline-flex items-center gap-1.5">
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            Opening camera…
+          </span>
+        </div>
+      )}
 
       {/* Top Overlay Controls */}
       <div className="absolute top-2.5 inset-x-2.5 flex items-center justify-between">
