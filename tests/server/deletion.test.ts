@@ -358,7 +358,7 @@ describe('Deleting and editing what you shared', () => {
         await w.call(w.cleo, 'delete', `/api/prompt/replies/${reply.id}`).expect(200);
         await w.call(w.ana, 'delete', `/api/prompt/responses/${answer.id}`).expect(200);
       });
-      const event = { type: 'prompt.updated', payload: { promptId, authorId: w.ana.id } };
+      const event = { type: 'prompt.answers', payload: { promptId, authorId: w.ana.id } };
       expect(ben).toEqual([event, event, event, event]);
       expect(dan).toEqual([]);
     });

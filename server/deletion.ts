@@ -171,7 +171,7 @@ export function mountDeletionRoutes(app: Express, { db, storage, bus, requireAut
       db.prepare('DELETE FROM notifications WHERE target_response_id = ?').run(id);
       db.prepare('DELETE FROM prompt_responses WHERE id = ?').run(id); // the replies to it go with it
     });
-    bus.publish('prompt.updated', { promptId: answer!.prompt_id, authorId: req.user!.id });
+    bus.publish('prompt.answers', { promptId: answer!.prompt_id, authorId: req.user!.id });
     res.json({ ok: true, canAnswerAgain: Date.now() < answer!.expires_at });
   });
 
@@ -192,7 +192,7 @@ export function mountDeletionRoutes(app: Express, { db, storage, bus, requireAut
       db.prepare('DELETE FROM notifications WHERE target_reply_id = ?').run(id);
       db.prepare('DELETE FROM prompt_visual_replies WHERE id = ?').run(id);
     });
-    bus.publish('prompt.updated', { promptId: reply!.prompt_id, authorId: reply!.answer_author_id }, [req.user!.id]);
+    bus.publish('prompt.answers', { promptId: reply!.prompt_id, authorId: reply!.answer_author_id }, [req.user!.id]);
     res.json({ ok: true });
   });
 }
