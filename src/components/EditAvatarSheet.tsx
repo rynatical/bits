@@ -180,7 +180,7 @@ const PlacePhoto: React.FC<PlacePhotoProps> = ({ photoUrl, saving, error, onCanc
   const [size, setSize] = useState<PhotoSize | null>(null); // known once the photo has loaded
   const [crop, setCrop] = useState<Crop>(CENTERED);
   const photoRef = useRef<HTMLImageElement>(null);
-  const circleRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null); // the circle touches its edges
   const fingers = useRef(new Map<number, { x: number; y: number }>());
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -191,7 +191,7 @@ const PlacePhoto: React.FC<PlacePhotoProps> = ({ photoUrl, saving, error, onCanc
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const from = fingers.current.get(e.pointerId);
-    const circle = circleRef.current?.getBoundingClientRect();
+    const circle = stageRef.current?.getBoundingClientRect();
     if (!from || !circle || !size) return;
     const to = { x: e.clientX, y: e.clientY };
     const still = [...fingers.current].find(([id]) => id !== e.pointerId)?.[1];
@@ -222,35 +222,34 @@ const PlacePhoto: React.FC<PlacePhotoProps> = ({ photoUrl, saving, error, onCanc
       <h3 className="font-display text-[17px] font-bold text-center text-[var(--label-primary)]">Move and zoom</h3>
 
       <div
+        ref={stageRef}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerEnd}
         onPointerCancel={handlePointerEnd}
-        className="relative w-full aspect-square max-h-[56dvh] rounded-[24px] overflow-hidden bg-black flex items-center justify-center touch-none select-none cursor-grab active:cursor-grabbing"
+        className="relative w-full aspect-square rounded-[24px] overflow-hidden bg-black flex items-center justify-center touch-none select-none cursor-grab active:cursor-grabbing"
       >
-        <div ref={circleRef} className="relative h-[88%] aspect-square">
-          <img
-            ref={photoRef}
-            src={photoUrl}
-            alt="The photo you chose"
-            draggable={false}
-            onLoad={(e) => {
-              const { naturalWidth: width, naturalHeight: height } = e.currentTarget;
-              if (width && height) setSize({ width, height });
-              else onUnreadable();
-            }}
-            onError={onUnreadable}
-            className={`absolute max-w-none bg-white pointer-events-none protected-media ${size ? '' : 'opacity-0'}`}
-            style={{
-              width: `${cover.width * 100}%`,
-              height: `${cover.height * 100}%`,
-              left: `${((1 - cover.width) / 2) * 100}%`,
-              top: `${((1 - cover.height) / 2) * 100}%`,
-              transform: `translate(${(crop.x / cover.width) * 100}%, ${(crop.y / cover.height) * 100}%) scale(${crop.zoom})`,
-            }}
-          />
-          <div className="absolute inset-0 rounded-full ring-2 ring-white/90 shadow-[0_0_0_100vmax_rgba(0,0,0,0.6)] pointer-events-none" />
-        </div>
+        <img
+          ref={photoRef}
+          src={photoUrl}
+          alt="The photo you chose"
+          draggable={false}
+          onLoad={(e) => {
+            const { naturalWidth: width, naturalHeight: height } = e.currentTarget;
+            if (width && height) setSize({ width, height });
+            else onUnreadable();
+          }}
+          onError={onUnreadable}
+          className={`absolute max-w-none bg-white pointer-events-none protected-media ${size ? '' : 'opacity-0'}`}
+          style={{
+            width: `${cover.width * 100}%`,
+            height: `${cover.height * 100}%`,
+            left: `${((1 - cover.width) / 2) * 100}%`,
+            top: `${((1 - cover.height) / 2) * 100}%`,
+            transform: `translate(${(crop.x / cover.width) * 100}%, ${(crop.y / cover.height) * 100}%) scale(${crop.zoom})`,
+          }}
+        />
+        <div className="absolute inset-0 rounded-full ring-2 ring-inset ring-white/90 shadow-[0_0_0_100vmax_rgba(0,0,0,0.6)] pointer-events-none" />
         {!size && <Loader2 className="absolute w-6 h-6 animate-spin text-white/80" />}
       </div>
 
