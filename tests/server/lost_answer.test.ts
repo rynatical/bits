@@ -159,15 +159,8 @@ describe('When the answer gets lost on its way and the app sends the same again'
     });
 
     describe('gives a copy of the old cookie', () => {
-      it('nothing but the name of who is signed in, on no route there is', async () => {
-        await w.call(w.ben, 'post', '/api/push/subscribe').send({ endpoint: ENDPOINT, keys: PUSH_KEYS }).expect(200);
-        await unheard(w.ben, change);
-        w.srv.db.prepare('UPDATE sessions SET expires_at = expires_at - ?').run(2 * 24 * 60 * MINUTE); // due for renewal
-        const everything = () =>
-          ['users', 'sessions', 'push_subscriptions', 'connections', 'posts', 'nfc_invites'].map((table) =>
-            w.srv.db.prepare(`SELECT * FROM ${table}`).all()
-          );
-        const before = everything();
+      /** Every route that answers somebody with this cookie in another way than a visitor. */
+      const opensWith = async (cookieOf: Person) => {
         const opened: string[] = [];
         const signOut = 'POST /api/auth/logout'; // the one thing it can do as well, further down
         expect(w.routes()).toContain(signOut);
@@ -182,11 +175,36 @@ describe('When the answer gets lost on its way and the app sends the same again'
             return [res.status, res.headers['content-type']?.includes('json') ? res.body : '', res.headers['set-cookie']];
           };
           const visitor = await ask(null);
-          const copy = await ask({ ...w.ben });
+          const copy = await ask({ ...cookieOf });
           const needsSignIn = visitor[1].error === 'Authentication required';
           if (needsSignIn ? copy[0] !== 409 : JSON.stringify(copy) !== JSON.stringify(visitor)) opened.push(route);
         }
-        expect(opened.join()).toBe('GET /api/auth/me');
+        return opened;
+      };
+
+      it.each<[string, () => Promise<unknown>]>([
+        ['a new password', () => change(w.ben).expect(200)],
+        ['signing out all others', () => w.call(w.ben, 'delete', '/api/auth/sessions').expect(200)],
+      ])('nothing at all after %s, on no route there is, news and files included', async (_what, act) => {
+        const copy = { ...w.ben };
+        await act();
+        expect(await statusOf(w.ben)).toBe(200); // the new one is there
+        expect(await opensWith(copy)).toEqual([]);
+        expect(w.routes()).toEqual(expect.arrayContaining(['GET /api/live', 'GET /media/:mediaKey']));
+        later(2 * MINUTE);
+        expect([await statusOf(copy), await statusOf(copy, '/api/auth/me')]).toEqual([401, 401]);
+      });
+
+      it('nothing but the name of who is signed in, on no route there is', async () => {
+        await w.call(w.ben, 'post', '/api/push/subscribe').send({ endpoint: ENDPOINT, keys: PUSH_KEYS }).expect(200);
+        await unheard(w.ben, change);
+        w.srv.db.prepare('UPDATE sessions SET expires_at = expires_at - ?').run(2 * 24 * 60 * MINUTE); // due for renewal
+        const everything = () =>
+          ['users', 'sessions', 'push_subscriptions', 'connections', 'posts', 'nfc_invites'].map((table) =>
+            w.srv.db.prepare(`SELECT * FROM ${table}`).all()
+          );
+        const before = everything();
+        expect(await opensWith({ ...w.ben })).toEqual(['GET /api/auth/me']);
         const me = await w.call({ ...w.ben }, 'get', '/api/auth/me').expect(200);
         expect([me.body.user.id, me.headers['set-cookie']]).toEqual([w.ben.id, undefined]);
         expect(everything()).toEqual(before);
