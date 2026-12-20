@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, RenderResult, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, Mock, vi } from 'vitest';
 import { InlineCameraViewfinder } from '../../src/components/InlineCameraViewfinder.tsx';
 import { proxyPictureSize, savedPictureSize, verticalCrop } from '../../src/utils/pictureShape.ts';
+import { fakeCamera, FakeRecorder, FakeStream, FakeTrack, lengthsOf, videoFile } from './cameraRecorder.ts';
 
 afterEach(() => {
   cleanup();
@@ -43,35 +44,19 @@ describe('the upright 9:16 part of a camera picture', () => {
 });
 
 describe('recording in the app', () => {
-  const track = (kind: string) => Object.assign(new EventTarget(), { kind, stop: vi.fn(), applyConstraints: vi.fn().mockResolvedValue(undefined) });
-  const stream = (withSound: boolean) => {
-    const audio = withSound ? [track('audio')] : [];
-    const video = [track('video')];
-    return { getTracks: () => [...video, ...audio], getAudioTracks: () => audio, getVideoTracks: () => video };
-  };
+  const stream = fakeCamera;
   const getUserMedia = vi.fn();
+  let camera = stream(true);
   let drawn: { src: unknown; box: number[]; canvas: number[]; mirrored: boolean }[] = [];
-  let canvasTrack = track('video');
-  class FakeRecorder {
-    static isTypeSupported = () => true;
-    static made: { source: unknown; options?: MediaRecorderOptions }[] = [];
-    static gives = 'clip';
-    constructor(source: unknown, options?: MediaRecorderOptions) {
-      FakeRecorder.made.push({ source, options });
-    }
-    state = 'inactive';
-    mimeType = 'video/mp4;codecs=avc1.42001f,mp4a.40.2';
-    ondataavailable?: (e: { data: Blob }) => void;
-    onstop?: () => void;
-    start() {
-      this.state = 'recording';
-    }
-    stop() {
-      this.state = 'inactive';
-      this.ondataavailable?.({ data: new Blob([FakeRecorder.gives]) });
-      this.onstop?.();
-    }
-  }
+  let canvasTrack = new FakeTrack('video');
+  /** What was handed over. It takes a moment, because the file is looked at first. */
+  const handedOver = async (onCapture: Mock) => {
+    await waitFor(() => expect(onCapture).toHaveBeenCalled());
+    expect(onCapture).toHaveBeenCalledOnce();
+    return onCapture.mock.calls[0][0];
+  };
+  /** The file that was made for it. */
+  const fileOf = () => vi.mocked(URL.createObjectURL).mock.calls.at(-1)![0] as Blob;
 
   beforeEach(() => {
     getUserMedia.mockReset();
@@ -81,20 +66,11 @@ describe('recording in the app', () => {
     Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia }, configurable: true });
     Object.defineProperty(HTMLMediaElement.prototype, 'srcObject', { value: null, writable: true, configurable: true });
     URL.createObjectURL = vi.fn(() => 'blob:http://localhost/clip');
-    FakeRecorder.made = [];
-    FakeRecorder.gives = 'clip';
+    FakeRecorder.reset();
     vi.stubGlobal('MediaRecorder', FakeRecorder);
-    vi.stubGlobal(
-      'MediaStream',
-      class {
-        constructor(public tracks: { kind: string }[]) {}
-        getTracks = () => this.tracks;
-        getAudioTracks = () => this.tracks.filter((t) => t.kind === 'audio');
-        getVideoTracks = () => this.tracks.filter((t) => t.kind === 'video');
-      }
-    );
+    vi.stubGlobal('MediaStream', FakeStream);
     drawn = [];
-    canvasTrack = track('video');
+    canvasTrack = new FakeTrack('video');
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement) {
       let [x, sideways] = [0, 1];
       return {
@@ -198,9 +174,8 @@ describe('recording in the app', () => {
     laterBy(3000);
     tap('Stop recording');
 
-    expect(onCapture).toHaveBeenCalledWith(expect.objectContaining({ kind: 'video' }));
-    const file = vi.mocked(URL.createObjectURL).mock.calls.at(-1)![0] as Blob;
-    expect(file.type).toBe('video/mp4');
+    expect(await handedOver(onCapture)).toMatchObject({ kind: 'video' });
+    expect(fileOf().type).toBe('video/mp4');
   });
 
   it('tells its parent why there is no camera instead of showing an empty box', async () => {
@@ -252,8 +227,9 @@ describe('recording in the app', () => {
     const { container } = render(viewfinder({ onCapture }));
     await pictureArrives(container);
     tap('Record video');
+    laterBy(2000);
     setHidden(true);
-    expect(onCapture).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'video' }));
+    expect(await handedOver(onCapture)).toMatchObject({ kind: 'video', durationSec: 2 });
   });
 
   it('takes the upright middle out of a sideways photo, at its full height', async () => {
@@ -373,7 +349,7 @@ describe('recording in the app', () => {
       }
       laterBy(2000);
       tap('Stop recording');
-      expect(cancelled).toHaveBeenCalledWith(7);
+      await waitFor(() => expect(cancelled).toHaveBeenCalledWith(7));
       expect(canvasTrack.stop).toHaveBeenCalled();
     } finally {
       Reflect.deleteProperty(HTMLVideoElement.prototype, 'requestVideoFrameCallback');
@@ -402,10 +378,11 @@ describe('recording in the app', () => {
       expect(screen.getByText('0:29 / 0:30')).toBeInTheDocument();
       expect(onCapture).not.toHaveBeenCalled();
       act(() => void vi.advanceTimersByTime(1000));
-      expect(onCapture).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'video', durationSec: 30 }));
+      expect(FakeRecorder.made[0].state).toBe('inactive');
     } finally {
       vi.useRealTimers();
     }
+    expect(await handedOver(onCapture)).toMatchObject({ kind: 'video', durationSec: 30 });
   });
 
   it('asks a sideways camera for more detail, because only its middle is kept', async () => {
@@ -429,9 +406,335 @@ describe('recording in the app', () => {
     const { container } = render(viewfinder({ onCapture }));
     await pictureArrives(container, 720, 1280);
     tap('Record video');
+    laterBy(2000);
     turnPicture(container.querySelector('video')!, 1280, 720);
     fireEvent(container.querySelector('video')!, new Event('resize'));
-    expect(onCapture).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'video' }));
+    expect(await handedOver(onCapture)).toMatchObject({ kind: 'video' });
+  });
+
+  it.each([
+    [
+      'the phone was turned',
+      'The recording ended when the phone was turned.',
+      (container: HTMLElement) => {
+        turnPicture(container.querySelector('video')!, 1280, 720);
+        fireEvent(container.querySelector('video')!, new Event('resize'));
+      },
+    ],
+    ['the person left bits', 'The recording ended when you left bits.', () => setHidden(true)],
+    ['the camera was taken away', 'The recording ended because the camera stopped.', () => camera.getVideoTracks()[0].end()],
+    ['a call has the camera', 'The recording ended because the camera stopped.', () => camera.getVideoTracks()[0].mute()],
+    ['the headset was unplugged', 'The recording ended because the microphone stopped.', () => camera.getAudioTracks()[0].end()],
+    ['a call has the microphone', 'The recording ended because the microphone stopped.', () => camera.getAudioTracks()[0].mute()],
+    ['the recorder gave up', 'The recording ended by itself.', () => void FakeRecorder.made[0].fail()],
+  ])('keeps what was recorded and says why it ended early: %s', async (_, reason, ends) => {
+    camera = stream(true);
+    getUserMedia.mockResolvedValue(camera);
+    const onCapture = vi.fn();
+    const { container } = render(viewfinder({ onCapture }));
+    await pictureArrives(container, 720, 1280);
+    tap('Record video');
+    laterBy(3000);
+    act(() => ends(container));
+    expect(await handedOver(onCapture)).toMatchObject({
+      kind: 'video', videoUrl: 'blob:http://localhost/clip', durationSec: 3, endedBecause: reason, silent: false,
+    });
+    const { picture, sound } = await lengthsOf(fileOf());
+    expect(picture).toBeCloseTo(3, 1);
+    expect(sound).toBeCloseTo(3, 1);
+  });
+
+  it('a redrawn recording ends too when the camera or the microphone is lost', async () => {
+    for (const kind of ['video', 'audio']) {
+      camera = stream(true);
+      getUserMedia.mockResolvedValue(camera);
+      const onCapture = vi.fn();
+      const { container, unmount } = render(viewfinder({ onCapture }));
+      await pictureArrives(container, 1280, 720);
+      tap('Record video');
+      laterBy(3000);
+      act(() => camera.getTracks().find((t) => t.kind === kind)!.end());
+      expect((await handedOver(onCapture)).endedBecause).toMatch(kind === 'video' ? /the camera stopped/ : /the microphone stopped/);
+      unmount();
+    }
+  });
+
+  it('goes on when a phone only mutes the microphone for a moment', async () => {
+    camera = stream(true);
+    getUserMedia.mockResolvedValue(camera);
+    const onCapture = vi.fn();
+    const { container } = render(viewfinder({ onCapture }));
+    await pictureArrives(container);
+    tap('Record video');
+    const [microphone] = camera.getAudioTracks();
+    act(() => microphone.mute());
+    await act(() => new Promise((done) => setTimeout(done, 200)));
+    act(() => microphone.mute(false));
+    await act(() => new Promise((done) => setTimeout(done, 500)));
+    expect(FakeRecorder.made[0].state).toBe('recording');
+    laterBy(3000);
+    tap('Stop recording');
+    expect((await handedOver(onCapture)).endedBecause).toBeUndefined();
+  });
+
+  it('ends also when the recorder fails without another word, and can be used again', async () => {
+    getUserMedia.mockResolvedValue(stream(true));
+    const { container } = render(viewfinder());
+    await pictureArrives(container);
+    tap('Record video');
+    laterBy(3000);
+    act(() => void FakeRecorder.made[0].fail('says no more'));
+    expect(await screen.findByText(/Nothing was recorded/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Record video' })).toBeEnabled();
+  });
+
+  it('keeps the video when the browser never says that it has stopped', async () => {
+    getUserMedia.mockResolvedValue(stream(true));
+    FakeRecorder.neverStops = true;
+    const onCapture = vi.fn();
+    const { container } = render(viewfinder({ onCapture }));
+    await pictureArrives(container);
+    tap('Record video');
+    laterBy(3000);
+    const later = vi.spyOn(window, 'setTimeout');
+    tap('Stop recording');
+    await act(() => new Promise((done) => setTimeout(done, 200)));
+    expect(onCapture).not.toHaveBeenCalled();
+    const [giveUp] = later.mock.calls.find(([, ms]) => ms === 5000)!;
+    await act(async () => (giveUp as () => void)());
+    expect(await handedOver(onCapture)).toMatchObject({ durationSec: 3 });
+  });
+
+  describe('what the browser does not notice', () => {
+    const record = async (loses: (camera: FakeStream) => void) => {
+      camera = stream(true);
+      getUserMedia.mockResolvedValue(camera);
+      const onCapture = vi.fn();
+      const { container } = render(viewfinder({ onCapture }));
+      await pictureArrives(container);
+      tap('Record video');
+      laterBy(1500);
+      loses(camera);
+      laterBy(2500);
+      tap('Stop recording');
+      return handedOver(onCapture);
+    };
+    it.each([
+      ['sound', 'The sound stopped early, so the video ends there.', (c: FakeStream) => c.getAudioTracks()[0].gone()],
+      ['picture', 'The picture stopped early, so the video ends there.', (c: FakeStream) => c.getVideoTracks()[0].gone()],
+    ])('shows in the file: the %s stops, and the video is never longer than both', async (_, says, loses) => {
+      const video = await record(loses);
+      expect(video).toMatchObject({ endedBecause: says, silent: false, durationSec: 2 });
+      const { picture, sound } = await lengthsOf(fileOf());
+      expect(Math.abs(picture! - sound!)).toBeLessThanOrEqual(0.2);
+      expect(picture).toBeLessThan(1.7);
+    });
+
+    it('a microphone that never gave anything', async () => {
+      const made = await videoFile(4, 0);
+      const video = await record(() => (FakeRecorder.gives = made));
+      expect(video).toMatchObject({ silent: true, durationSec: 4, endedBecause: 'The microphone gave no sound, so this video has none.' });
+    });
+
+    it('a sound that comes late', async () => {
+      const made = await videoFile(4, 4, 1);
+      const video = await record(() => (FakeRecorder.gives = made));
+      expect(video).toMatchObject({ silent: false, endedBecause: 'The beginning of this video has no sound.' });
+    });
+
+    it('a file that is no video', async () => {
+      getUserMedia.mockResolvedValue(stream(true));
+      FakeRecorder.gives = 'broken';
+      const onCapture = vi.fn();
+      const { container } = render(viewfinder({ onCapture }));
+      await pictureArrives(container);
+      tap('Record video');
+      laterBy(3000);
+      tap('Stop recording');
+      expect(await screen.findByText("The recording didn't turn out. Please try again.")).toBeInTheDocument();
+      expect(onCapture).not.toHaveBeenCalled();
+      expect(screen.getByRole('button', { name: 'Record video' })).toBeEnabled();
+    });
+  });
+
+  it.each([
+    ['unplugged', (m: FakeTrack) => m.end()],
+    ['muted by the phone', (m: FakeTrack) => m.mute()],
+  ])('says that there will be no sound when the microphone is %s before the recording, and records without it', async (_, loses) => {
+    camera = stream(true);
+    getUserMedia.mockResolvedValue(camera);
+    const onCapture = vi.fn();
+    const { container } = render(viewfinder({ onCapture }));
+    await pictureArrives(container);
+    act(() => loses(camera.getAudioTracks()[0]));
+    expect(screen.getByText(/Microphone is off. No sound in this video/)).toBeInTheDocument();
+    tap('Record video');
+    expect(FakeRecorder.made[0].source.getAudioTracks()).toEqual([]);
+    await act(() => new Promise((done) => setTimeout(done, 600)));
+    laterBy(3000);
+    tap('Stop recording');
+    expect(await handedOver(onCapture)).toMatchObject({ silent: true, endedBecause: undefined });
+  });
+
+  it('has sound again when the phone gives the microphone back before the recording', async () => {
+    camera = stream(true);
+    getUserMedia.mockResolvedValue(camera);
+    const { container } = render(viewfinder());
+    await pictureArrives(container);
+    act(() => camera.getAudioTracks()[0].mute());
+    act(() => camera.getAudioTracks()[0].mute(false));
+    expect(screen.queryByText(/Microphone is off/)).toBeNull();
+    tap('Record video');
+    expect(FakeRecorder.made[0].source.getAudioTracks()).toHaveLength(1);
+  });
+
+  it('keeps the camera from being left or used while the file is looked at, and forgets it when the sheet is closed', async () => {
+    getUserMedia.mockResolvedValue(stream(true));
+    FakeRecorder.takes = 100;
+    const [onCapture, onRecordingChange] = [vi.fn(), vi.fn()];
+    const { container, unmount } = render(viewfinder({ onCapture, onRecordingChange, onUpload: vi.fn() }));
+    await pictureArrives(container);
+    tap('Record video');
+    laterBy(3000);
+    tap('Stop recording');
+    expect(onRecordingChange).toHaveBeenLastCalledWith(true);
+    expect(screen.getByText('One moment…')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Flip camera' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Record video' })).toBeDisabled();
+    unmount();
+    await act(() => new Promise((done) => setTimeout(done, 400)));
+    expect(onCapture).not.toHaveBeenCalled();
+  });
+
+  it('gives no reason when the person ended it', async () => {
+    getUserMedia.mockResolvedValue(stream(true));
+    const onCapture = vi.fn();
+    const { container } = render(viewfinder({ onCapture }));
+    await pictureArrives(container);
+    tap('Record video');
+    laterBy(3000);
+    tap('Stop recording');
+    expect((await handedOver(onCapture)).endedBecause).toBeUndefined();
+  });
+
+  it.each([
+    [true, false],
+    [false, true],
+  ])('knows whether the video has no sound: microphone %s', async (withSound, silent) => {
+    getUserMedia.mockImplementation(async (c: MediaStreamConstraints) => {
+      if (c.audio && !withSound) throw new DOMException('denied', 'NotAllowedError');
+      return stream(withSound);
+    });
+    const onCapture = vi.fn();
+    const { container } = render(viewfinder({ onCapture }));
+    await pictureArrives(container);
+    tap('Record video');
+    laterBy(3000);
+    tap('Stop recording');
+    expect(await handedOver(onCapture)).toMatchObject({ silent, endedBecause: undefined });
+  });
+
+  it('gives every photo and the first picture of every video the mark of bits, or the server takes neither', async () => {
+    getUserMedia.mockImplementation(async () => stream(true));
+    const onCapture = vi.fn();
+    const photo = render(viewfinder({ mode: 'photo', onCapture }));
+    await pictureArrives(photo.container);
+    tap('Snap photo');
+    photo.unmount();
+    const video = render(viewfinder({ onCapture }));
+    await pictureArrives(video.container);
+    tap('Record video');
+    laterBy(3000);
+    tap('Stop recording');
+
+    await waitFor(() => expect(onCapture).toHaveBeenCalledTimes(2));
+    for (const [{ mediaUrl }] of onCapture.mock.calls) {
+      expect(mediaUrl).toMatch(/^data:image\/jpeg;base64,/);
+      expect(atob(mediaUrl.split(',')[1])).toContain('source=bits_inline');
+    }
+  });
+
+  describe('a camera that was refused or is busy', () => {
+    const refused = () => new DOMException('denied', 'NotAllowedError');
+    const tryAgain = () => screen.getByRole('button', { name: 'Try again' });
+    afterEach(() => Reflect.deleteProperty(navigator, 'permissions'));
+
+    it.each([
+      ['refused', refused()],
+      ['busy', new DOMException('busy', 'NotReadableError')],
+    ])('can be tried again: %s', async (_, problem) => {
+      getUserMedia.mockRejectedValue(problem);
+      const { container } = render(viewfinder());
+      fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+      await act(async () => {});
+      expect(tryAgain()).toBeInTheDocument(); // still no
+
+      const camera = stream(true);
+      getUserMedia.mockReset().mockResolvedValue(camera);
+      await waitFor(() => expect(tryAgain()).toHaveAttribute('aria-busy', 'false'));
+      fireEvent.click(tryAgain());
+      await waitFor(() => expect(container.querySelector('video')).not.toBeNull());
+      await pictureArrives(container);
+      expect(getUserMedia).toHaveBeenCalledOnce(); // the person is asked once, not twice
+      expect(container.querySelector('video')!.srcObject).toBe(camera);
+      expect(screen.getByRole('button', { name: 'Record video' })).toBeEnabled();
+    });
+
+    it('opens by itself once the person has allowed it', async () => {
+      const permission = { state: 'denied', onchange: null as null | (() => void) };
+      Object.defineProperty(navigator, 'permissions', { value: { query: async () => permission }, configurable: true });
+      getUserMedia.mockRejectedValue(refused());
+      const { container } = render(viewfinder());
+      await screen.findByText(/Allow it in your browser settings/);
+      await waitFor(() => expect(permission.onchange).not.toBeNull());
+
+      getUserMedia.mockReset().mockResolvedValue(stream(true));
+      permission.state = 'prompt';
+      await act(async () => permission.onchange!());
+      expect(getUserMedia).not.toHaveBeenCalled(); // that would ask the person out of nowhere
+      permission.state = 'granted';
+      await act(async () => permission.onchange!());
+      await pictureArrives(container);
+      expect(screen.queryByText(/Allow it/)).toBeNull();
+    });
+
+    it.each([
+      ['left', (view: RenderResult) => view.unmount()],
+      ['put the phone away', () => setHidden(true)],
+      ['went on to photos', (view: RenderResult) => view.rerender(viewfinder({ mode: 'photo' }))],
+    ])('is let go when the person %s while it was tried again', async (_, goes) => {
+      getUserMedia.mockRejectedValue(refused());
+      const view = render(viewfinder());
+      const button = await screen.findByRole('button', { name: 'Try again' });
+      const late = stream(true);
+      let open = (_: unknown) => {};
+      getUserMedia.mockReturnValueOnce(new Promise((resolve) => (open = resolve)));
+      fireEvent.click(button);
+      act(() => goes(view));
+      await act(async () => open(late));
+      late.getTracks().forEach((t) => expect(t.stop).toHaveBeenCalled());
+    });
+
+    it('is asked for once when the answer to the question changes the permission too', async () => {
+      const permission = { state: 'prompt', onchange: null as null | (() => void) };
+      Object.defineProperty(navigator, 'permissions', { value: { query: async () => permission }, configurable: true });
+      getUserMedia.mockRejectedValue(refused());
+      render(viewfinder());
+      const button = await screen.findByRole('button', { name: 'Try again' });
+      await waitFor(() => expect(permission.onchange).not.toBeNull());
+      getUserMedia.mockReset().mockReturnValue(new Promise(() => {}));
+      fireEvent.click(button);
+      permission.state = 'granted';
+      await act(async () => permission.onchange!());
+      expect(getUserMedia).toHaveBeenCalledOnce();
+    });
+
+    it('is not offered again where there can be none', async () => {
+      Object.defineProperty(window, 'isSecureContext', { value: false, configurable: true });
+      render(viewfinder());
+      await screen.findByText(/can't open inside bits/);
+      expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    });
   });
 
   it('keeps the longest video well under the size the server takes', async () => {
@@ -460,7 +763,7 @@ describe('recording in the app', () => {
 
     laterBy(2000);
     tap('Stop recording');
-    expect(onRecordingChange).toHaveBeenLastCalledWith(false);
+    await waitFor(() => expect(onRecordingChange).toHaveBeenLastCalledWith(false));
   });
 
   it('offers an upload beside the shutter, and also when there is no camera', async () => {
@@ -526,7 +829,7 @@ describe('recording in the app', () => {
     expect(onCapture).not.toHaveBeenCalled();
     laterBy(2000);
     tap('Stop recording');
-    expect(onCapture).toHaveBeenCalledOnce();
+    await handedOver(onCapture);
   });
 
   it('says so and stays ready when the phone delivered an empty recording', async () => {
@@ -538,8 +841,8 @@ describe('recording in the app', () => {
     tap('Record video');
     laterBy(2000);
     tap('Stop recording');
+    expect(await screen.findByText(/Nothing was recorded/)).toBeInTheDocument();
     expect(onCapture).not.toHaveBeenCalled();
-    expect(screen.getByText(/Nothing was recorded/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Record video' })).toBeEnabled();
   });
 });

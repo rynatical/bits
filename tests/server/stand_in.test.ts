@@ -39,7 +39,7 @@ const real: Side = {
     if (body instanceof Uint8Array) req.set('Content-Type', 'image/jpeg');
     const res = await (body ? req.send(body) : req);
     await aMoment();
-    return { status: res.status, body: res.body };
+    return { status: res.status, body: Buffer.isBuffer(res.body) ? 'a file' : res.body };
   },
 };
 const standIn: Side = {
@@ -63,7 +63,9 @@ async function friendsShare() {
   await world.call(kim, 'put', '/api/profile/avatar').set('Content-Type', 'image/jpeg').send(jpeg()).expect(200);
   const up = (kind: keyof typeof FILES) => world.upload(kim, kind);
   const made = async (id: Promise<string>) => (await aMoment(), await id);
-  const photo = await made(world.post(kim, { type: 'photo', mediaKey: await up('photo'), proxyDataUrl: PROXY, caption: 'Low tide' }));
+  const file = await up('photo');
+  const theirs = await world.upload(stranger, 'photo');
+  const photo = await made(world.post(kim, { type: 'photo', mediaKey: file, proxyDataUrl: PROXY, caption: 'Low tide' }));
   const clip = await made(
     world.post(kim, { type: 'video', mediaKey: await up('photo'), videoKey: await up('video'), durationSec: 4, caption: 'Waves' })
   );
@@ -83,7 +85,8 @@ async function friendsShare() {
   const toCleo = await made(world.comment(kim, photo, { type: 'text', text: 'To her', replyToCommentId: cleos }));
   const toKim = await made(world.comment(kim, photo, { type: 'text', text: 'To myself', replyToCommentId: toCleo }));
   world.srv.db.prepare('DELETE FROM notifications').run();
-  real.ids = { sam: sam.id, kim: kim.id, photo, clip, voice, thought, hidden, hello, answer, spoken, moving, toCleo, toKim };
+  const noFile = `${'0'.repeat(32)}.jpg`;
+  real.ids = { sam: sam.id, kim: kim.id, file, theirs, noFile, photo, clip, voice, thought, hidden, hello, answer, spoken, moving, toCleo, toKim };
 
   resetServer();
   server.circle = [{ ...person('kim', 'Kim'), avatarUrl: '/media/kim.jpg' }];
@@ -108,7 +111,9 @@ async function friendsShare() {
   standIn.ids = {
     sam: 'sam', kim: 'kim', photo: 'p1', clip: 'p2', voice: 'p3', thought: 'p4', hidden: 'p9',
     hello: 'c1', answer: 'c3', spoken: 'c4', moving: 'c5', toCleo: 'c7', toKim: 'c9',
+    file: 'p.jpg', theirs: 'd.jpg', noFile: 'x.jpg',
   };
+  server.files = { '/media/d.jpg': 'not yours', '/media/x.jpg': 'gone' };
 }
 
 async function promptStarts() {
@@ -226,6 +231,7 @@ const script: Array<Question | (() => Promise<void>)> = [
   q('GET /api/feed?author=somebody'),
   ...['photo', 'clip', 'voice', 'thought', 'hidden'].map((id) => q(`GET /api/posts/{${id}}`)),
   q('GET /api/posts/nothing'),
+  ...['file', 'theirs', 'noFile'].map((id) => q(`GET /media/{${id}}`)),
   q('GET /api/posts/{photo}/comments'),
   q('GET /api/posts/{clip}/comments'),
   q('GET /api/posts/{hidden}/comments'),

@@ -73,8 +73,14 @@ export function installFakePlayback() {
     audible: () => [...playing].filter((el) => !el.muted),
     /** Whether the browser refuses to start this one. */
     refuse: (_: HTMLVideoElement): boolean => false,
-    restore: () => Reflect.deleteProperty(HTMLMediaElement.prototype, 'paused'),
+    restore: () => {
+      Reflect.deleteProperty(HTMLMediaElement.prototype, 'paused');
+      Object.defineProperty(HTMLMediaElement.prototype, 'audioTracks', audioTracks);
+    },
   };
+  // jsdom has an empty list for everything, which would mean that nothing has any sound. Chrome has none at all.
+  const audioTracks = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'audioTracks')!;
+  Object.defineProperty(HTMLMediaElement.prototype, 'audioTracks', { configurable: true, value: undefined });
   Object.defineProperty(HTMLMediaElement.prototype, 'paused', {
     configurable: true,
     get(this: HTMLMediaElement) {

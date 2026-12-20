@@ -1,8 +1,10 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Loader2, Pause, Play, Volume2, VolumeX } from 'lucide-react';
+import { MediaTrouble, useMediaFile } from '../utils/mediaFile';
 import { pictureFit, PictureFit, PictureSize } from '../utils/pictureShape';
 import { playSoftTap } from '../utils/sound';
 import type { BitVideo } from '../utils/useBitVideo';
+import { MediaNotice } from './MediaNotice';
 
 interface FullScreenMediaProps {
   /** The photo, or the poster frame of a video. */
@@ -13,9 +15,13 @@ interface FullScreenMediaProps {
   video?: BitVideo;
   /** CSS filter chosen in the studio. */
   filter?: string;
-  /** Only the card on screen shows that it is still loading. */
+  /** Only the card on screen shows that it is still loading, or why it can't be shown. */
   active?: boolean;
   onPictureClick?: (e: React.MouseEvent) => void;
+  /** Told why there is nothing to see, and null once there is. Must not change between renders. */
+  onTrouble?: (trouble: MediaTrouble | null) => void;
+  /** Something is being read on top of it */
+  covered?: boolean;
   /** Placed over the picture itself: `top: 50%` is the middle of the picture, not of the card. */
   children?: React.ReactNode | ((fit: PictureFit) => React.ReactNode);
 }
@@ -39,34 +45,41 @@ export const FullScreenMedia: React.FC<FullScreenMediaProps> = ({
   filter,
   active = true,
   onPictureClick,
+  onTrouble,
+  covered = false,
   children,
 }) => {
   const photoRef = useRef<HTMLImageElement>(null);
   const [photoSize, setPhotoSize] = useState<PictureSize | null>(null);
-  const [photoFailed, setPhotoFailed] = useState(false);
   const [slow, setSlow] = useState(false);
+  const hasVideo = Boolean(video?.hasVideo);
+  const photo = useMediaFile(photoUrl, { expected: active && !hasVideo && !photoSize });
 
   // A photo the browser already has is shown at once, without a fade
   useLayoutEffect(() => {
     const img = photoRef.current;
     setPhotoSize(img?.complete ? sizeOf(img) : null);
-    setPhotoFailed(false);
   }, [photoUrl]);
 
-  const hasVideo = Boolean(video?.hasVideo);
-  const loaded = Boolean(photoSize) || photoFailed || Boolean(video?.size) || Boolean(video?.failed);
+  // A video may well do without its first picture, but not the other way round
+  const trouble = hasVideo ? video!.trouble : photo.trouble;
+  const loading = active && !trouble && (hasVideo ? video!.loading : !photoSize);
+  const somethingToSee = Boolean(photoSize ?? video?.size);
+
+  useEffect(() => onTrouble?.(trouble), [onTrouble, trouble]);
 
   useEffect(() => {
     setSlow(false);
-    if (loaded || !active) return;
-    const t = window.setTimeout(() => setSlow(true), 220);
+    if (!loading) return;
+    const t = window.setTimeout(() => setSlow(true), somethingToSee ? 1000 : 220);
     return () => window.clearTimeout(t);
-  }, [loaded, active]);
+  }, [loading, somethingToSee]);
 
   const size = video?.size ?? photoSize;
   const fit = size ? pictureFit(size) : 'full-height';
   const aspectRatio = size ? `${size.width} / ${size.height}` : undefined;
-  const backdropUrl = proxyUrl ?? photoUrl;
+  // The photo itself would come in strip by strip, so it waits until all of it is here
+  const backdropUrl = proxyUrl ?? (photoSize ? photoUrl : undefined);
   const fullWidth = fit === 'full-width';
 
   return (
@@ -77,10 +90,7 @@ export const FullScreenMedia: React.FC<FullScreenMediaProps> = ({
           alt=""
           aria-hidden="true"
           draggable={false}
-          // The photo itself would come in strip by strip
-          className={`absolute inset-0 w-full h-full object-cover scale-125 blur-2xl brightness-70 ${
-            proxyUrl || photoSize ? '' : 'opacity-0'
-          }`}
+          className="absolute inset-0 w-full h-full object-cover scale-125 blur-2xl brightness-70"
         />
       )}
 
@@ -98,13 +108,17 @@ export const FullScreenMedia: React.FC<FullScreenMediaProps> = ({
         >
           {photoUrl && (
             <img
+              key={photo.round}
               ref={photoRef}
               src={photoUrl}
               alt={alt}
               decoding="async"
               draggable={false}
-              onLoad={(e) => setPhotoSize(sizeOf(e.currentTarget))}
-              onError={() => setPhotoFailed(true)}
+              onLoad={(e) => {
+                setPhotoSize(sizeOf(e.currentTarget));
+                photo.loaded();
+              }}
+              onError={() => photo.failed()}
               className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-200 ${
                 photoSize ? 'opacity-100' : 'opacity-0'
               }`}
@@ -122,7 +136,15 @@ export const FullScreenMedia: React.FC<FullScreenMediaProps> = ({
         {size && (typeof children === 'function' ? children(fit) : children)}
       </div>
 
-      {!loaded && slow && (
+      {active && trouble && !covered && (
+        <MediaNotice
+          kind={hasVideo ? 'video' : 'photo'}
+          trouble={trouble}
+          onTry={hasVideo ? video!.tryAgain : photo.tryAgain}
+        />
+      )}
+
+      {loading && slow && (
         <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
           <span className="px-3 py-1.5 rounded-full bg-black/55 backdrop-blur-md text-white/90 text-[11.5px] font-medium inline-flex items-center gap-1.5">
             <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--warm-accent-dark)]" />
@@ -136,13 +158,6 @@ export const FullScreenMedia: React.FC<FullScreenMediaProps> = ({
 
 /** Big play button, shown only while the video on screen stands still. */
 export const StoppedVideoButton: React.FC<{ video: BitVideo }> = ({ video }) => {
-  if (video.failed) {
-    return (
-      <p className="relative z-10 mx-auto px-4 py-2 rounded-full bg-black/55 backdrop-blur-md text-white text-[12.5px] font-medium">
-        This video can&apos;t play on this phone
-      </p>
-    );
-  }
   if (!video.stopped) return null;
   return (
     <button
@@ -160,12 +175,20 @@ export const StoppedVideoButton: React.FC<{ video: BitVideo }> = ({ video }) => 
   );
 };
 
-/** Pause, real position and sound: the same row wherever a video is shown full screen. */
+/**
+ * Pause, real position and sound: the same row wherever a video is shown full screen. Without a video that can
+ * play there is nothing to control, but the room stays, so nothing around it moves.
+ */
 export const VideoControls: React.FC<{ video: BitVideo }> = ({ video }) => {
   const round =
     'tap-area w-7 h-7 rounded-full bg-white/18 backdrop-blur-md text-white flex items-center justify-center shrink-0 cursor-pointer';
   return (
-    <div className="flex items-center gap-2 pt-0.5" onClick={(e) => e.stopPropagation()}>
+    <div
+      // Keeps its room, so the words don't jump when the video comes. A low screen has none to spare.
+      className={`flex items-center gap-2 pt-0.5 ${video.failed ? '[@media(max-height:480px)]:hidden' : ''}`}
+      style={{ visibility: video.failed ? 'hidden' : undefined }}
+      onClick={(e) => e.stopPropagation()}
+    >
       <button
         type="button"
         onClick={() => {
@@ -188,17 +211,24 @@ export const VideoControls: React.FC<{ video: BitVideo }> = ({ video }) => {
           style={{ width: `${video.progress * 100}%` }}
         />
       </div>
-      <button
-        type="button"
-        onClick={() => {
-          playSoftTap();
-          video.toggleSound();
-        }}
-        aria-label={video.soundOn ? 'Turn sound off' : 'Turn sound on'}
-        className={round}
-      >
-        {video.soundOn ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-      </button>
+      {video.silent ? (
+        <span className="h-7 shrink-0 flex items-center gap-1 text-[11.5px] font-medium text-white/95 [text-shadow:0_1px_4px_rgb(0_0_0/0.6)]">
+          <VolumeX className="w-3.5 h-3.5" aria-hidden />
+          No sound
+        </span>
+      ) : (
+        <button
+          type="button"
+          onClick={() => {
+            playSoftTap();
+            video.toggleSound();
+          }}
+          aria-label={video.soundOn ? 'Turn sound off' : 'Turn sound on'}
+          className={round}
+        >
+          {video.soundOn ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+        </button>
+      )}
     </div>
   );
 };

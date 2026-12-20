@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useState } from 'react';
 import { motion, useIsPresent } from 'framer-motion';
 import {
   ChevronDown,
@@ -11,8 +11,11 @@ import {
 import { FeedPost, Friend } from '../types';
 import { formatAudioTime, HeroAudioPlayer } from './AudioBubble';
 import { Avatar } from './Avatar';
+import { Caption } from './Caption';
+import { isVideoFile, useFramedMedia } from './framedMedia';
 import { FullScreenMedia, StoppedVideoButton, VideoControls } from './FullScreenMedia';
 import { SaveButton } from './SaveButton';
+import type { MediaTrouble } from '../utils/mediaFile';
 import { playSoftTap } from '../utils/sound';
 import { useBitVideo } from '../utils/useBitVideo';
 
@@ -33,19 +36,15 @@ interface FeedCardProps {
   onShowToast: (message: string) => void;
 }
 
-/** The clip on top plays and pauses with the main one, always without sound. */
-const SecondLayerClip: React.FC<{ src: string; playing: boolean; filter?: string }> = ({
-  src,
-  playing,
-  filter,
-}) => {
-  const ref = useRef<HTMLVideoElement>(null);
-  useEffect(() => {
-    if (playing) ref.current?.play().catch(() => {});
-    else ref.current?.pause();
-  }, [playing]);
+/** A photo or clip on top. A clip plays and pauses with the main one, always without sound. */
+const SecondLayer: React.FC<{ url: string; playing: boolean; filter?: string }> = ({ url, playing, filter }) => {
+  const kind = isVideoFile(url) ? 'video' : 'photo';
+  const { picture, notice } = useFramedMedia({ url, kind, alt: 'Second layer', playing, filter });
   return (
-    <video ref={ref} src={src} muted loop playsInline style={{ filter }} className="w-full h-full object-cover" />
+    <>
+      {picture}
+      {notice}
+    </>
   );
 };
 
@@ -80,6 +79,9 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
     durationSec: post.durationSec,
   });
 
+  const [trouble, setTrouble] = useState<MediaTrouble | null>(null);
+  const [captionOpen, setCaptionOpen] = useState(false);
+
   if (!author) return null;
 
   const activePhotoSrc = post.mediaUrl;
@@ -91,7 +93,7 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
       ? `brightness(${1 + brightness / 100}) contrast(${1 + contrast / 100})`
       : undefined;
 
-  const ownMediaUrl = author.isYou ? activeVideoSrc ?? activePhotoSrc : undefined;
+  const ownMediaUrl = author.isYou && !trouble ? activeVideoSrc ?? activePhotoSrc : undefined;
 
   // GPU-composited translateY shift for bottom controls (zero layout reflow during 120Hz scroll! Fixes F8)
   const dockShiftClass = dockVisible ? '-translate-y-[64px]' : 'translate-y-0';
@@ -148,6 +150,8 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
               video={video}
               filter={mediaFilter}
               active={isActive}
+              onTrouble={setTrouble}
+              covered={captionOpen}
             >
               {(fit) => (
                 <>
@@ -158,20 +162,11 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
                         fit === 'full-width' ? 'top-3 right-3' : 'top-32 right-4'
                       }`}
                     >
-                      {/\.(?:mp4|mov|webm)(?:\?|$)/i.test(post.videoEdit.secondLayerUrl) ? (
-                        <SecondLayerClip
-                          src={post.videoEdit.secondLayerUrl}
-                          playing={video.playing}
-                          filter={mediaFilter}
-                        />
-                      ) : (
-                        <img
-                          src={post.videoEdit.secondLayerUrl}
-                          alt="Second layer"
-                          style={{ filter: mediaFilter }}
-                          className="w-full h-full object-cover"
-                        />
-                      )}
+                      <SecondLayer
+                        url={post.videoEdit.secondLayerUrl}
+                        playing={video.playing}
+                        filter={mediaFilter}
+                      />
                     </div>
                   )}
 
@@ -361,9 +356,7 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
           );
         })()}
 
-        {post.caption && (
-          <p className="text-[15.5px] leading-[1.38] text-white [text-shadow:0_1px_4px_rgb(0_0_0/0.6)]">{post.caption}</p>
-        )}
+        {post.caption && <Caption text={post.caption} isActive={isActiveCard} onOpen={setCaptionOpen} />}
 
         {isVideo && <VideoControls video={video} />}
 

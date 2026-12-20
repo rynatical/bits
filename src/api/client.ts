@@ -10,36 +10,49 @@ import {
   SignedInDevice,
   UpdateStatusInfo,
 } from '../types';
+import { heardFromServer, noAnswer } from '../utils/connection';
 import { getCurrentEndpoint } from '../utils/pushClient';
 
 export class BitsApiError extends Error {
   status: number;
   code?: string;
   reason?: string;
+  /** How long a busy server asks to be left alone */
+  retryAfterMs?: number;
   /** The message is the server's own, not something in front of it or this app. */
   fromBits: boolean;
-  constructor(message: string, status: number, code?: string, reason?: string, fromBits = false) {
+  constructor(
+    message: string,
+    status: number,
+    code?: string,
+    reason?: string,
+    retryAfterMs?: number,
+    fromBits = false
+  ) {
     super(message);
     this.status = status;
     this.code = code;
     this.reason = reason;
+    this.retryAfterMs = retryAfterMs;
     this.fromBits = fromBits;
   }
 }
 
 const WENT_WRONG = 'Something went wrong. Please try again.';
 const NO_CONNECTION = 'No connection. Check your internet and try again.';
+const NOT_REACHED = "bits can't be reached right now. Try again in a minute.";
+/** A phone by itself waits for minutes. Only for questions: what is being sent might arrive twice. */
+const LONGEST_SILENCE_MS = 20_000;
+
+const isFromBits = (res: Response) => res.headers.get('x-bits-app') === '1';
 
 /**
  * Reverse-proxy resilient JSON reader (GC Hub pattern):
  * Verifies X-Bits-App: 1 header so 502/503 HTML proxy error pages during restarts never crash JSON.parse.
  */
 async function readJson<T>(res: Response): Promise<T> {
-  const isBitsApp = res.headers.get('x-bits-app') === '1';
   const text = await res.text();
-  if (!isBitsApp && res.status >= 500) {
-    throw new BitsApiError("bits can't be reached right now. Try again in a minute.", res.status);
-  }
+  if (!isFromBits(res) && res.status >= 500) throw new BitsApiError(NOT_REACHED, res.status);
   let parsed: Record<string, unknown> = {};
   if (text) {
     try {
@@ -50,12 +63,13 @@ async function readJson<T>(res: Response): Promise<T> {
   }
   if (!res.ok) {
     // A plain 500 is a fault nobody planned for: its text is for the log, not for a person
-    const fromBits = isBitsApp && typeof parsed.error === 'string' && res.status !== 500;
+    const fromBits = isFromBits(res) && typeof parsed.error === 'string' && res.status !== 500;
     throw new BitsApiError(
       fromBits ? (parsed.error as string) : WENT_WRONG,
       res.status,
       typeof parsed.code === 'string' ? parsed.code : undefined,
       typeof parsed.reason === 'string' ? parsed.reason : undefined,
+      Number(res.headers.get('retry-after')) * 1000 || undefined,
       fromBits
     );
   }
@@ -101,12 +115,34 @@ async function fetchOnce<T>(
   if (init.background) {
     headers.set('X-Bits-Background', '1');
   }
+  return ask(url, { credentials: 'same-origin', ...init, headers }, readJson<T>);
+}
+
+async function ask<T>(url: string, init: RequestInit, read: (res: Response) => Promise<T>): Promise<T> {
+  const caller = init.signal;
+  if (caller?.aborted) throw new BitsApiError(NO_CONNECTION, 0);
+  const limit = init.method ? null : new AbortController();
+  let timedOut = false;
+  const onCallerAbort = () => limit?.abort();
+  if (limit && caller) caller.addEventListener('abort', onCallerAbort, { once: true });
+  const timer = limit
+    ? setTimeout(() => {
+        timedOut = true;
+        limit.abort();
+      }, LONGEST_SILENCE_MS)
+    : undefined;
   try {
-    const res = await fetch(url, { credentials: 'same-origin', ...init, headers });
-    return await readJson<T>(res);
+    const res = await fetch(url, { ...init, signal: limit ? limit.signal : caller });
+    if (isFromBits(res)) heardFromServer();
+    else noAnswer();
+    return await read(res);
   } catch (err) {
     if (err instanceof BitsApiError) throw err;
-    throw new BitsApiError(NO_CONNECTION, 0); // the request never got through
+    noAnswer();
+    throw new BitsApiError(timedOut ? NOT_REACHED : NO_CONNECTION, 0); // no answer ever came
+  } finally {
+    clearTimeout(timer);
+    if (limit && caller) caller.removeEventListener('abort', onCallerAbort);
   }
 }
 
@@ -129,6 +165,16 @@ async function signingOutOthers<T>(
   const done = await apiFetch<T>(url, { ...init, signal: init.signal, body: JSON.stringify(payload) });
   afterOthersSignedOut();
   return done;
+}
+
+/** A single byte is enough to know whether it is there. */
+const ONE_BYTE: RequestInit = { credentials: 'same-origin', cache: 'no-store', headers: { Range: 'bytes=0-0' } };
+
+async function readWhetherThere(res: Response): Promise<'there' | 'gone'> {
+  if (isFromBits(res) && res.ok) return 'there';
+  if (isFromBits(res) && [403, 404, 410].includes(res.status)) return 'gone';
+  await readJson(res);
+  throw new BitsApiError(NOT_REACHED, res.status); // something else answered, such as a wifi that wants a sign-in
 }
 
 /** Like apiFetch, but says how much has been sent: fetch cannot do that. */
@@ -357,6 +403,8 @@ export const bitsApi = {
       ? apiUpload<Uploaded>(url, JSON.stringify(body), onProgress, signal)
       : apiFetch<Uploaded>(url, { method: 'POST', body: JSON.stringify(body) });
   },
+  /** Whether the server still has a photo, video or recording for you. Rejects when it can't say. */
+  checkMedia: (url: string) => ask(url, ONE_BYTE, readWhetherThere),
   getComments: (postId: string) =>
     apiFetch<{ comments: Reply[] }>(`/api/posts/${encodeURIComponent(postId)}/comments`),
   addComment: (

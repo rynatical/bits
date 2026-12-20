@@ -1,9 +1,10 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { motion } from 'framer-motion';
 import { MessageSquareText, Play } from 'lucide-react';
 import { FeedPost } from '../types';
 import { playSoftTap } from '../utils/sound';
 import { AudioBubble, formatAudioTime } from './AudioBubble';
+import { useFramedMedia } from './framedMedia';
 
 interface TileProps {
   post: FeedPost;
@@ -13,46 +14,40 @@ interface TileProps {
 /** A photo or video in a profile. */
 export const PictureTile: React.FC<TileProps> = ({ post: p, onOpen }) => {
   const isVid = p.type === 'video' || p.type === 'video-reply';
+  const [noFirstPicture, setNoFirstPicture] = useState(false);
+  const url = noFirstPicture ? p.videoUrl : p.mediaUrl ?? p.videoUrl;
+  const { picture, notice, trouble } = useFramedMedia({ url, kind: isVid ? 'video' : 'photo', alt: p.caption ?? 'Bit' });
+  // The video may well be there when only its first picture is not
+  if (p.videoUrl && url !== p.videoUrl && (trouble === 'gone' || trouble === 'unusable')) setNoFirstPicture(true);
   return (
-    <motion.button
-      type="button"
-      whileTap={{ scale: 0.96 }}
-      onClick={() => {
-        playSoftTap();
-        onOpen?.(p);
-      }}
-      className="relative aspect-[4/5] rounded-[20px] overflow-hidden bg-[var(--bg-secondary)] border border-[var(--separator)] cursor-pointer protected-media text-left"
-    >
-      {p.mediaUrl ? (
-        <img
-          src={p.mediaUrl}
-          alt={p.caption ?? 'Bit'}
-          draggable={false}
-          className="w-full h-full object-cover"
-        />
-      ) : p.videoUrl ? (
-        <video
-          src={p.videoUrl}
-          muted
-          playsInline
-          preload="metadata"
-          className="w-full h-full object-cover"
-        />
-      ) : null}
-      <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent" />
-      {isVid && (
-        <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-black/55 backdrop-blur-md text-white text-[10px] font-semibold inline-flex items-center gap-0.5">
-          <Play className="w-2.5 h-2.5 fill-current" />
-          {p.durationSec !== undefined && formatAudioTime(p.durationSec)}
-        </span>
-      )}
-      <div className="absolute bottom-2 left-2.5 right-2.5">
-        <p className="text-[11px] font-medium text-white/80">{p.timestamp}</p>
-        {p.caption && (
-          <p className="text-[12px] text-white line-clamp-2 leading-snug mt-0.5">{p.caption}</p>
+    <div className="relative aspect-[4/5]">
+      <motion.button
+        type="button"
+        whileTap={{ scale: 0.96 }}
+        onClick={() => {
+          playSoftTap();
+          onOpen?.(p);
+        }}
+        className="absolute inset-0 w-full h-full rounded-[20px] overflow-hidden bg-[var(--bg-secondary)] border border-[var(--separator)] cursor-pointer protected-media text-left"
+      >
+        {picture}
+        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/55 via-40% to-transparent to-60%" />
+        {isVid && (
+          <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-black/55 backdrop-blur-md text-white text-[10px] font-semibold inline-flex items-center gap-0.5">
+            <Play className="w-2.5 h-2.5 fill-current" />
+            {p.durationSec !== undefined && formatAudioTime(p.durationSec)}
+          </span>
         )}
-      </div>
-    </motion.button>
+        <div className="absolute bottom-2 left-2.5 right-2.5">
+          <p className="text-[11px] font-medium text-white">{p.timestamp}</p>
+          {p.caption && (
+            <p className="text-[12px] text-white line-clamp-2 leading-snug mt-0.5">{p.caption}</p>
+          )}
+        </div>
+      </motion.button>
+      {/* Between the length of a video and the words */}
+      {notice && <div className="pointer-events-none absolute inset-x-0 top-7 bottom-14">{notice}</div>}
+    </div>
   );
 };
 

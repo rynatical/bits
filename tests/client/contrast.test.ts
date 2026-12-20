@@ -42,6 +42,15 @@ it.each(['foot', 'head'])('white words at the %s of a picture can be read even w
   }
 });
 
+it('the words on a picture in a profile can be read even when the picture is white, or missing in the light appearance', () => {
+  const tile = fs.readFileSync(new URL('../../src/components/ProfileTiles.tsx', import.meta.url), 'utf8').split('export const TalkTile')[0];
+  const [, dark, upTo] = tile.match(/bg-gradient-to-t from-black\/\d+ via-black\/(\d+) via-(\d+)%/) ?? [];
+  expect(Number(upTo)).toBeGreaterThanOrEqual(40); // the words are 58 px high in a tile of at least 174
+  const level = Math.round(255 * (1 - Number(dark) / 100)).toString(16).padStart(2, '0');
+  expect(contrast('#ffffff', `#${level.repeat(3)}`)).toBeGreaterThanOrEqual(4.5);
+  expect(tile).not.toMatch(/text-white\/\d/);
+});
+
 describe.each(['light', 'oled', 'carbon'])('text in the %s appearance', (surface) => {
   const c = colours(surface);
 

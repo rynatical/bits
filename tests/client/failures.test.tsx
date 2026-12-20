@@ -7,7 +7,7 @@ import { App } from '../../src/App.tsx';
 import { happens, installServer, server, talk, wait } from './appServer.ts';
 
 const TECHNICAL = /fetch|HTTP|\b[45]\d\d\b|JSON|server|undefined/i;
-const unreachable = () => screen.queryByText(/can't connect/i);
+const unreachable = () => screen.queryByText(/can't connect|has a problem/i);
 
 beforeAll(() => {
   vi.useFakeTimers();

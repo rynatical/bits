@@ -97,7 +97,7 @@ const PromptAnswerMedia: React.FC<{
       <div className="pointer-events-none absolute inset-0 flex items-center justify-center [&>*]:pointer-events-auto">
         <StoppedVideoButton video={video} />
       </div>
-      {videoUrl && (
+      {videoUrl && !video.failed && (
         <button
           type="button"
           onClick={() => {
