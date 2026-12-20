@@ -103,7 +103,7 @@ export const RefreshTitle: React.FC<{
   className?: string;
 }> = ({ refresh, children, as: Heading = 'h2', className }) => (
   <Heading className={className}>
-    <button type="button" title="Refresh" onClick={refresh.refresh} className="cursor-pointer text-left">
+    <button type="button" title="Refresh" onClick={refresh.refresh} className="tap-area max-w-full cursor-pointer text-left">
       {children}
       <span className="sr-only">, refresh</span>
     </button>
