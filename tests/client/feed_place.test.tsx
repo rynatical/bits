@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MotionGlobalConfig } from 'framer-motion';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bitsApi } from '../../src/api/client.ts';
@@ -177,6 +177,27 @@ describe('the post somebody is looking at', () => {
     expect(slide()).toBe(1);
     expect(feed().children[1]).toHaveTextContent('Second thought');
     expect(newBits()).toBeInTheDocument();
+  });
+});
+
+describe('somebody who waits at the end of the feed', () => {
+  it.each([
+    ['the first that comes', false, 'Thought 50'],
+    ['that this was all from today', true, "You're all caught up"],
+  ])('sees %s, also when there are many more after it', async (_, isOlder, sees) => {
+    server.elsewhere = Array.from({ length: 50 }, (__, i) => talk(`q${50 - i}`, `Thought ${50 - i}`, { isOlder }));
+    await start();
+    server.offline = true;
+    await scrollToSlide(3);
+    await wait(1500);
+    expect(feed().children[3]).toHaveTextContent("Couldn't load older posts");
+    expect(screen.getByRole('button', { name: /^bits/ })).toHaveTextContent('3+');
+
+    server.offline = false;
+    await act(async () => void window.dispatchEvent(new Event('online')));
+    await wait(1000);
+    expect(feed().children[slide()]).toHaveTextContent(sees);
+    expect(feed().children.length).toBeLessThan(25); // the rest only once it is wanted
   });
 });
 

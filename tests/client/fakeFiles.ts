@@ -55,6 +55,7 @@ export function installFiles() {
     turn.set(el, mine);
     const isImage = el instanceof HTMLImageElement;
     give(el, isImage ? { complete: !src, naturalWidth: 0, naturalHeight: 0 } : { error: null, videoWidth: 0, videoHeight: 0 });
+    if (!isImage) (el as HTMLMediaElement).currentTime = 0;
     if (!src) return;
     const local = /^(data|blob):/.test(src) || cache.has(src);
     if (!local) files.loads.push(src);

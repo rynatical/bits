@@ -689,8 +689,8 @@ export function App() {
     const waitedFor = before[at] === WAITING ? slideIds.findIndex((id) => !before.includes(id)) : -1;
     const now =
       before.length === 0 ? at : isFirstOfTheDay ? 0 : waitedFor >= 0 ? waitedFor : slideIds.indexOf(next);
-    // Left alone, the browser would hold on to "You're all caught up" and hide the first post above it
-    if (now === at && !isFirstOfTheDay) return;
+    // Left alone, the browser would hold on to the slide that has moved down, and hide what came above it
+    if (now === at && !isFirstOfTheDay && waitedFor < 0) return;
     prevSlideRef.current = now;
     setActiveSlideIndex(now);
     el.scrollTo({ top: now * el.clientHeight, behavior: 'instant' });
@@ -1536,7 +1536,7 @@ export function App() {
                     {activeSlideIndex < caughtUpSlideIdx
                       ? `${activeSlideIndex + 1}/${todayPosts.length}`
                       : activeSlideIndex === caughtUpSlideIdx
-                        ? 'Done'
+                        ? todayIsComplete ? 'Done' : `${todayPosts.length}+`
                         : 'Earlier'}
                   </span>
                 </button>
