@@ -227,8 +227,9 @@ export async function readCapturedVideo(file: File): Promise<{ posterUrl?: strin
 
     video.muted = true;
     video.playsInline = true;
-    video.preload = 'metadata';
-    video.onloadeddata = () => {
+    video.preload = 'auto';
+    /** The frame that is there now. Chrome may say "loadeddata" too early: then the canvas stays see-through. */
+    const draw = (): string | undefined => {
       try {
         const { width: w, height: h } = savedPictureSize({
           width: video.videoWidth || 720,
@@ -240,15 +241,21 @@ export async function readCapturedVideo(file: File): Promise<{ posterUrl?: strin
         const ctx = canvas.getContext('2d');
         if (ctx) {
           ctx.drawImage(video, 0, 0, w, h);
+          if (ctx.getImageData(w >> 1, h >> 1, 1, 1).data[3] === 0) return undefined;
           const raw = canvas.toDataURL('image/jpeg', 0.74);
-          finish(embedBitsSignatureInJpegDataUrl(raw, `poster=video|res=${w}x${h}`));
-          return;
+          return embedBitsSignatureInJpegDataUrl(raw, `poster=video|res=${w}x${h}`);
         }
       } catch {
         // no poster; the video itself still plays
       }
-      finish(undefined);
+      return undefined;
     };
+    video.onloadeddata = () => {
+      const poster = draw();
+      if (poster) finish(poster);
+      else video.currentTime = Math.min(0.1, (video.duration || 0.2) / 2); // has to bring a frame
+    };
+    video.onseeked = () => finish(draw());
     video.onerror = () => finish(undefined);
     video.src = objUrl;
   });

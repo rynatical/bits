@@ -69,7 +69,7 @@ describe('A notification that is still going out', () => {
     w.srv.db.prepare('UPDATE users SET notif_prefs_json = ?').run('{"dailyPrompt":false}');
     const promptId = await w.startPrompt();
     const answer = await w.answer(w.ana, promptId);
-    await w.answer(w.ben, promptId); // or he could not see hers yet
+    w.closePrompt(promptId);
     const reply = await w.replyToAnswer(w.ben, answer.id);
     expect(await phonesAfter(() => w.call(w.ben, 'delete', `/api/prompt/replies/${reply.id}`).expect(200))).toBe(4);
   });

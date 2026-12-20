@@ -455,8 +455,8 @@ describe('Deleting and editing what you shared', () => {
       expect((await comment(one, 'Under the first').expect(200)).body.comment.id).toBe(first.body.comment.id);
 
       const promptId = await w.startPrompt();
-      await w.answer(w.ben, promptId); // or he could not see theirs yet
       const answers = [await w.answer(w.ana, promptId), await w.answer(w.cleo, promptId)];
+      w.closePrompt(promptId);
       const reply = { mediaType: 'photo', mediaKey: await w.upload(w.ben, 'photo'), clientId };
       const ids = [];
       for (const answer of answers) {

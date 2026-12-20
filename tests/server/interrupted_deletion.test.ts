@@ -34,13 +34,14 @@ describe('A file that was deleted', () => {
   };
   const voice = (audioKey: string) => ({ voiceMemo: { audioKey, durationSec: 2 } });
   const spoken = (audioKey: string) => ({ type: 'audio', audioKey, audioDurationSec: 2 });
-  const inMedia = () => fs.readdirSync(path.join(w.dir, 'media')).sort();
-
-  /** Ben's answer to the prompt of today, and Ana's, without which she could not see his. */
-  const bothAnswer = async () => {
+  /** To a prompt whose time is up: from then on everybody can reply. */
+  const answerFromBen = async () => {
     const promptId = await w.startPrompt();
-    return { bens: await w.answer(w.ben, promptId), anas: await w.answer(w.ana, promptId) };
+    const answer = await w.answer(w.ben, promptId);
+    w.closePrompt(promptId);
+    return answer;
   };
+  const inMedia = () => fs.readdirSync(path.join(w.dir, 'media')).sort();
 
   /** Every way something can be deleted. The file in `stays` is used in a second place each time. */
   const ways: Record<string, () => Promise<Deletion>> = {
@@ -64,36 +65,29 @@ describe('A file that was deleted', () => {
       return { by: w.ben, method: 'delete', url: `/api/posts/${talk}/comments/${second}`, goes: [own], stays: [shared] };
     },
     'an answer to the Daily Prompt': async () => {
-      const { bens, anas } = await bothAnswer();
-      const under = await w.replyToAnswer(w.ana, bens.id);
-      await w.post(w.ben, { type: 'photo', mediaKey: bens.mediaKey });
+      const answer = await answerFromBen();
+      const under = await w.replyToAnswer(w.ana, answer.id);
+      await w.post(w.ben, { type: 'photo', mediaKey: answer.mediaKey });
       return {
         by: w.ben,
         method: 'delete',
-        url: `/api/prompt/responses/${bens.id}`,
+        url: `/api/prompt/responses/${answer.id}`,
         goes: [under.mediaKey],
-        stays: [bens.mediaKey, anas.mediaKey],
+        stays: [answer.mediaKey],
       };
     },
     'a reply to an answer': async () => {
-      const { bens } = await bothAnswer();
-      const [own, shared] = [await w.replyToAnswer(w.ana, bens.id), await w.replyToAnswer(w.ana, bens.id)];
+      const answer = await answerFromBen();
+      const [own, shared] = [await w.replyToAnswer(w.ana, answer.id), await w.replyToAnswer(w.ana, answer.id)];
       await w.post(w.ana, { type: 'photo', mediaKey: shared.mediaKey });
       await w.call(w.ana, 'delete', `/api/prompt/replies/${shared.id}`).expect(200);
-      return { by: w.ana, method: 'delete', url: `/api/prompt/replies/${own.id}`, goes: [own.mediaKey], stays: [shared.mediaKey, bens.mediaKey] };
+      return { by: w.ana, method: 'delete', url: `/api/prompt/replies/${own.id}`, goes: [own.mediaKey], stays: [shared.mediaKey, answer.mediaKey] };
     },
-    'the answers and replies of yesterday, when the next prompt starts': async () => {
-      const { bens, anas } = await bothAnswer();
-      const [own, shared] = [await w.replyToAnswer(w.ana, bens.id), await w.replyToAnswer(w.ana, bens.id)];
+    'what was answered yesterday, when the next prompt starts': async () => {
+      const answer = await answerFromBen();
+      const [own, shared] = [await w.replyToAnswer(w.ana, answer.id), await w.replyToAnswer(w.ana, answer.id)];
       await w.post(w.ana, { type: 'photo', mediaKey: shared.mediaKey });
-      await w.post(w.ana, { type: 'photo', mediaKey: anas.mediaKey });
-      return {
-        by: w.ana,
-        method: 'post',
-        url: '/api/prompt/trigger',
-        goes: [bens.mediaKey, own.mediaKey],
-        stays: [shared.mediaKey, anas.mediaKey],
-      };
+      return { by: w.ana, method: 'post', url: '/api/prompt/trigger', goes: [answer.mediaKey, own.mediaKey], stays: [shared.mediaKey] };
     },
     'an account': async () => {
       const [draft, under, shared] = [await w.upload(w.ben, 'photo'), await w.upload(w.ana, 'audio'), await w.upload(w.ana, 'audio')];
