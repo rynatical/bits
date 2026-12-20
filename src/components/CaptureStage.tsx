@@ -6,10 +6,12 @@ import { useBackLayer } from '../utils/backStack';
 import { CapturedPhoto, CapturedVideo, cannotOpen, prepareFile } from '../utils/captureFile';
 import { MAX_VIDEO_SEC, verifyMediaAuthenticity } from '../utils/mediaAuth';
 import { playSoftTap } from '../utils/sound';
+import { isTooLong, TEXT_LIMITS } from '../utils/textLimits';
 import { SendState } from '../utils/useSend';
 import { AuthenticityModal, AuthenticityModalState } from './AuthenticityModal';
 import { CaptureNote, CaptureTop, overPictureButton, PostButton } from './CaptureLayer';
 import { CapturePreview } from './CapturePreview';
+import { CharactersLeft } from './FormParts';
 import { InlineCameraCaptureResult, InlineCameraViewfinder } from './InlineCameraViewfinder';
 import { SendCard } from './SendStatus';
 
@@ -60,6 +62,7 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
   const phoneCameraRef = useRef<HTMLInputElement>(null);
   const uploadRef = useRef<HTMLInputElement>(null);
   const captured = kind === 'photo' ? photo !== null : video !== null;
+  const captionTooLong = isTooLong(caption, TEXT_LIMITS.caption);
 
   /** Takes the file, or puts the reason it cannot be used on screen. */
   const takeFile = async (file: File) => {
@@ -146,6 +149,7 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
             placeholder="Add a caption (optional)"
             className="w-full h-12 px-4 rounded-full bg-black/45 backdrop-blur-md border border-white/18 text-[16px] text-white placeholder:text-white/75 outline-none"
           />
+          <CharactersLeft text={caption} max={TEXT_LIMITS.caption} overPicture />
           <div className="flex items-center gap-2">
             <button type="button" disabled={posting} onClick={handleRetake} className={overPictureButton}>
               <RotateCcw className="w-4 h-4" />
@@ -154,7 +158,7 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
             {kind === 'video' && (
               <button
                 type="button"
-                disabled={posting}
+                disabled={posting || captionTooLong}
                 onClick={onOpenStudio}
                 aria-label="Edit in Video Studio"
                 className={overPictureButton}
@@ -163,7 +167,7 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
                 Studio
               </button>
             )}
-            <PostButton busy={posting} label="Post" busyLabel="Posting…" onClick={onPost} />
+            <PostButton busy={posting} disabled={captionTooLong} label="Post" busyLabel="Posting…" onClick={onPost} />
           </div>
         </CapturePreview>
       ) : preparing ? (

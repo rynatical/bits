@@ -286,6 +286,8 @@ export const bitsApi = {
         question: string;
         windowMinutes: number;
         secondsRemaining: number;
+        locked: boolean;
+        answeredBy: string[];
         responses: Array<{
           id: string;
           authorId: string;
@@ -483,7 +485,7 @@ export const bitsApi = {
       background: true,
     }),
   /** Says whether a new server still waits for its first account. */
-  health: () => apiFetch<{ version: string; firstAccount?: boolean }>('/healthz', { cache: 'no-store' }),
+  health: () => apiFetch<{ version: string; firstAccount?: boolean; writesCaptions?: boolean }>('/healthz', { cache: 'no-store' }),
   getAdminStatus: () =>
     apiFetch<{
       version: string;

@@ -47,7 +47,7 @@ beforeEach(() => {
   installServer();
   server.prompt = {
     id: 'q1', question: 'What is in front of you?', windowMinutes: 10, secondsRemaining: 500,
-    responses: [{ id: 'a1', authorId: 'kim', mediaType: 'photo', mediaUrl: '/media/a1.jpg', timestamp: 'now', visualReplies: [] }],
+    locked: true, answeredBy: ['kim'], responses: [],
   };
   const answerFetch = globalThis.fetch;
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) =>
@@ -113,7 +113,8 @@ const cases: Case[] = [
   {
     name: 'a reply to an answer', path: '/api/prompt/responses/a1/replies', send: 'Send', uploads: 1,
     make: async () => {
-      server.prompt = { ...(server.prompt as object), secondsRemaining: 0 };
+      const kims = { id: 'a1', authorId: 'kim', mediaType: 'photo', mediaUrl: '/media/a1.jpg', timestamp: 'now', visualReplies: [] };
+      server.prompt = { ...(server.prompt as object), secondsRemaining: 0, locked: false, responses: [kims] };
       await tap('Open Daily Prompt');
       await wait(1000);
       await tap(/Reply with Photo/);

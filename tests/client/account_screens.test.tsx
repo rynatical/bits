@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bitsApi } from '../../src/api/client.ts';
 import { AuthView } from '../../src/components/AuthView.tsx';
@@ -32,9 +32,12 @@ describe('signing up needs an invite', () => {
   });
 
   it('offers an account to an invited person, without asking for an email', () => {
-    const { container } = auth({ inviteContext: { code: 'c', inviterName: 'Maya', inviterHandle: 'maya' } });
+    const { container } = auth({
+      initialMode: 'register',
+      inviteContext: { code: 'c', inviterName: 'Maya', inviterHandle: 'maya' },
+    });
     expect(screen.getByRole('button', { name: 'Create' })).toBeInTheDocument();
-    expect(screen.getByText(/Display Name/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Display Name/i)).toBeInTheDocument();
     expect(container.querySelector('input[type="email"]')).toBeNull();
     expect(screen.queryByText(/invite-only/i)).toBeNull();
   });
@@ -68,9 +71,9 @@ describe('signing up needs an invite', () => {
 });
 
 describe('settings keep testing tools for admins who ask for them', () => {
-  const settings = (isAdmin: boolean, here: { id: string; mine: boolean } | null = null) => {
+  const settings = (isAdmin: boolean, here: { id: string; mine: boolean } | null = null, waiting: unknown[] = []) => {
     vi.spyOn(bitsApi, 'getPushDevices').mockResolvedValue({ devices: [], here });
-    vi.spyOn(bitsApi, 'getAdminWaitlist').mockResolvedValue({ pendingCount: 0, entries: [], testFlightCsv: '' });
+    vi.spyOn(bitsApi, 'getAdminWaitlist').mockResolvedValue({ pendingCount: 1, entries: waiting, testFlightCsv: 'a,b' } as never);
     vi.spyOn(bitsApi, 'getUpdateStatus').mockRejectedValue(new Error('offline'));
     vi.spyOn(bitsApi, 'getAdminStatus').mockRejectedValue(new Error('offline'));
     return render(
@@ -107,6 +110,24 @@ describe('settings keep testing tools for admins who ask for them', () => {
     expect(await screen.findByText('Send a Daily Prompt to everyone now')).toBeInTheDocument();
   });
 
+  it('lists who waits for an iPhone app in plain words, outside Debug as well', async () => {
+    const waiting = (id: string, status: 'pending' | 'invited', tappedInBy: { displayName: string; handle: string }[]) => ({
+      id, appleIdEmail: `${id}@example.com`, displayName: '', deviceType: 'ios' as const, status, tappedInBy,
+    });
+    const people = [waiting('eve', 'pending', [{ displayName: 'Ana', handle: 'ana' }]), waiting('tom', 'invited', [])];
+    const { container } = settings(true, null, people);
+    expect(await screen.findByText('Waiting for an iPhone app')).toBeInTheDocument();
+    expect(screen.getByText('2 people, 1 still waiting')).toBeInTheDocument();
+    expect(screen.getByText('Invited by @ana')).toBeInTheDocument();
+    expect(container.textContent).not.toMatch(/testflight|apple id|waitlist|\bCSV\b|tapped in|signup/i);
+    cleanup();
+
+    settings(true); // nobody waits: nothing to show
+    await waitFor(() => expect(bitsApi.getAdminWaitlist).toHaveBeenCalledTimes(2));
+    await act(async () => {});
+    expect(screen.queryByText('Waiting for an iPhone app')).toBeNull();
+  });
+
   it('says who gets a Daily Prompt, and asks before sending it', async () => {
     window.localStorage.setItem('bits_debug', '1');
     const trigger = vi.spyOn(bitsApi, 'triggerPrompt').mockResolvedValue({} as never);
@@ -117,6 +138,7 @@ describe('settings keep testing tools for admins who ask for them', () => {
     fireEvent.click(send);
     const question = screen.getByRole('alertdialog', { name: 'Send to everyone?' });
     expect(trigger).not.toHaveBeenCalled();
+    expect(question).toHaveTextContent("Everybody's answers to the current prompt, and the replies to them, are deleted for good.");
     fireEvent.click(within(question).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(trigger).not.toHaveBeenCalled();

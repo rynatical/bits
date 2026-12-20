@@ -265,6 +265,7 @@ describe('what each kind opens', () => {
   });
   const prompt = (secondsRemaining: number, ...responses: unknown[]) => ({
     id: 'q1', question: 'What is in front of you?', windowMinutes: 10, secondsRemaining, responses,
+    locked: secondsRemaining > 0, answeredBy: [],
   });
 
   it('the Daily Prompt: the camera while the 10 minutes run, the answers afterwards', async () => {
@@ -287,9 +288,9 @@ describe('what each kind opens', () => {
     await start();
     await notified('/prompt?answer=a2&reply=v1');
     expect(screen.getByText('2 / 2')).toBeInTheDocument();
-    expect(screen.getByText("Kim's visual reply")).toBeInTheDocument();
+    expect(screen.getByText("Kim's reply")).toBeInTheDocument();
     await goBack();
-    expect(screen.queryByText("Kim's visual reply")).toBeNull();
+    expect(screen.queryByText("Kim's reply")).toBeNull();
     expect(screen.getByText('2 / 2')).toBeInTheDocument();
   });
 

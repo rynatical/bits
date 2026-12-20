@@ -39,7 +39,7 @@ const SESSION_ID = 'substr(token_hash, 1, 16)';
 /** A name as people typed it, without line breaks or characters that turn the text around. Empty if nothing is left. */
 export function cleanDisplayName(raw: string): string {
   const name = raw.replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]/gu, ' ').replace(/\s+/g, ' ').trim();
-  return /[^\s\p{Cf}]/u.test(name) ? [...name].slice(0, 40).join('').trim() : '';
+  return /[^\s\p{Cf}]/u.test(name) ? name : '';
 }
 
 export function mountAccountRoutes(app: Express, { db, storage, bus, limiter, requireAuth, isSecureReq }: Context) {

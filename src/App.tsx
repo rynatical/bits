@@ -156,9 +156,11 @@ const DEFAULT_PREFS: NotificationPrefs = {
   newPosts: true,
 };
 
-type PromptCaptureContext =
+/** The prompt is the one the camera was opened for: the next one may start meanwhile. */
+type PromptCaptureContext = { promptId: string; question: string } & (
   | { mode: 'answer' }
-  | { mode: 'visual-reply'; responseId: string; targetFriendName: string };
+  | { mode: 'visual-reply'; responseId: string; targetFriendName: string }
+);
 
 /** A screen over the tabs: somebody's profile, or one post on its own. */
 type PushedScreen =
@@ -191,6 +193,7 @@ export function App() {
   const [unreachable, setUnreachable] = useState(false);
   const [startAttempt, setStartAttempt] = useState(0);
   const [firstAccount, setFirstAccount] = useState(false);
+  const [writesCaptions, setWritesCaptions] = useState(false);
   const [currentUser, setCurrentUser] = useState<ApiUser | null>(null);
   const [unauthedScreen, setUnauthedScreen] = useState<'landing' | 'auth'>(() =>
     window.location.pathname === '/welcome' ? 'landing' : 'auth'
@@ -341,7 +344,15 @@ export function App() {
 
   const loadPrompt = useCallback(async () => {
     const { prompt } = await bitsApi.getTodayPrompt();
-    setDailyPrompt(prompt && { id: prompt.id, question: prompt.question, responses: prompt.responses });
+    setDailyPrompt(
+      prompt && {
+        id: prompt.id,
+        question: prompt.question,
+        locked: prompt.locked,
+        answeredBy: prompt.answeredBy,
+        responses: prompt.responses,
+      }
+    );
     setPromptExpiresAt(prompt ? Date.now() + prompt.secondsRemaining * 1000 : 0);
     return prompt;
   }, []);
@@ -369,7 +380,8 @@ export function App() {
   const checkForNewBits = useCallback(async () => {
     const page = await bitsApi.getFeed(null, FEED_PAGE);
     const known = new Set(postsRef.current.map((p) => p.id));
-    if (!postsRef.current.some((p) => !p.isOlder) || page.posts.every((p) => known.has(p.id))) {
+    const looksAtEmptyDay = prevSlideRef.current === 0 && !postsRef.current.some((p) => !p.isOlder);
+    if (looksAtEmptyDay || page.posts.every((p) => known.has(p.id))) {
       applyNewestPage(page);
     } else {
       setNewBitsReady(true);
@@ -460,6 +472,7 @@ export function App() {
         if (user) await hydrateUserData(user);
         if (!active) return;
         setFirstAccount(health?.firstAccount === true);
+        setWritesCaptions(health?.writesCaptions === true);
         setCurrentUser(user);
         setBooting(false);
       } catch {
@@ -614,6 +627,21 @@ export function App() {
     };
   }, [currentUser, loadCircle, loadPrompt, checkForNewBits, refreshAll, reloadPost, removePost, endSession, showToast]);
 
+  // Once the 10 minutes are up the answers open for everybody, also while the app stays open
+  const lockedUntil = dailyPrompt?.locked ? promptExpiresAt : null;
+  useEffect(() => {
+    if (lockedUntil === null) return;
+    let timer = 0;
+    const openIn = (ms: number) => {
+      timer = window.setTimeout(() => void loadPrompt().catch(() => timer && openIn(5000)), ms);
+    };
+    openIn(Math.max(0, lockedUntil - Date.now()) + 1000); // the time that is left comes in whole seconds
+    return () => {
+      window.clearTimeout(timer);
+      timer = 0;
+    };
+  }, [lockedUntil, loadPrompt]);
+
   const friendsMap = useMemo(() => {
     const map: Record<string, Friend> = {};
     for (const f of friends) map[f.id] = f;
@@ -635,11 +663,13 @@ export function App() {
     slideIdsRef.current = slideIds;
     const el = feedRef.current;
     const at = prevSlideRef.current;
-    if (!el || (at === 0 && before[0] === CAUGHT_UP)) return; // nothing today yet: show what comes in
+    if (!el) return;
+    const isFirstOfTheDay = at === 0 && before[0] === CAUGHT_UP && slideIds[0] !== CAUGHT_UP;
     // The one in view may be gone itself: then the next one that is still there, or else the last
     const next = before.slice(at).find((id) => slideIds.includes(id)) ?? CAUGHT_UP;
-    const now = before.length === 0 ? at : slideIds.indexOf(next);
-    if (now === at) return;
+    const now = before.length === 0 ? at : isFirstOfTheDay ? 0 : slideIds.indexOf(next);
+    // Left alone, the browser would hold on to "You're all caught up" and hide the first post above it
+    if (now === at && !isFirstOfTheDay) return;
     prevSlideRef.current = now;
     setActiveSlideIndex(now);
     el.scrollTo({ top: now * el.clientHeight, behavior: 'instant' });
@@ -1106,7 +1136,7 @@ export function App() {
           if (!prompt || index === -1) {
             showFeed(notAvailable(prompt ? 'answer' : 'Daily Prompt'));
           } else if (prompt.secondsRemaining > 0 && !answers.some((r) => r.authorId === user.id)) {
-            setPromptCaptureCtx({ mode: 'answer' });
+            setPromptCaptureCtx({ mode: 'answer', promptId: prompt.id, question: prompt.question });
           } else {
             setPromptViewer({ key, index, replyId: link.replyId });
             if (link.replyId && !answers[index].visualReplies.some((r) => r.id === link.replyId)) {
@@ -1155,9 +1185,10 @@ export function App() {
     videoUrl?: string;
     durationSec?: number;
   }): Promise<boolean> => {
-    if (!promptCaptureCtx || !dailyPrompt) return false;
+    if (!promptCaptureCtx) return false;
+    const { promptId } = promptCaptureCtx;
     const target = promptCaptureCtx.mode === 'answer' ? null : promptCaptureCtx.responseId;
-    return send({ ...payload, target, prompt: dailyPrompt.id }, async (job) => {
+    return send({ ...payload, target, promptId }, async (job) => {
       const [photoUp, videoUp] = await Promise.all([
         uploadOnce(job, payload.mediaUrl, 'photo', payload.videoUrl ? {} : job),
         uploadOnce(job, payload.videoUrl, 'video', job),
@@ -1169,13 +1200,17 @@ export function App() {
         clientId: job.clientId,
       };
       if (target === null) {
-        const { response } = await bitsApi.postPromptResponse(dailyPrompt.id, {
+        const { response } = await bitsApi.postPromptResponse(promptId, {
           ...media,
           durationSec: payload.durationSec && Math.max(1, Math.round(payload.durationSec)),
         });
         setDailyPrompt(
-          (prev) => prev && { ...prev, responses: [response, ...prev.responses.filter((r) => r.id !== response.id)] }
+          (prev) =>
+            prev && prev.id === promptId
+              ? { ...prev, locked: false, responses: [response, ...prev.responses.filter((r) => r.id !== response.id)] }
+              : prev
         );
+        loadPrompt().catch(() => {}); // what friends answered is open now
         setPromptViewer({ key: ++screenKeyRef.current, index: 0 });
         showToast('Moment posted · Not added to your profile');
       } else {
@@ -1191,7 +1226,7 @@ export function App() {
               ),
             }
         );
-        showToast('Reply sent · Deletes at next prompt');
+        showToast('Reply sent · Deleted when the next prompt drops');
       }
     });
   };
@@ -1338,17 +1373,18 @@ export function App() {
         <NfcInviteView
           code={nfcInviteCode}
           accentColor={darkMode ? activePalette.accentDark : activePalette.accentLight}
-          isSignedIn={Boolean(currentUser)}
-          onProceedToSignup={(inv) => {
+          myId={currentUser?.id ?? null}
+          isFriend={(id) => Boolean(friendsMap[id])}
+          onProceedToSignup={(inv, mode) => {
             setPendingSignupInvite(inv);
             setUnauthedScreen('auth');
-            setAuthInitialMode('register');
+            setAuthInitialMode(mode);
           }}
           onConnected={async (friendName) => {
             window.history.replaceState({}, '', '/');
             setNfcInviteCode(null);
             if (currentUser) await hydrateUserData(currentUser);
-            showToast(`Added ${friendName} to your circle`);
+            showToast(`${friendName} is in your circle now`);
           }}
           onCancel={() => {
             window.history.replaceState({}, '', '/');
@@ -1391,13 +1427,11 @@ export function App() {
               await hydrateUserData(user);
               setCurrentUser(user);
               setPendingSignupInvite(null);
-              if (nfcInviteCode) {
+              if (connectedWith) {
                 window.history.replaceState({}, '', '/');
                 setNfcInviteCode(null);
-              }
-              if (connectedWith) {
-                showToast(`Welcome! Connected mutually with ${connectedWith.displayName}`);
-              }
+                showToast(`You and ${connectedWith.displayName} are friends now`);
+              } // otherwise an invite is still open, and says what is the matter with it
             }}
           />
         )}
@@ -1857,10 +1891,14 @@ export function App() {
               covered={promptCaptureCtx !== null}
               onClose={() => setPromptViewer(null)}
               onSelectFriend={handleSelectFriend}
-              onOpenPromptAnswer={() => setPromptCaptureCtx({ mode: 'answer' })}
+              onOpenPromptAnswer={() =>
+                setPromptCaptureCtx({ mode: 'answer', promptId: dailyPrompt.id, question: dailyPrompt.question })
+              }
               onOpenVisualReply={(resp, authorFirstName) =>
                 setPromptCaptureCtx({
                   mode: 'visual-reply',
+                  promptId: dailyPrompt.id,
+                  question: dailyPrompt.question,
                   responseId: resp.id,
                   targetFriendName: authorFirstName,
                 })
@@ -1882,8 +1920,9 @@ export function App() {
                   ? promptCaptureCtx.targetFriendName
                   : undefined
               }
-              question={dailyPrompt.question}
+              question={promptCaptureCtx.question}
               expiresAt={promptExpiresAt}
+              replaced={dailyPrompt.id !== promptCaptureCtx.promptId}
               sendStatus={sendStatus}
               onClose={() => {
                 setPromptCaptureCtx(null);
@@ -1894,6 +1933,7 @@ export function App() {
                 openPromptViewer();
               }}
               onCaptureComplete={(payload) => handlePromptCaptureComplete(payload)}
+              onShowToast={showToast}
             />
           )}
         </AnimatePresence>
@@ -2019,6 +2059,7 @@ export function App() {
                 forget();
               }}
               sendStatus={sendStatus}
+              writesCaptions={writesCaptions}
               onPublishDiscussion={handlePublishDiscussion}
               onPublishPhoto={handlePublishPhoto}
               onPublishVideoQuick={handlePublishVideoQuick}

@@ -55,7 +55,7 @@ export const CircleTab: React.FC<CircleTabProps> = ({
               Add a Friend
             </h2>
             <p className="text-[13px] text-white/75 leading-snug mt-1 max-w-[235px]">
-              Let them scan your code or tap your NFC tag. There is no public search.
+              Let them scan your code, or send them your link. There is no public search.
             </p>
           </div>
           <div className="w-12 h-12 rounded-[16px] bg-white/12 border border-white/12 text-white flex items-center justify-center shrink-0">

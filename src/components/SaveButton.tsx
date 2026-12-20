@@ -10,6 +10,8 @@ interface SaveButtonProps {
   kind: 'photo' | 'video';
   madeAt?: number;
   onShowToast: (message: string) => void;
+  /** It is on the phone now, or in the hands of the app it was shared to. */
+  onSaved?: () => void;
   /** For a button without words */
   label?: string;
   className: string;
@@ -23,6 +25,7 @@ export const SaveButton: React.FC<SaveButtonProps> = ({
   kind,
   madeAt,
   onShowToast,
+  onSaved,
   label,
   className,
   iconClass,
@@ -39,6 +42,7 @@ export const SaveButton: React.FC<SaveButtonProps> = ({
     setBusy(true);
     try {
       const result = await save();
+      if (result === 'saved' || result === 'shared') onSaved?.();
       if (result === 'saved') onShowToast(kind === 'video' ? 'Video saved' : 'Photo saved');
       if (result === 'tap-again') onShowToast('It is ready. Tap Save again.');
     } catch (err) {

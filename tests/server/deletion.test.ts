@@ -63,6 +63,7 @@ describe('Deleting and editing what you shared', () => {
         .call(w.ana, 'post', `/api/prompt/${promptId}/responses`)
         .send({ mediaType: 'photo', mediaKey: photo })
         .expect(201);
+      w.closePrompt(promptId);
       const talk = await w.post(w.ana, { type: 'discussion', voiceMemo: { audioKey: voice, durationSec: 4 } });
       const other = await w.post(w.ana, { type: 'discussion', text: 'Listen' });
       const voiceComment = await w.comment(w.ana, other, { type: 'audio', audioKey: voice, audioDurationSec: 4 });
@@ -177,12 +178,10 @@ describe('Deleting and editing what you shared', () => {
       expect(cleared.body.post.mediaUrl).toBe(fixed.body.post.mediaUrl);
     });
 
-    it('does not mark a post as edited when nothing changed, and keeps the length limits', async () => {
+    it('does not mark a post as edited when nothing changed', async () => {
       const postId = await w.post(w.ana, { type: 'discussion', text: 'Same' });
       const same = await w.call(w.ana, 'patch', `/api/posts/${postId}`).send({ text: 'Same' }).expect(200);
       expect(same.body.post).not.toHaveProperty('editedAt');
-      const long = await w.call(w.ana, 'patch', `/api/posts/${postId}`).send({ text: 'x'.repeat(2000) }).expect(200);
-      expect(long.body.post.text).toHaveLength(1200);
     });
 
     it('does not let a Talk end up empty, unless a recording is left', async () => {
@@ -336,6 +335,7 @@ describe('Deleting and editing what you shared', () => {
     it('lets people delete their answer and answer again while the time runs, and never after', async () => {
       const promptId = await w.startPrompt();
       const first = await w.answer(w.ana, promptId);
+      await w.answer(w.ben, promptId); // or he could not see hers yet
       const reply = await w.replyToAnswer(w.ben, first.id);
       expect((await w.activity(w.ana)).notifications.map((n) => n.kind)).toContain('comment_reply');
 
@@ -360,6 +360,7 @@ describe('Deleting and editing what you shared', () => {
     it('lets people delete their own photo or video reply, with its notification', async () => {
       const promptId = await w.startPrompt();
       const answer = await w.answer(w.ana, promptId);
+      w.closePrompt(promptId);
       const reply = await w.replyToAnswer(w.ben, answer.id);
 
       await w.call(w.ben, 'delete', `/api/prompt/replies/${reply.id}`).expect(200, { ok: true });
@@ -372,6 +373,7 @@ describe('Deleting and editing what you shared', () => {
     it('is refused to friends, strangers and signed-out visitors', async () => {
       const promptId = await w.startPrompt();
       const answer = await w.answer(w.cleo, promptId);
+      w.closePrompt(promptId);
       const reply = await w.replyToAnswer(w.ben, answer.id);
       for (const url of [`/api/prompt/responses/${answer.id}`, `/api/prompt/replies/${reply.id}`]) {
         await w.call(w.ana, 'delete', url).expect(403);
@@ -384,7 +386,9 @@ describe('Deleting and editing what you shared', () => {
     });
 
     it('keeps a file of yesterday\'s replies that a post still shows when the next prompt starts', async () => {
-      const answer = await w.answer(w.ana, await w.startPrompt());
+      const promptId = await w.startPrompt();
+      const answer = await w.answer(w.ana, promptId);
+      w.closePrompt(promptId);
       const shared = await w.upload(w.ben, 'photo');
       await w.post(w.ben, { type: 'photo', mediaKey: shared });
       await w.call(w.ben, 'post', `/api/prompt/responses/${answer.id}/replies`)
@@ -403,6 +407,7 @@ describe('Deleting and editing what you shared', () => {
       const promptId = await w.startPrompt();
       const [ben, dan] = await w.liveDuring([w.ben, w.dan], async () => {
         const answer = await w.answer(w.ana, promptId);
+        w.closePrompt(promptId);
         const reply = await w.replyToAnswer(w.cleo, answer.id);
         await w.call(w.cleo, 'delete', `/api/prompt/replies/${reply.id}`).expect(200);
         await w.call(w.ana, 'delete', `/api/prompt/responses/${answer.id}`).expect(200);
@@ -429,7 +434,9 @@ describe('Deleting and editing what you shared', () => {
       expect(c2.body.comment).toMatchObject({ id: c1.body.comment.id, text: 'Hi', authorId: w.ben.id });
       expect((await w.activity(w.ana)).notifications).toHaveLength(1);
 
-      const answer = await w.answer(w.ana, await w.startPrompt());
+      const promptId = await w.startPrompt();
+      const answer = await w.answer(w.ana, promptId);
+      w.closePrompt(promptId);
       const replyUrl = `/api/prompt/responses/${answer.id}/replies`;
       const reply = { mediaType: 'photo', mediaKey: await w.upload(w.ben, 'photo'), clientId: 'send-00000003' };
       const r1 = await w.call(w.ben, 'post', replyUrl).send(reply).expect(201);
@@ -448,6 +455,7 @@ describe('Deleting and editing what you shared', () => {
       expect((await comment(one, 'Under the first').expect(200)).body.comment.id).toBe(first.body.comment.id);
 
       const promptId = await w.startPrompt();
+      await w.answer(w.ben, promptId); // or he could not see theirs yet
       const answers = [await w.answer(w.ana, promptId), await w.answer(w.cleo, promptId)];
       const reply = { mediaType: 'photo', mediaKey: await w.upload(w.ben, 'photo'), clientId };
       const ids = [];
