@@ -1,0 +1,210 @@
+// The studio's edit, as plain data. Nothing here touches the browser, so the preview, the finished
+// file and the tests all get their answer to "what is on screen and audible at second t" from one place.
+//
+// Timeline seconds are seconds of the person's own clip. The finished video is the part of the
+// timeline the main track covers; whatever lies outside it is cut.
+
+export const MAX_FINISHED_SEC = 30;
+export const MIN_TRACK_SEC = 0.5;
+export const PHOTO_SEC = 5;
+export const MAX_OVERLAYS = 3;
+
+export type TrackKind = 'main' | 'overlay' | 'text' | 'sound';
+
+export interface StudioTrack {
+  id: string;
+  kind: TrackKind;
+  label: string;
+  /** Where the track starts and ends on the timeline. */
+  start: number;
+  end: number;
+  /** A picture or text that is hidden, or a sound that is muted. */
+  hidden: boolean;
+  /** The media behind the track. Text has none. */
+  sourceId?: string;
+  /** How long that media runs; Infinity for photos and text, which can be any length. */
+  sourceSec: number;
+  /** Which second of the media plays at `start`. */
+  offset: number;
+  /** Text tracks. */
+  text?: string;
+  /** Middle of the text, in percent of the picture's height. */
+  textY?: number;
+  /** Sound tracks, 0 to 1. */
+  volume?: number;
+}
+
+export interface StudioProject {
+  tracks: StudioTrack[];
+  /** -40 to 40, 0 is unchanged. */
+  brightness: number;
+  contrast: number;
+}
+
+export interface SoundCue {
+  trackId: string;
+  sourceId: string;
+  /** Seconds after `from` at which the sound starts. */
+  at: number;
+  /** Second of the sound it starts with. */
+  offset: number;
+  duration: number;
+  volume: number;
+}
+
+const clamp = (value: number, low: number, high: number) => Math.min(Math.max(value, low), Math.max(low, high));
+const toTenths = (sec: number) => Math.round(sec * 10) / 10;
+
+let lastId = 0;
+export const newId = (prefix: string) => `${prefix}-${++lastId}`;
+
+export function createProject(clip: { sourceId: string; durationSec: number; hasSound: boolean }): StudioProject {
+  const isPhoto = !Number.isFinite(clip.durationSec);
+  const end = isPhoto ? PHOTO_SEC : Math.min(clip.durationSec, MAX_FINISHED_SEC);
+  const common = { sourceId: clip.sourceId, sourceSec: clip.durationSec, start: 0, end, offset: 0, hidden: false };
+  const tracks: StudioTrack[] = [
+    { ...common, id: newId('main'), kind: 'main', label: isPhoto ? 'Your photo' : 'Your clip' },
+  ];
+  if (clip.hasSound) {
+    // Covers the whole clip, so moving the trim later never uncovers a silent stretch.
+    tracks.push({ ...common, id: newId('sound'), kind: 'sound', label: 'Clip sound', end: clip.durationSec, volume: 1 });
+  }
+  return { tracks, brightness: 0, contrast: 0 };
+}
+
+export function mainTrack(project: StudioProject): StudioTrack {
+  return project.tracks.find((t) => t.kind === 'main')!;
+}
+
+/** How many seconds the timeline lanes span. */
+export function laneSec(project: StudioProject): number {
+  const { sourceSec } = mainTrack(project);
+  return Number.isFinite(sourceSec) ? sourceSec : MAX_FINISHED_SEC;
+}
+
+export function finishedSec(project: StudioProject): number {
+  const main = mainTrack(project);
+  return main.end - main.start;
+}
+
+/** V1 is the clip itself, V2.. the layers on top, T1.. texts, A1.. sounds. */
+export function trackCode(project: StudioProject, track: StudioTrack): string {
+  if (track.kind === 'main') return 'V1';
+  const index = project.tracks.filter((t) => t.kind === track.kind).findIndex((t) => t.id === track.id);
+  if (track.kind === 'overlay') return `V${index + 2}`;
+  return `${track.kind === 'text' ? 'T' : 'A'}${index + 1}`;
+}
+
+const isOn = (track: StudioTrack, t: number) => !track.hidden && t >= track.start && t < track.end;
+
+/** Which second of its media a track shows or plays at timeline second t. */
+export const mediaTimeAt = (track: StudioTrack, t: number) => track.offset + (t - track.start);
+
+/** The last moment that still belongs to the finished video is just before its end. */
+export function clampToFinished(project: StudioProject, t: number): number {
+  const main = mainTrack(project);
+  return clamp(t, main.start, main.end - 0.001);
+}
+
+/** Layers share one corner, so only the topmost one is shown. */
+export function overlayAt(project: StudioProject, t: number): StudioTrack | undefined {
+  const on = project.tracks.filter((track) => track.kind === 'overlay' && isOn(track, t));
+  return on[on.length - 1];
+}
+
+export function textsAt(project: StudioProject, t: number): StudioTrack[] {
+  return project.tracks.filter((track) => track.kind === 'text' && Boolean(track.text?.trim()) && isOn(track, t));
+}
+
+/** Every sound still to be heard when playing the finished video from timeline second `from`. */
+export function soundCues(project: StudioProject, from: number): SoundCue[] {
+  const main = mainTrack(project);
+  const cues: SoundCue[] = [];
+  for (const track of project.tracks) {
+    if (track.kind !== 'sound' || track.hidden || !track.sourceId) continue;
+    const start = Math.max(track.start, main.start, from);
+    const end = Math.min(track.end, main.end);
+    if (end <= start) continue;
+    cues.push({
+      trackId: track.id,
+      sourceId: track.sourceId,
+      at: start - from,
+      offset: mediaTimeAt(track, start),
+      duration: end - start,
+      volume: track.volume ?? 1,
+    });
+  }
+  return cues;
+}
+
+const replace = (project: StudioProject, next: StudioTrack): StudioProject => ({
+  ...project,
+  tracks: project.tracks.map((t) => (t.id === next.id ? next : t)),
+});
+
+export function updateTrack(project: StudioProject, id: string, patch: Partial<StudioTrack>): StudioProject {
+  return { ...project, tracks: project.tracks.map((t) => (t.id === id ? { ...t, ...patch } : t)) };
+}
+
+/** Drags one end of a track. A track can never run past its own media, nor the main clip past 30 seconds. */
+export function trimTrack(project: StudioProject, id: string, edge: 'start' | 'end', toSec: number): StudioProject {
+  const track = project.tracks.find((t) => t.id === id);
+  if (!track) return project;
+  const shortest = Math.min(MIN_TRACK_SEC, track.sourceSec);
+  let { start, end } = track;
+  if (edge === 'start') {
+    const earliest = Number.isFinite(track.sourceSec) ? Math.max(0, track.start - track.offset) : 0;
+    start = clamp(toTenths(toSec), earliest, end - shortest);
+    if (track.kind === 'main') end = Math.min(end, start + MAX_FINISHED_SEC);
+  } else {
+    const latest = Math.min(laneSec(project), track.start + (track.sourceSec - track.offset));
+    end = clamp(toTenths(toSec), start + shortest, latest);
+    if (track.kind === 'main') start = Math.max(start, end - MAX_FINISHED_SEC);
+  }
+  const offset = Number.isFinite(track.sourceSec) ? Math.max(0, track.offset + (start - track.start)) : 0;
+  return replace(project, { ...track, start, end, offset });
+}
+
+/** Slides a track along the timeline. For the main clip this picks a different part of it. */
+export function moveTrack(project: StudioProject, id: string, toStart: number): StudioProject {
+  const track = project.tracks.find((t) => t.id === id);
+  if (!track) return project;
+  const length = track.end - track.start;
+  const start = clamp(toTenths(toStart), 0, laneSec(project) - length);
+  const followsClip = track.kind === 'main' && Number.isFinite(track.sourceSec);
+  return replace(project, { ...track, start, end: start + length, offset: followsClip ? start : track.offset });
+}
+
+const ORDER: TrackKind[] = ['main', 'overlay', 'text', 'sound'];
+
+/** Adds a track below the others of its kind, cut to the end of the timeline. */
+export function addTrack(project: StudioProject, track: StudioTrack): StudioProject {
+  const end = Math.min(track.end, laneSec(project));
+  const rank = ORDER.indexOf(track.kind);
+  const at = project.tracks.filter((t) => ORDER.indexOf(t.kind) <= rank).length;
+  const tracks = [...project.tracks];
+  tracks.splice(at, 0, { ...track, end });
+  return { ...project, tracks };
+}
+
+/** Puts a copy right after the original, or as late as it still fits. The main clip has no copies. */
+export function duplicateTrack(project: StudioProject, id: string): StudioProject {
+  const index = project.tracks.findIndex((t) => t.id === id);
+  const track = project.tracks[index];
+  if (!track || track.kind === 'main') return project;
+  const length = track.end - track.start;
+  const start = clamp(track.end, 0, laneSec(project) - length);
+  const tracks = [...project.tracks];
+  tracks.splice(index + 1, 0, { ...track, id: newId(track.kind), start, end: start + length });
+  return { ...project, tracks };
+}
+
+export function removeTrack(project: StudioProject, id: string): StudioProject {
+  return { ...project, tracks: project.tracks.filter((t) => t.id !== id || t.kind === 'main') };
+}
+
+/** 0:07 */
+export function formatClock(sec: number): string {
+  const whole = Math.max(0, Math.floor(sec + 0.0001));
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`;
+}
