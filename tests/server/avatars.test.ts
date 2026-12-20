@@ -281,6 +281,17 @@ describe('Profile pictures', () => {
       segment(0xe2, 'MPF\0second photo'),
       segment(0xed, 'Photoshop 3.0\0City'),
       segment(0xfe, 'a comment'),
+      // Words in a block that only looks like one a decoder needs
+      segment(0xed, 'Adobe_Photoshop2.5:City'),
+      segment(0xed, 'Adobe\0d\0\0\0\0\x01'),
+      segment(0xee, 'Adobe GPSLatitude 37.0000'),
+      segment(0xe0, 'JFIF\0\x01\x01\0\0\x01\0\x01\x05\x02 a whole second picture as a thumbnail'),
+      segment(0xe1, 'JFIF\0\x01\x01\0\0\x01\0\x01\0\0'),
+      segment(0xe2, 'ICC_PROFILE\0\x01\x01copyright, or a place'),
+      // Markers without a meaning
+      segment(0x02, 'GPSLatitude'),
+      segment(0xc8, 'GPSLatitude'),
+      segment(0xf0, 'GPSLatitude'),
     ];
     const withTail = Buffer.concat([jpeg({ extra: hidden }), Buffer.from('ftypmp42 the moving part of a live photo')]);
 
@@ -290,10 +301,13 @@ describe('Profile pictures', () => {
     expect(seen.body.equals(jpeg())).toBe(true);
   });
 
-  it('keeps what a decoder needs: colour profile and colour transform', () => {
-    const extra = [segment(0xe2, 'ICC_PROFILE\0\x01\x01profile'), segment(0xee, 'Adobe\0d\0\0\0\0\x01')];
+  it('keeps what a decoder needs: tables, restarts, every scan, and how the colours are stored', () => {
+    const extra = [segment(0xee, Buffer.from('Adobe\0d\0\0\0\0\x01', 'latin1')), segment(0xdd, '\0\x08')];
+    const secondScan = Buffer.concat([segment(0xc4, Buffer.alloc(20)), segment(0xda, Buffer.alloc(10)), Buffer.from('finer detail')]);
+    const picture = jpeg({ extra });
+    const progressive = Buffer.concat([picture.subarray(0, -2), secondScan, picture.subarray(-2)]);
 
-    expect(cleanAvatarJpeg(jpeg({ extra }))?.equals(jpeg({ extra }))).toBe(true);
+    expect(cleanAvatarJpeg(progressive)?.equals(progressive)).toBe(true);
   });
 
   it('adds the picture columns to a schema v4 database without touching the people and media in it', () => {

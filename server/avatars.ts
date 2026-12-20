@@ -14,9 +14,17 @@ const MAX_AVATAR_SIDE = 1024;
  */
 export const AVATAR_AUTH_SOURCE = 'profile-picture';
 
-// What a decoder needs: file header, colour profile, colour transform. Everything else in an APPn or
-// comment segment (EXIF with the place and phone, XMP, thumbnails) is dropped.
-const KEPT_SEGMENTS = ['JFIF\0', 'ICC_PROFILE\0', 'Adobe'];
+/**
+ * Whether a decoder needs this block: frames, tables, scans and restarts, and how the colours are stored.
+ * Everything else is left out, because words can hide in it: EXIF with the place and phone, XMP, thumbnails,
+ * comments. Also colour profiles, which the app's own pictures do without (their colours are plain sRGB).
+ */
+function isPartOfPicture(marker: number, payload: Buffer): boolean {
+  const startsWith = (id: string) => payload.toString('latin1', 0, id.length) === id;
+  if (marker === 0xe0) return payload.length === 14 && startsWith('JFIF\0'); // longer ones hold a thumbnail
+  if (marker === 0xee) return payload.length === 12 && startsWith('Adobe');
+  return (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc8) || [0xda, 0xdb, 0xdd].includes(marker);
+}
 
 /** Returns the picture with nothing hidden in it, or null when the bytes are not a whole, normal-sized JPEG. */
 export function cleanAvatarJpeg(buf: Buffer): Buffer | null {
@@ -59,10 +67,7 @@ export function cleanAvatarJpeg(buf: Buffer): Buffer | null {
       }
     }
 
-    const optional = (marker >= 0xe0 && marker <= 0xef) || marker === 0xfe;
-    if (!optional || KEPT_SEGMENTS.some((id) => payload.subarray(0, id.length).toString('latin1') === id)) {
-      kept.push(buf.subarray(pos, end));
-    }
+    if (isPartOfPicture(marker, payload)) kept.push(buf.subarray(pos, end));
     pos = end;
   }
   return null;
