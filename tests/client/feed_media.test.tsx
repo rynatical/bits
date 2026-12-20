@@ -9,6 +9,7 @@ import { FeedCard } from '../../src/components/FeedCard.tsx';
 import { DailyPrompt, FeedPost, Friend } from '../../src/types.ts';
 import { pictureFit } from '../../src/utils/pictureShape.ts';
 import { setSoundChoice } from '../../src/utils/videoStage.ts';
+import { installFakePlayback } from './fakeMedia.ts';
 
 const PROXY = 'data:image/jpeg;base64,/9j/proxy';
 
@@ -66,39 +67,20 @@ const videoOf = (c: HTMLElement, src: string) =>
   [...c.querySelectorAll('video')].find((v) => v.getAttribute('src') === src)!;
 const fitOf = (c: HTMLElement) => c.querySelector('[data-fit]')?.getAttribute('data-fit') ?? null;
 
-// --- A small stand-in for real playback: play/pause change `paused` and fire their events. ---
-let refuse: (el: HTMLVideoElement) => boolean = () => false;
-const playing = new Set<HTMLMediaElement>();
-const audible = () => [...playing].filter((el) => !el.muted);
+let playback: ReturnType<typeof installFakePlayback>;
 let hidden = false;
 
 beforeEach(() => {
   setSoundChoice(null);
-  refuse = () => false;
   hidden = false;
-  playing.clear();
-  Object.defineProperty(HTMLMediaElement.prototype, 'paused', {
-    configurable: true,
-    get(this: HTMLMediaElement) {
-      return !playing.has(this);
-    },
-  });
-  vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
-  vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(async function (this: HTMLMediaElement) {
-    if (refuse(this as HTMLVideoElement)) throw new DOMException('not allowed', 'NotAllowedError');
-    playing.add(this);
-    this.dispatchEvent(new Event('play'));
-  });
-  vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(function (this: HTMLMediaElement) {
-    if (playing.delete(this)) this.dispatchEvent(new Event('pause'));
-  });
+  playback = installFakePlayback();
   vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => (hidden ? 'hidden' : 'visible'));
 });
 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
-  delete (HTMLMediaElement.prototype as { paused?: boolean }).paused;
+  playback.restore();
 });
 
 const settle = () => act(async () => {});
@@ -135,6 +117,15 @@ describe('FeedCard layout', () => {
   const bones = (el: Element): string =>
     `${el.tagName}.${[...el.classList].filter((c) => !LOOK.test(c)).sort().join('.')}(${[...el.children].map(bones).join()})`;
   const header = () => screen.getByTestId('card-header');
+  /** What decides where the header ends up: the card's own spacing, and everything before it that takes up room. */
+  const placeOf = (c: HTMLElement) => {
+    const article = c.querySelector('article')!;
+    const before = [...article.children].slice(0, [...article.children].indexOf(header()));
+    return {
+      card: [...article.classList].filter((name) => !LOOK.test(name) && name !== 'protected-media').sort(),
+      before: before.filter((el) => !el.classList.contains('absolute')).length,
+    };
+  };
   const actions = () => screen.getByTestId('card-actions');
 
   it.each(kinds)('never says what kind of post it is: %s', (_kind, post) => {
@@ -157,32 +148,56 @@ describe('FeedCard layout', () => {
 
   it.each(kinds)('draws the same header and buttons on every kind, also for an earlier post: %s', (_kind, post) => {
     const plain = { ...post, durationSec: undefined, isOlder: true };
-    const { unmount } = render(card(talkPost({ isOlder: true }), { showSwipeHint: true }));
-    const [sameHeader, sameActions] = [bones(header()), bones(actions())];
-    unmount();
-    render(card(plain, { showSwipeHint: true }));
+    const talk = render(card(talkPost({ isOlder: true }), { showSwipeHint: true }));
+    const [sameHeader, sameActions, samePlace] = [bones(header()), bones(actions()), placeOf(talk.container)];
+    talk.unmount();
+    const { container } = render(card(plain, { showSwipeHint: true }));
     expect(header()).toHaveTextContent('Earlier');
     expect(actions()).toHaveTextContent('Flick up for next bit');
+    expect(samePlace.card).toContain('pt-[calc(env(safe-area-inset-top,0px)+72px)]');
+    expect(placeOf(container)).toEqual({ ...samePlace, before: 0 });
     expect(bones(header())).toBe(sameHeader);
     expect(bones(actions())).toBe(sameActions);
   });
 });
 
 describe('FeedCard picture', () => {
-  it('decides from the tiny placeholder before the photo arrives, and keeps its blurred backdrop', () => {
+  /** Everything sharp enough to have edges: the picture's own box, without the blurred background. */
+  const visibleInBox = (c: HTMLElement) =>
+    [...c.querySelectorAll('img, [class*="inset-0"]:has(> video)')].filter(
+      (el) => !el.classList.contains('blur-2xl') && !el.classList.contains('opacity-0')
+    );
+
+  it.each([
+    ['a panorama', 1280, 320, 'full-width'],
+    ['a wide photo', 1280, 720, 'full-width'],
+    ['an upright photo', 720, 1280, 'full-height'],
+  ])('shows only a blurred background until the photo itself says what shape it has: %s', (_what, width, height, fit) => {
     const { container } = render(card(photoPost({ proxyDataUrl: PROXY })));
+    const [background, ...more] = imgs(container, PROXY);
+    expect(more).toEqual([]);
+    expect(background).toHaveClass('inset-0', 'w-full', 'h-full', 'blur-2xl');
+
+    // Older versions never made it lower than 24 px, so its shape says nothing
+    arrive(background, 32, 24);
     expect(fitOf(container)).toBeNull();
+    expect(visibleInBox(container)).toEqual([]);
 
-    arrive(imgs(container, PROXY)[0], 32, 24);
-    expect(fitOf(container)).toBe('full-width');
-    expect(screen.getByAltText('A photo')).toHaveClass('opacity-0');
-
-    arrive(screen.getByAltText('A photo') as HTMLImageElement, 1280, 960);
-    expect(fitOf(container)).toBe('full-width');
-    expect(screen.getByAltText('A photo')).toHaveClass('opacity-100');
+    const photo = screen.getByAltText('A photo') as HTMLImageElement;
+    arrive(photo, width, height);
+    expect(fitOf(container)).toBe(fit);
+    expect(visibleInBox(container)).toEqual([photo]);
     // The box is exactly the picture's shape: nothing cut off, no gap at the edge
-    expect(screen.getByAltText('A photo').parentElement!.style.aspectRatio).toBe('1280 / 960');
-    expect(imgs(container, PROXY).length).toBeGreaterThan(0);
+    expect(photo.parentElement!.style.aspectRatio).toBe(`${width} / ${height}`);
+    expect(imgs(container, PROXY)).toEqual([background]);
+  });
+
+  it('does not build up a blurred copy strip by strip when there is no placeholder', () => {
+    const { container } = render(card(photoPost()));
+    const [background, photo] = imgs(container, '/media/photo.jpg');
+    expect(background).toHaveClass('blur-2xl', 'opacity-0');
+    arrive(photo, 1280, 720);
+    expect(background).not.toHaveClass('opacity-0');
   });
 
   it('works for older posts that have no placeholder', () => {
@@ -201,14 +216,6 @@ describe('FeedCard picture', () => {
     arrive(screen.getByAltText('A photo') as HTMLImageElement, 1280, 960);
     expect(fitOf(container)).toBe('full-width');
     expect(host).not.toHaveClass('opacity-0');
-  });
-
-  it('lets the real photo correct a placeholder whose shape was rounded', () => {
-    const { container } = render(card(photoPost({ proxyDataUrl: PROXY })));
-    arrive(imgs(container, PROXY)[0], 32, 33);
-    expect(fitOf(container)).toBe('full-height');
-    arrive(screen.getByAltText('A photo') as HTMLImageElement, 1000, 1000);
-    expect(fitOf(container)).toBe('full-width');
   });
 
   it('places the text layer by percentage of the picture, not of the card', () => {
@@ -240,37 +247,48 @@ describe('video sound', () => {
     );
     const { container, rerender } = render(feed('first'));
     await settle();
-    expect(playing.has(videoOf(container, first.videoUrl!))).toBe(true);
-    expect(audible()).toEqual([]);
+    expect(playback.playing.has(videoOf(container, first.videoUrl!))).toBe(true);
+    expect(playback.audible()).toEqual([]);
 
     fireEvent.click(screen.getAllByRole('button', { name: 'Turn sound on' })[0]);
     await settle();
-    expect(audible()).toEqual([videoOf(container, first.videoUrl!)]);
+    expect(playback.audible()).toEqual([videoOf(container, first.videoUrl!)]);
 
     rerender(feed('second'));
     await settle();
-    expect(audible()).toEqual([videoOf(container, second.videoUrl!)]);
-    expect([...playing]).toHaveLength(1);
+    expect(playback.audible()).toEqual([videoOf(container, second.videoUrl!)]);
+    expect([...playback.playing]).toHaveLength(1);
 
     fireEvent.click(screen.getAllByRole('button', { name: 'Turn sound off' })[1]);
     rerender(feed('first'));
     await settle();
-    expect(playing.has(videoOf(container, first.videoUrl!))).toBe(true);
-    expect(audible()).toEqual([]);
+    expect(playback.playing.has(videoOf(container, first.videoUrl!))).toBe(true);
+    expect(playback.audible()).toEqual([]);
+  });
+
+  it('lets only one video play, whichever started last', async () => {
+    setSoundChoice(true);
+    const [under, over] = [videoPost('under'), videoPost('over')];
+    const { container, rerender } = render(<>{card(under)}</>);
+    await settle();
+    expect([...playback.playing]).toEqual([videoOf(container, under.videoUrl!)]);
+    rerender(<>{[card(under), card(over)]}</>);
+    await settle();
+    expect([...playback.playing]).toEqual([videoOf(container, over.videoUrl!)]);
   });
 
   it('plays on silently and shows the button as off when the browser refuses sound', async () => {
     setSoundChoice(true);
-    refuse = (el) => !el.muted;
+    playback.refuse = (el) => !el.muted;
     const post = videoPost('clip');
     const { container } = render(card(post));
     await settle();
     const el = videoOf(container, post.videoUrl!);
-    expect(playing.has(el)).toBe(true);
+    expect(playback.playing.has(el)).toBe(true);
     expect(el.muted).toBe(true);
     expect(screen.queryByRole('button', { name: 'Play video' })).toBeNull();
 
-    refuse = () => false; // a tap is what the browser was waiting for
+    playback.refuse = () => false; // a tap is what the browser was waiting for
     fireEvent.click(screen.getByRole('button', { name: 'Turn sound on' }));
     await settle();
     expect(el.muted).toBe(false);
@@ -278,14 +296,14 @@ describe('video sound', () => {
   });
 
   it('offers a play button when the browser will not start the video at all', async () => {
-    refuse = () => true;
+    playback.refuse = () => true;
     const post = videoPost('clip');
     const { container } = render(card(post));
     await settle();
-    refuse = () => false;
+    playback.refuse = () => false;
     fireEvent.click(screen.getByRole('button', { name: 'Play video' }));
     await settle();
-    expect(playing.has(videoOf(container, post.videoUrl!))).toBe(true);
+    expect(playback.playing.has(videoOf(container, post.videoUrl!))).toBe(true);
     expect(screen.queryByRole('button', { name: 'Play video' })).toBeNull();
   });
 
@@ -294,22 +312,22 @@ describe('video sound', () => {
     const post = videoPost('clip');
     const { rerender } = render(card(post));
     await settle();
-    expect(audible()).toHaveLength(1);
+    expect(playback.audible()).toHaveLength(1);
 
     rerender(card(post, { covered: true }));
     await settle();
-    expect([...playing]).toEqual([]);
+    expect([...playback.playing]).toEqual([]);
     rerender(card(post));
     await settle();
-    expect(audible()).toHaveLength(1);
+    expect(playback.audible()).toHaveLength(1);
 
     hidden = true;
     act(() => void document.dispatchEvent(new Event('visibilitychange')));
-    expect([...playing]).toEqual([]);
+    expect([...playback.playing]).toEqual([]);
     hidden = false;
     act(() => void document.dispatchEvent(new Event('visibilitychange')));
     await settle();
-    expect(audible()).toHaveLength(1);
+    expect(playback.audible()).toHaveLength(1);
   });
 
   it('stays paused after a sheet closes if the person had paused it', async () => {
@@ -321,7 +339,7 @@ describe('video sound', () => {
     await settle();
     rerender(card(post));
     await settle();
-    expect([...playing]).toEqual([]);
+    expect([...playback.playing]).toEqual([]);
     expect(screen.getByRole('button', { name: 'Play video' })).toBeInTheDocument();
   });
 
@@ -358,13 +376,13 @@ describe('other full-screen places', () => {
     const { container, rerender } = render(preview(false));
     await settle();
     const clip = videoOf(container, 'blob:clip');
-    expect(playing.has(clip)).toBe(true);
+    expect(playback.playing.has(clip)).toBe(true);
     expect(screen.getByRole('button', { name: 'Post it' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Turn sound on' }));
-    expect(audible()).toEqual([clip]);
+    expect(playback.audible()).toEqual([clip]);
     rerender(preview(true));
-    expect(audible()).toEqual([]);
+    expect(playback.audible()).toEqual([]);
   });
 
   const prompt: DailyPrompt = {
@@ -403,26 +421,26 @@ describe('other full-screen places', () => {
   );
 
   it('keeps a prompt answer moving when the browser refuses its sound, and silent under the camera', async () => {
-    refuse = (el) => !el.muted;
+    playback.refuse = (el) => !el.muted;
     const { container, rerender } = render(viewer());
     await settle();
     const el = videoOf(container, '/media/answer.mp4');
-    expect(playing.has(el)).toBe(true);
+    expect(playback.playing.has(el)).toBe(true);
     expect(el.muted).toBe(true);
     expect(screen.getByRole('button', { name: 'Turn sound on' })).toBeInTheDocument();
 
     rerender(viewer({ covered: true }));
     await settle();
-    expect([...playing]).toEqual([]);
+    expect([...playback.playing]).toEqual([]);
   });
 
   it('never lets an answer and the visual reply on top of it sound together', async () => {
     const { container } = render(viewer());
     await settle();
-    expect(audible()).toEqual([videoOf(container, '/media/answer.mp4')]);
+    expect(playback.audible()).toEqual([videoOf(container, '/media/answer.mp4')]);
     fireEvent.click(screen.getByAltText('Reply from Robin'));
     await settle();
-    expect([...playing]).toEqual([videoOf(container, '/media/reply.mp4')]);
+    expect([...playback.playing]).toEqual([videoOf(container, '/media/reply.mp4')]);
   });
 
   it('gives a visual reply the same shape rule and sound button', async () => {

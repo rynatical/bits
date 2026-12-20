@@ -47,3 +47,31 @@ export function installFakeMicrophone(opts: { denied?: boolean; missing?: boolea
     },
   };
 }
+
+/** Playback for jsdom: play and pause change `paused` and fire their events. Undo with vi.restoreAllMocks(). */
+export function installFakePlayback() {
+  const playing = new Set<HTMLMediaElement>();
+  const state = {
+    playing,
+    audible: () => [...playing].filter((el) => !el.muted),
+    /** Whether the browser refuses to start this one. */
+    refuse: (_: HTMLVideoElement): boolean => false,
+    restore: () => Reflect.deleteProperty(HTMLMediaElement.prototype, 'paused'),
+  };
+  Object.defineProperty(HTMLMediaElement.prototype, 'paused', {
+    configurable: true,
+    get(this: HTMLMediaElement) {
+      return !playing.has(this);
+    },
+  });
+  vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(async function (this: HTMLMediaElement) {
+    if (state.refuse(this as HTMLVideoElement)) throw new DOMException('not allowed', 'NotAllowedError');
+    playing.add(this);
+    this.dispatchEvent(new Event('play'));
+  });
+  vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(function (this: HTMLMediaElement) {
+    if (playing.delete(this)) this.dispatchEvent(new Event('pause'));
+  });
+  return state;
+}
