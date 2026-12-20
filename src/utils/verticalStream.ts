@@ -1,3 +1,4 @@
+import { zoomedCrop } from './cameraZoom';
 import { isVertical, verticalCrop } from './pictureShape';
 
 export interface VerticalStream {
@@ -15,9 +16,17 @@ export const canRedraw = (): boolean => typeof HTMLCanvasElement.prototype.captu
  * redrawn for every camera picture. `preview` is the playing <video> that shows the camera.
  * `mirrored` turns the picture around, the way a viewfinder shows the front camera; that always needs redrawing.
  */
-export function openVerticalStream(preview: HTMLVideoElement, camera: MediaStream, mirrored: boolean): VerticalStream {
+export function openVerticalStream(
+  preview: HTMLVideoElement,
+  camera: MediaStream,
+  mirrored: boolean,
+  options?: { getDigitalZoom?: () => number; forceRedraw?: boolean }
+): VerticalStream {
   const pictureSize = () => ({ width: preview.videoWidth, height: preview.videoHeight });
-  if (!mirrored && isVertical(pictureSize())) return { stream: camera, direct: true, stop: () => {} };
+  const initialZoom = options?.getDigitalZoom?.() ?? 1;
+  if (!mirrored && !options?.forceRedraw && initialZoom <= 1.001 && isVertical(pictureSize())) {
+    return { stream: camera, direct: true, stop: () => {} };
+  }
 
   const canvas = document.createElement('canvas');
   const { width, height } = verticalCrop(pictureSize());
@@ -31,8 +40,8 @@ export function openVerticalStream(preview: HTMLVideoElement, camera: MediaStrea
 
   const draw = () => {
     if (!preview.videoWidth || !preview.videoHeight) return;
-    // Measured each time: the phone may be turned while recording
-    const crop = verticalCrop(pictureSize());
+    // Measured each time: the phone may be turned or zoomed digitally while recording
+    const crop = zoomedCrop(verticalCrop(pictureSize()), options?.getDigitalZoom?.() ?? 1);
     ctx?.drawImage(preview, crop.x, crop.y, crop.width, crop.height, 0, 0, width, height);
   };
 

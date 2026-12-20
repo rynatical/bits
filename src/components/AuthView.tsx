@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   ArrowLeft,
+  Bell,
   Check,
   Copy,
   KeyRound,
@@ -16,6 +17,13 @@ import { CharactersLeft } from './FormParts';
 import { inTime, sendAgainIfUnclear, useAttemptId, useFindOut, useRequest } from '../utils/attempt';
 import { useBackLayer } from '../utils/backStack';
 import { plainError } from '../utils/plainError';
+import {
+  checkPushGate,
+  clearRegistrationNeedsPush,
+  enablePushWithGesture,
+  markRegistrationNeedsPush,
+  RegistrationPushResult,
+} from '../utils/pushClient';
 import { cleanRecoveryCode } from '../utils/recoveryCode';
 import { playSoftTap } from '../utils/sound';
 import { isTooLong, TEXT_LIMITS } from '../utils/textLimits';
@@ -39,7 +47,11 @@ interface AuthViewProps {
   onBackToLanding?: () => void;
   onModeChange?: (mode: AuthScreenMode) => void;
   /** Loads what they have and goes into the app. Rejects when that did not work. */
-  onAuthComplete: (user: ApiUser, connectedWith?: ConnectedWith) => void | Promise<void>;
+  onAuthComplete: (
+    user: ApiUser,
+    connectedWith?: ConnectedWith,
+    pushResult?: RegistrationPushResult
+  ) => void | Promise<void>;
 }
 
 type ConnectedWith = { id: string; handle: string; displayName: string } | null;
@@ -107,6 +119,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [copiedCode, setCopiedCode] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
   const [savedChecked, setSavedChecked] = useState(false);
+  const pushAttemptedRef = useRef(false);
   // It is shown once, so nothing but "Continue" leads away from it
   useBackLayer(() => {}, { open: pendingRecovery !== null });
 
@@ -122,10 +135,10 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [entering, setEntering] = useState<{ as: string; user: ApiUser; connectedWith?: ConnectedWith } | null>(null);
   const filledIn = JSON.stringify([handle, password, newPassword]);
   const isSignedIn = entering?.as === filledIn;
-  const enter = async (user: ApiUser, connectedWith?: ConnectedWith) => {
+  const enter = async (user: ApiUser, connectedWith?: ConnectedWith, pushResult?: RegistrationPushResult) => {
     setEntering({ as: filledIn, user, connectedWith });
     try {
-      await onAuthComplete(user, connectedWith);
+      await onAuthComplete(user, connectedWith, pushResult);
     } catch (err) {
       return `You're signed in, but your circle could not be loaded. ${plainError(err)}`;
     }
@@ -178,6 +191,35 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
   // STEP 2: One-Time Recovery Code Save Screen (save in Notes!)
   if (pendingRecovery) {
+    const pushGate = !pendingRecovery.isRotated ? checkPushGate() : null;
+    const handleContinue = () => {
+      codeIsSaved();
+      // For newly registered accounts, request notification permission SYNCHRONOUSLY inside the user tap
+      // gesture (required on iOS Safari PWA) and subscribe immediately before entering the feed.
+      let pushPromise: Promise<RegistrationPushResult> | null = null;
+      if (!pendingRecovery.isRotated && !pushAttemptedRef.current) {
+        if (pushGate?.status === 'ready') {
+          pushAttemptedRef.current = true;
+          pushPromise = enablePushWithGesture(
+            () => bitsApi.getPushKey().then((r) => r.publicKey),
+            (sub) => bitsApi.subscribePush(sub),
+            false
+          ).catch(() => 'unavailable' as const);
+        } else if (pushGate?.status === 'ios-needs-homescreen') {
+          markRegistrationNeedsPush(pendingRecovery.user.id);
+        }
+      }
+      void run(async () => {
+        let pushResult: RegistrationPushResult | undefined;
+        if (pushPromise) {
+          pushResult = await pushPromise;
+          if (pushResult === 'enabled') clearRegistrationNeedsPush();
+          else if (pushResult === 'unavailable') markRegistrationNeedsPush(pendingRecovery.user.id);
+        }
+        return enter(pendingRecovery.user, pendingRecovery.connectedWith, pushResult);
+      });
+    };
+
     return (
       <div className="h-full w-full overflow-y-auto no-scrollbar bg-[var(--bg-grouped)] text-[var(--label-primary)] px-6 py-10 safe-top safe-bottom flex flex-col justify-between gap-6">
         <div className="space-y-5">
@@ -248,6 +290,17 @@ export const AuthView: React.FC<AuthViewProps> = ({
             />
             <span>I saved this recovery code somewhere safe (like Apple Notes or Google Keep).</span>
           </label>
+
+          {pushGate && (pushGate.status === 'ready' || pushGate.status === 'ios-needs-homescreen') && (
+            <div className="rounded-[18px] bg-[var(--bg-card)] border border-[var(--separator)] p-3.5 flex items-start gap-2.5 text-[12.5px] leading-snug text-[var(--label-secondary)]">
+              <Bell className="w-4 h-4 text-[var(--warm-accent)] shrink-0 mt-0.5" />
+              <span>
+                {pushGate.status === 'ready'
+                  ? "Allow notifications next so you don't miss the 10-minute Daily Prompt or replies."
+                  : 'On iPhone, add bits to your Home Screen from Share to get Daily Prompt notifications.'}
+              </span>
+            </div>
+          )}
         </div>
 
         {error && <ErrorNote>{error}</ErrorNote>}
@@ -255,10 +308,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
           type="button"
           disabled={!savedChecked || busy}
           whileTap={savedChecked ? { scale: 0.97 } : undefined}
-          onClick={() => {
-            codeIsSaved();
-            void run(() => enter(pendingRecovery.user, pendingRecovery.connectedWith));
-          }}
+          onClick={handleContinue}
           className={`w-full h-12 rounded-full text-[15px] font-bold transition-colors ${
             savedChecked
               ? 'bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] cursor-pointer shadow-md'

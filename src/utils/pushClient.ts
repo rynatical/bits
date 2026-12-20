@@ -95,18 +95,11 @@ export async function getCurrentEndpointKey(): Promise<string | null> {
   return endpoint && sha256Hex16(endpoint);
 }
 
-/**
- * Enables Web Push on this device following GC Hub's stale/mismatched subscription recovery rule.
- */
-export async function enablePushOnThisDevice(
+/** Subscribes this device after Notification.permission === 'granted' is already secured. */
+export async function subscribeAfterPermission(
   publicVapidKey: string,
   serverKnowsThisDevice: boolean
 ): Promise<{ endpoint: string; keys: { p256dh: string; auth: string } }> {
-  const perm = await Notification.requestPermission();
-  if (perm !== 'granted') {
-    throw new Error('Notification permission was not granted');
-  }
-
   // Always register AND await activation so fresh SW installs never race pushManager.subscribe (fixes F13!)
   await registerBitsServiceWorker();
   const reg = await navigator.serviceWorker.ready;
@@ -150,4 +143,68 @@ export async function enablePushOnThisDevice(
       auth: json.keys.auth,
     },
   };
+}
+
+/**
+ * Enables Web Push on this device following GC Hub's stale/mismatched subscription recovery rule.
+ */
+export async function enablePushOnThisDevice(
+  publicVapidKey: string,
+  serverKnowsThisDevice: boolean
+): Promise<{ endpoint: string; keys: { p256dh: string; auth: string } }> {
+  const perm = await Notification.requestPermission();
+  if (perm !== 'granted') {
+    throw new Error('Notification permission was not granted');
+  }
+  return subscribeAfterPermission(publicVapidKey, serverKnowsThisDevice);
+}
+
+export type RegistrationPushResult = 'enabled' | 'denied' | 'unavailable';
+
+/**
+ * Requests notification permission SYNCHRONOUSLY inside a user tap gesture (required on iOS Safari PWA)
+ * while fetching the VAPID key in parallel, then subscribes the device immediately.
+ */
+export async function enablePushWithGesture(
+  fetchKey: () => Promise<string>,
+  saveSubscription: (sub: { endpoint: string; keys: { p256dh: string; auth: string } }) => Promise<unknown>,
+  serverKnowsThisDevice = false
+): Promise<RegistrationPushResult> {
+  const gate = checkPushGate();
+  if (gate.status !== 'ready') return 'unavailable';
+  const permPromise = Notification.requestPermission();
+  const keyPromise = fetchKey().catch(() => null);
+  const perm = await permPromise;
+  if (perm !== 'granted') return 'denied';
+  const publicKey = await keyPromise;
+  if (!publicKey) return 'unavailable';
+  const sub = await subscribeAfterPermission(publicKey, serverKnowsThisDevice);
+  await saveSubscription(sub);
+  return 'enabled';
+}
+
+const PENDING_REG_PUSH_KEY = 'bits_pending_reg_push_v1';
+
+export function markRegistrationNeedsPush(userId: string): void {
+  try {
+    localStorage.setItem(PENDING_REG_PUSH_KEY, userId);
+  } catch {
+    // private mode
+  }
+}
+
+export function clearRegistrationNeedsPush(): void {
+  try {
+    localStorage.removeItem(PENDING_REG_PUSH_KEY);
+  } catch {
+    // private mode
+  }
+}
+
+export function registrationNeedsPushFor(userId: string): boolean {
+  try {
+    return localStorage.getItem(PENDING_REG_PUSH_KEY) === userId;
+  } catch {
+    return false;
+  }
 }

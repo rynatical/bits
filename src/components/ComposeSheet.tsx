@@ -333,7 +333,13 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
           photo={photo}
           video={video}
           onPhoto={updatePhoto}
-          onVideo={updateVideo}
+          onVideo={(next) => {
+            updateVideo(next);
+            if (next && mode === 'photo') {
+              markEdited('mode');
+              setMode('video');
+            }
+          }}
           caption={caption}
           onCaption={updateCaption}
           posting={posting}

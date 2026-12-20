@@ -18,7 +18,8 @@ import { Friend, NotificationPrefs, PushDeviceInfo } from '../types';
 import { useBackLayer } from '../utils/backStack';
 import {
   checkPushGate,
-  enablePushOnThisDevice,
+  clearRegistrationNeedsPush,
+  enablePushWithGesture,
   getCurrentEndpointKey,
 } from '../utils/pushClient';
 import { playSoftTap } from '../utils/sound';
@@ -159,11 +160,20 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   const handleEnablePush = async () => {
     setPushBusy(true);
     try {
-      const { publicKey } = await bitsApi.getPushKey();
-      const sub = await enablePushOnThisDevice(publicKey, Boolean(hereDeviceId));
-      await bitsApi.subscribePush(sub);
-      await refreshPushDevices();
-      onShowToast('Push notifications enabled on this device');
+      const res = await enablePushWithGesture(
+        () => bitsApi.getPushKey().then((r) => r.publicKey),
+        (sub) => bitsApi.subscribePush(sub),
+        Boolean(hereDeviceId)
+      );
+      if (res === 'enabled') {
+        clearRegistrationNeedsPush();
+        await refreshPushDevices();
+        onShowToast('Push notifications enabled on this device');
+      } else if (res === 'denied') {
+        onShowToast('Notification permission was not granted');
+      } else {
+        onShowToast('Could not enable push');
+      }
     } catch (err: unknown) {
       onShowToast(err instanceof Error ? err.message : 'Could not enable push');
     } finally {

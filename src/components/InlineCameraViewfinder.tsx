@@ -2,13 +2,14 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import { flushSync } from 'react-dom';
 import { motion } from 'framer-motion';
 import { Camera, Image as ImageIcon, Loader2, MicOff, RefreshCw, Video } from 'lucide-react';
+import { createCameraZoomController, CameraZoomController, formatZoomLabel, zoomedCrop } from '../utils/cameraZoom';
 import { embedBitsSignatureInJpegDataUrl, stampBitsSignatureOnVideoBlob } from '../utils/mediaAuth';
 import { usePageVisible } from '../utils/pageVisibility';
 import { watchTrack } from '../utils/lostTrack';
 import { proxyPictureSize, savedPictureSize, verticalCrop } from '../utils/pictureShape';
 import type { CheckedVideo } from '../utils/recordedVideo';
 import { rememberLocalBlob } from '../utils/postDrafts';
-import { playSoftTap, playVoiceNoteCue } from '../utils/sound';
+import { playDetentClick, playSoftTap, playVoiceNoteCue } from '../utils/sound';
 import { formatAudioTime } from './AudioBubble';
 import { canRedraw, openVerticalStream, VerticalStream } from '../utils/verticalStream';
 import { TryAgainButton } from './TryAgainButton';
@@ -104,6 +105,10 @@ const RECORDING_BITRATE = { videoBitsPerSecond: 2_500_000, audioBitsPerSecond: 9
 
 /** The second half of a double tap on the shutter must not end the recording it just started. */
 const DOUBLE_TAP_MS = 400;
+/** Holding down the capture button this long starts hold-to-record video (with vertical slide zoom). */
+const HOLD_RECORD_MS = 220;
+/** Optical zoom stops that emit a subtle tactile click as you cross them. */
+const ZOOM_DETENTS = [0.5, 1, 2, 3, 5];
 
 /** AAC sound by name first: plain "video/mp4" gives Opus in Chrome, which not every iPhone plays. */
 const RECORDING_FORMATS = [
@@ -146,16 +151,43 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
 }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const extraAudioTrackRef = useRef<MediaStreamTrack | null>(null);
+  const zoomCtrlRef = useRef<CameraZoomController | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const verticalRef = useRef<VerticalStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const posterDuringRecRef = useRef<string | undefined>(undefined);
   const recStartRef = useRef<number>(0);
+  const recordTriggerRef = useRef<'tap' | 'hold' | null>(null);
+  const suppressNextClickRef = useRef(false);
+  const holdRef = useRef<{
+    pointerId: number;
+    startY: number;
+    currentY: number;
+    baseY: number;
+    anchorRaw: number;
+    holding: boolean;
+    starting: boolean;
+    cancelled: boolean;
+    timer: number;
+  } | null>(null);
+  const pinchRef = useRef<{
+    source: 'touch' | 'pointer';
+    startDist: number;
+    anchorRaw: number;
+  } | null>(null);
+  const activePointersRef = useRef(new Map<number, { x: number; y: number }>());
+  const zoomHideTimerRef = useRef(0);
+  const lastZoomDisplayRef = useRef(1);
 
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [ready, setReady] = useState(false);
   const [recording, setRecording] = useState(false);
+  const [holdRecording, setHoldRecording] = useState(false);
   const [recSec, setRecSec] = useState(0);
+  const [zoomDisplay, setZoomDisplay] = useState(1);
+  const [digitalScale, setDigitalScale] = useState(1);
+  const [zoomBadgeVisible, setZoomBadgeVisible] = useState(false);
   const [problem, setProblem] = useState<CameraProblem | null>(null);
   const [noSound, setNoSound] = useState(false);
   /** Between the end of a recording and the video */
@@ -186,7 +218,7 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
 
   // Fetched early, because the connection may be gone by the time it is needed
   useEffect(() => {
-    if (mode === 'video') loadCheck().catch(() => {});
+    loadCheck().catch(() => {});
   }, [mode]);
 
   // A selfie is kept the way the viewfinder shows it, so it is only shown mirrored where it can be kept that way
@@ -197,6 +229,18 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
   const cameraWanted = pageVisible || recording;
 
   const stopStream = useCallback(() => {
+    if (holdRef.current) {
+      window.clearTimeout(holdRef.current.timer);
+      holdRef.current.cancelled = true;
+      holdRef.current = null;
+    }
+    window.clearTimeout(zoomHideTimerRef.current);
+    zoomHideTimerRef.current = 0;
+    pinchRef.current = null;
+    activePointersRef.current.clear();
+    recordTriggerRef.current = null;
+    zoomCtrlRef.current?.dispose();
+    zoomCtrlRef.current = null;
     if (recorderRef.current && recorderRef.current.state !== 'inactive') {
       recorderRef.current.onstop = null; // leaving mid-recording discards it
       recorderRef.current.onerror = null;
@@ -209,6 +253,10 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
     recorderRef.current = null;
     verticalRef.current?.stop();
     verticalRef.current = null;
+    if (extraAudioTrackRef.current) {
+      extraAudioTrackRef.current.stop();
+      extraAudioTrackRef.current = null;
+    }
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
@@ -259,6 +307,16 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
           return;
         }
         streamRef.current = stream;
+        zoomCtrlRef.current?.dispose();
+        const videoTrack = stream.getVideoTracks()[0];
+        const ctrl = createCameraZoomController(videoTrack, () => {
+          setDigitalScale(ctrl.digitalScale());
+        });
+        zoomCtrlRef.current = ctrl;
+        lastZoomDisplayRef.current = ctrl.displayZoom();
+        setZoomDisplay(ctrl.displayZoom());
+        setDigitalScale(ctrl.digitalScale());
+        setZoomBadgeVisible(false);
         // A recording has its own way of ending when one of them is lost
         const isRecording = () => recorderRef.current?.state === 'recording';
         const [microphone] = stream.getAudioTracks();
@@ -268,7 +326,7 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
         listen();
         for (const event of ['ended', 'mute', 'unmute']) microphone?.addEventListener(event, listen);
         // Only fires when something else ends it: access taken away, or another app took the camera
-        stream.getVideoTracks()[0]?.addEventListener('ended', () => {
+        videoTrack?.addEventListener('ended', () => {
           if (!isRecording()) report('missing');
         });
         const vid = videoRef.current;
@@ -322,12 +380,32 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
     };
   }, [missingPermission, tryAgain]);
 
+  const syncZoomUI = useCallback((ctrl: CameraZoomController) => {
+    const next = ctrl.displayZoom();
+    const prev = lastZoomDisplayRef.current;
+    for (const stop of ZOOM_DETENTS) {
+      if ((prev < stop && next >= stop) || (prev > stop && next <= stop)) {
+        playDetentClick();
+        break;
+      }
+    }
+    lastZoomDisplayRef.current = next;
+    setZoomDisplay(next);
+    setDigitalScale(ctrl.digitalScale());
+    setZoomBadgeVisible(true);
+    window.clearTimeout(zoomHideTimerRef.current);
+    zoomHideTimerRef.current = window.setTimeout(() => {
+      if (Math.abs(lastZoomDisplayRef.current - 1) < 0.05) setZoomBadgeVisible(false);
+    }, 1200);
+  }, []);
+
   const snapCanvasFrame = useCallback((): { photoUrl: string; proxyUrl: string } | null => {
     const vid = videoRef.current;
     if (!vid || !vid.videoWidth || !vid.videoHeight) return null;
 
-    const crop = verticalCrop({ width: vid.videoWidth, height: vid.videoHeight });
-    const size = savedPictureSize(crop);
+    const baseCrop = verticalCrop({ width: vid.videoWidth, height: vid.videoHeight });
+    const crop = zoomedCrop(baseCrop, zoomCtrlRef.current?.digitalScale() ?? 1);
+    const size = savedPictureSize(baseCrop);
     const canvas = document.createElement('canvas');
     canvas.width = size.width;
     canvas.height = size.height;
@@ -365,7 +443,9 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
     const rec = recorderRef.current;
     if (!rec || rec.state === 'inactive') return;
     endedBecauseRef.current = because;
+    recordTriggerRef.current = null;
     setRecording(false);
+    setHoldRecording(false);
     setFinishing(true);
     playVoiceNoteCue(false);
     rec.stop();
@@ -407,16 +487,42 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
     }
   };
 
-  const handleToggleRecordVideo = () => {
-    if (recording) {
-      if (Date.now() - recStartRef.current > DOUBLE_TAP_MS) finishVideoRecording();
-      return;
-    }
+  const startVideoRecording = async (options?: { fromHold?: boolean }) => {
+    const fromHold = Boolean(options?.fromHold);
     const vid = videoRef.current;
     const camera = streamRef.current;
     if (!vid || !camera || typeof MediaRecorder === 'undefined') {
-      onFallbackNativeCamera();
+      if (!fromHold) onFallbackNativeCamera();
       return;
+    }
+
+    const [picture] = camera.getVideoTracks();
+    let microphone = camera.getAudioTracks().find(canHear);
+    let tempAudioTrack: MediaStreamTrack | null = null;
+    if (!microphone && fromHold && mode === 'photo' && camera.getAudioTracks().length === 0) {
+      try {
+        const audioOnly = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (!isOpenRef.current || holdRef.current?.cancelled) {
+          audioOnly.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        const [mic] = audioOnly.getAudioTracks();
+        audioOnly.getVideoTracks().forEach((t) => t.stop());
+        if (mic && canHear(mic)) {
+          microphone = mic;
+          tempAudioTrack = mic;
+          extraAudioTrackRef.current = mic;
+        } else {
+          mic?.stop();
+        }
+      } catch {
+        // microphone unavailable or denied during QuickTake; record video silently
+      }
+      if (!isOpenRef.current || holdRef.current?.cancelled) {
+        tempAudioTrack?.stop();
+        if (extraAudioTrackRef.current === tempAudioTrack) extraAudioTrackRef.current = null;
+        return;
+      }
     }
 
     const mimeType = RECORDING_FORMATS.find((c) => MediaRecorder.isTypeSupported(c)) ?? '';
@@ -425,14 +531,21 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
     posterDuringRecRef.current = snapCanvasFrame()?.photoUrl;
     recStartRef.current = Date.now();
     endedBecauseRef.current = ENDED_BY_ITSELF;
-    const [picture] = camera.getVideoTracks();
-    const microphone = camera.getAudioTracks().find(canHear);
     const withSound = microphone !== undefined;
 
     try {
       // With a dead microphone in it some browsers wait for its sound and record next to nothing
-      const isWhole = withSound || camera.getAudioTracks().length === 0;
-      const vertical = openVerticalStream(vid, isWhole ? camera : new MediaStream([picture]), mirrored);
+      const baseStream = tempAudioTrack
+        ? new MediaStream([picture, tempAudioTrack])
+        : withSound || camera.getAudioTracks().length === 0
+          ? camera
+          : new MediaStream([picture]);
+      const getDigitalZoom = () => zoomCtrlRef.current?.digitalScale() ?? 1;
+      const needsDigitalRedraw = fromHold && !zoomCtrlRef.current?.isHardware && canRedraw();
+      const vertical = openVerticalStream(vid, baseStream, mirrored, {
+        getDigitalZoom,
+        forceRedraw: needsDigitalRedraw,
+      });
       verticalRef.current = vertical;
       const recorder = new MediaRecorder(vertical.stream, {
         ...(mimeType && { mimeType }),
@@ -451,13 +564,19 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
         if (isOver) return;
         isOver = true;
         stopWatching.forEach((stop) => stop());
+        if (tempAudioTrack) {
+          tempAudioTrack.stop();
+          if (extraAudioTrackRef.current === tempAudioTrack) extraAudioTrackRef.current = null;
+        }
         const ranSec = Math.min(maxVideoSec, (Date.now() - recStartRef.current) / 1000);
         // The server takes the plain type only, without ";codecs=..."
         const outMime = (recorder.mimeType || mimeType || 'video/mp4').split(';')[0];
         const recorded = new Blob(chunksRef.current, { type: outMime });
         const endedBecause = endedBecauseRef.current;
         vertical.stop();
+        recordTriggerRef.current = null;
         setRecording(false); // the browser can end it too
+        setHoldRecording(false);
         setFinishing(true);
         const video = recorded.size > 0 ? await lookInto(recorded, withSound, ranSec) : null;
         if (!isOpenRef.current) return;
@@ -465,7 +584,7 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
         if (!video) {
           setMisfire(recorded.size > 0 ? "The recording didn't turn out. Please try again." : NOTHING_RECORDED);
           if (picture.readyState === 'ended') setProblem('missing');
-          else setNoSound(!canHear(microphone));
+          else setNoSound(mode === 'video' && !canHear(microphone));
           return;
         }
         const signedBlob = stampBitsSignatureOnVideoBlob(video.file);
@@ -487,12 +606,192 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
       recorder.onerror = () => void window.setTimeout(() => void wrapUp(), 500);
 
       recorderRef.current = recorder;
+      recordTriggerRef.current = fromHold ? 'hold' : 'tap';
       setRecSec(0);
       setRecording(true);
+      if (fromHold) setHoldRecording(true);
       playVoiceNoteCue(true);
       recorder.start(250);
     } catch {
+      tempAudioTrack?.stop();
+      if (extraAudioTrackRef.current === tempAudioTrack) extraAudioTrackRef.current = null;
+      recordTriggerRef.current = null;
+      setHoldRecording(false);
       onFallbackNativeCamera();
+    }
+  };
+
+  const handleToggleRecordVideo = () => {
+    if (recording) {
+      if (Date.now() - recStartRef.current > DOUBLE_TAP_MS) finishVideoRecording();
+      return;
+    }
+    void startVideoRecording({ fromHold: false });
+  };
+
+  // --- capture button hold-to-record + vertical finger-slide zoom --------------------------------
+
+  const beginHoldRecord = () => {
+    const hold = holdRef.current;
+    if (!hold || hold.holding || hold.starting || hold.cancelled || !ready || finishing || recording) return;
+    window.clearTimeout(hold.timer);
+    hold.holding = true;
+    hold.starting = true;
+    hold.baseY = hold.currentY;
+    hold.anchorRaw = zoomCtrlRef.current?.value ?? 1;
+    recordTriggerRef.current = 'hold';
+    suppressNextClickRef.current = true;
+    // Cancel any in-progress pinch when hold-recording starts
+    pinchRef.current = null;
+    void startVideoRecording({ fromHold: true });
+  };
+
+  const handleShutterPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    if (!ready || finishing || recording) return;
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    } catch {
+      // ignore synthetic or inactive pointer ids
+    }
+    const timer = window.setTimeout(beginHoldRecord, HOLD_RECORD_MS);
+    holdRef.current = {
+      pointerId: e.pointerId,
+      startY: e.clientY,
+      currentY: e.clientY,
+      baseY: e.clientY,
+      anchorRaw: zoomCtrlRef.current?.value ?? 1,
+      holding: false,
+      starting: false,
+      cancelled: false,
+      timer,
+    };
+  };
+
+  const handleShutterPointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    const hold = holdRef.current;
+    if (!hold || hold.pointerId !== e.pointerId) return;
+    hold.currentY = e.clientY;
+    if (!hold.holding) {
+      // Sliding upward immediately begins hold-to-record + zoom smoothly
+      if (hold.startY - e.clientY > 14) beginHoldRecord();
+      return;
+    }
+    const ctrl = zoomCtrlRef.current;
+    if (!ctrl) return;
+    const dyUp = hold.baseY - e.clientY;
+    const before = ctrl.value;
+    ctrl.zoomByVerticalDrag(hold.anchorRaw, dyUp);
+    // Re-anchor at min/max bounds so reversing finger direction responds with zero dead zone
+    if ((ctrl.value >= ctrl.caps.max - 0.0005 && dyUp > 0) || (ctrl.value <= ctrl.caps.min + 0.0005 && dyUp < 0)) {
+      hold.baseY = e.clientY;
+      hold.anchorRaw = ctrl.value;
+    }
+    if (Math.abs(ctrl.value - before) > 0.0005) syncZoomUI(ctrl);
+  };
+
+  const endShutterHold = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    const hold = holdRef.current;
+    if (!hold || hold.pointerId !== e.pointerId) return;
+    window.clearTimeout(hold.timer);
+    const wasHolding = hold.holding;
+    hold.cancelled = true;
+    holdRef.current = null;
+    if (wasHolding) {
+      suppressNextClickRef.current = true;
+      window.setTimeout(() => {
+        suppressNextClickRef.current = false;
+      }, 120);
+      setHoldRecording(false);
+      recordTriggerRef.current = null;
+      finishVideoRecording();
+    }
+  };
+
+  const handleShutterClick = () => {
+    if (suppressNextClickRef.current) {
+      suppressNextClickRef.current = false;
+      return;
+    }
+    if (recording) {
+      handleToggleRecordVideo();
+      return;
+    }
+    if (mode === 'photo') handleSnapPhoto();
+    else handleToggleRecordVideo();
+  };
+
+  // --- two-finger pinch-to-zoom on viewfinder (disabled while hold-recording!) -------------------
+
+  const canPinchZoom = () =>
+    ready && !finishing && zoomCtrlRef.current !== null && recordTriggerRef.current !== 'hold' && !holdRef.current?.holding;
+
+  const startPinch = (source: 'touch' | 'pointer', dist: number) => {
+    const ctrl = zoomCtrlRef.current;
+    if (!ctrl || !canPinchZoom()) return;
+    pinchRef.current = { source, startDist: Math.max(10, dist), anchorRaw: ctrl.value };
+  };
+
+  const updatePinch = (source: 'touch' | 'pointer', dist: number) => {
+    const pinch = pinchRef.current;
+    const ctrl = zoomCtrlRef.current;
+    if (!pinch || pinch.source !== source || !ctrl || !canPinchZoom()) return;
+    const before = ctrl.value;
+    ctrl.zoomByFactor(pinch.anchorRaw, Math.max(10, dist) / pinch.startDist);
+    if (Math.abs(ctrl.value - before) > 0.0005) syncZoomUI(ctrl);
+  };
+
+  const handleViewfinderTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length === 2 && canPinchZoom()) {
+      const dist = Math.hypot(
+        e.touches[1].clientX - e.touches[0].clientX,
+        e.touches[1].clientY - e.touches[0].clientY
+      );
+      startPinch('touch', dist);
+    }
+  };
+
+  const handleViewfinderTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length === 2 && pinchRef.current?.source === 'touch') {
+      const dist = Math.hypot(
+        e.touches[1].clientX - e.touches[0].clientX,
+        e.touches[1].clientY - e.touches[0].clientY
+      );
+      updatePinch('touch', dist);
+    }
+  };
+
+  const handleViewfinderTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length < 2 && pinchRef.current?.source === 'touch') {
+      pinchRef.current = null;
+    }
+  };
+
+  const handleViewfinderPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (pinchRef.current?.source === 'touch') return;
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (activePointersRef.current.size === 2 && canPinchZoom()) {
+      const [a, b] = Array.from(activePointersRef.current.values());
+      startPinch('pointer', Math.hypot(b.x - a.x, b.y - a.y));
+    }
+  };
+
+  const handleViewfinderPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!activePointersRef.current.has(e.pointerId)) return;
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (activePointersRef.current.size === 2 && pinchRef.current?.source === 'pointer') {
+      const [a, b] = Array.from(activePointersRef.current.values());
+      updatePinch('pointer', Math.hypot(b.x - a.x, b.y - a.y));
+    }
+  };
+
+  const handleViewfinderPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    activePointersRef.current.delete(e.pointerId);
+    if (activePointersRef.current.size < 2 && pinchRef.current?.source === 'pointer') {
+      pinchRef.current = null;
     }
   };
 
@@ -543,8 +842,20 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
   const pill =
     'px-3 py-1.5 rounded-full bg-black/55 backdrop-blur-md text-white text-[12.5px] font-semibold flex items-center gap-1.5';
 
+  const showZoomBadge = ready && !finishing && (zoomBadgeVisible || Math.abs(zoomDisplay - 1) >= 0.05);
+
   return (
-    <div className="absolute inset-0 overflow-hidden bg-black text-white">
+    <div
+      onTouchStart={handleViewfinderTouchStart}
+      onTouchMove={handleViewfinderTouchMove}
+      onTouchEnd={handleViewfinderTouchEnd}
+      onTouchCancel={handleViewfinderTouchEnd}
+      onPointerDown={handleViewfinderPointerDown}
+      onPointerMove={handleViewfinderPointerMove}
+      onPointerUp={handleViewfinderPointerUp}
+      onPointerCancel={handleViewfinderPointerUp}
+      className="absolute inset-0 overflow-hidden bg-black text-white touch-none select-none"
+    >
       {/* Same rule as an upright post in the feed: full height, the sides may fall outside a narrow phone */}
       <div className="absolute inset-0 flex justify-center">
         <div data-testid="viewfinder-picture" className="relative h-full aspect-[9/16] shrink-0 overflow-hidden">
@@ -558,6 +869,14 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
               handlePictureSize();
             }}
             onResize={handlePictureSize}
+            style={
+              digitalScale > 1.001
+                ? {
+                    transform: mirrored ? `scaleX(-1) scale(${digitalScale})` : `scale(${digitalScale})`,
+                    transformOrigin: 'center center',
+                  }
+                : undefined
+            }
             className={`absolute inset-0 w-full h-full object-cover ${mirrored ? 'scale-x-[-1]' : ''}`}
           />
         </div>
@@ -622,6 +941,16 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
       </div>
 
       <div className="pointer-events-none absolute inset-x-0 bottom-0 safe-bottom">
+        {showZoomBadge && (
+          <div className="flex justify-center mb-2">
+            <span
+              data-testid="camera-zoom-badge"
+              className="px-2.5 py-1 rounded-full bg-black/60 backdrop-blur-md border border-white/15 text-white text-[12px] font-bold tabular-nums"
+            >
+              {formatZoomLabel(zoomDisplay)}
+            </span>
+          </div>
+        )}
         <div className="relative h-[76px] mb-2 flex items-center justify-center">
           {!busy && uploadButton && (
             <div className="pointer-events-auto absolute left-6">{uploadButton}</div>
@@ -630,14 +959,27 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
             type="button"
             disabled={!ready || finishing}
             whileTap={{ scale: 0.92 }}
-            onClick={mode === 'photo' ? handleSnapPhoto : handleToggleRecordVideo}
-            aria-label={mode === 'photo' ? 'Snap photo' : recording ? 'Stop recording' : 'Record video'}
-            className="pointer-events-auto w-[76px] h-[76px] rounded-full border-4 border-white bg-black/20 flex items-center justify-center cursor-pointer disabled:opacity-50"
+            onPointerDown={handleShutterPointerDown}
+            onPointerMove={handleShutterPointerMove}
+            onPointerUp={endShutterHold}
+            onPointerCancel={endShutterHold}
+            onContextMenu={(e) => e.preventDefault()}
+            onClick={handleShutterClick}
+            aria-label={recording ? 'Stop recording' : mode === 'photo' ? 'Snap photo' : 'Record video'}
+            className={`pointer-events-auto w-[76px] h-[76px] rounded-full border-4 bg-black/20 flex items-center justify-center cursor-pointer disabled:opacity-50 touch-none select-none transition-transform duration-150 ${
+              holdRecording ? 'scale-110 border-[var(--warm-accent-dark)]' : 'border-white'
+            }`}
           >
-            {mode === 'photo' ? (
+            {recording ? (
+              <span
+                className={
+                  holdRecording
+                    ? 'w-[54px] h-[54px] rounded-full bg-[var(--warm-accent-dark)]'
+                    : 'w-7 h-7 rounded-[8px] bg-[var(--warm-accent-dark)]'
+                }
+              />
+            ) : mode === 'photo' ? (
               <span className="w-[60px] h-[60px] rounded-full bg-white" />
-            ) : recording ? (
-              <span className="w-7 h-7 rounded-[8px] bg-[var(--warm-accent-dark)]" />
             ) : (
               <span className="w-[60px] h-[60px] rounded-full bg-[var(--warm-accent-dark)]" />
             )}

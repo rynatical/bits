@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { AnimatePresence, motion, MotionConfig } from 'framer-motion';
 import {
   ArrowUp,
+  Bell,
   Camera,
   Check,
   CheckCircle2,
@@ -71,7 +72,14 @@ import { FeedMediaCacheManager, getMountWindow } from './utils/mediaCache';
 import { scrollMotion } from './utils/motion';
 import { LostPosts, mayBePosted, sendOnce, Settled } from './utils/lostPosts';
 import { listenForOpenRequests, OpenRequest, requestFromAddress } from './utils/openRequests';
-import { getCurrentEndpoint, registerBitsServiceWorker } from './utils/pushClient';
+import {
+  checkPushGate,
+  clearRegistrationNeedsPush,
+  enablePushWithGesture,
+  getCurrentEndpoint,
+  registerBitsServiceWorker,
+  registrationNeedsPushFor,
+} from './utils/pushClient';
 import { linkPushToSignIn, rememberPushBeforeSignOut } from './utils/pushLink';
 import { playDetentClick, playSoftTap } from './utils/sound';
 import { codeIsSaved, CodeTrouble, codeTroubleOf } from './utils/unsavedCode';
@@ -303,6 +311,42 @@ export function App() {
   const [promptExpiresAt, setPromptExpiresAt] = useState(0);
   const [updateReady, setUpdateReady] = useState(false);
   const [newBitsReady, setNewBitsReady] = useState(false);
+  const [needsRegPush, setNeedsRegPush] = useState(false);
+
+  useEffect(() => {
+    if (!currentUser) {
+      setNeedsRegPush(false);
+      return;
+    }
+    setNeedsRegPush(registrationNeedsPushFor(currentUser.id) && checkPushGate().status === 'ready');
+  }, [currentUser]);
+
+  const handleTurnOnRegPush = () => {
+    playSoftTap();
+    // Call synchronously in the tap handler to preserve iOS Safari PWA user activation.
+    const promise = enablePushWithGesture(
+      () => bitsApi.getPushKey().then((r) => r.publicKey),
+      (sub) => bitsApi.subscribePush(sub),
+      false
+    );
+    void promise
+      .then((res) => {
+        if (res === 'enabled') {
+          clearRegistrationNeedsPush();
+          setNeedsRegPush(false);
+          showToast('Notifications are on');
+        } else if (res === 'denied') {
+          clearRegistrationNeedsPush();
+          setNeedsRegPush(false);
+          showToast('Notifications were blocked. You can turn them on in settings.');
+        } else {
+          showToast('Could not turn on notifications right now.');
+        }
+      })
+      .catch(() => {
+        showToast('Could not turn on notifications right now.');
+      });
+  };
 
   // 120Hz Virtualized Detent Feed & Strategic Media Cache (lazy-initialized once!)
   const [activeSlideIndex, setActiveSlideIndex] = useState(0);
@@ -1876,7 +1920,7 @@ export function App() {
             navigatePath('/');
             setUnauthedScreen('landing');
           }}
-          onAuthComplete={async (user, connectedWith) => {
+          onAuthComplete={async (user, connectedWith, pushResult) => {
             // Hydrate User B's data BEFORE rendering authenticated shell (zero cross-user flash! Fixes H-P2-5)
             await hydrateUserData(user);
             setCurrentUser(user);
@@ -1886,9 +1930,14 @@ export function App() {
             if (connectedWith) {
               navigatePath('/', true);
               setNfcInviteCode(null);
-              showToast(`You and ${connectedWith.displayName} are friends now`);
-            } else if (isAuthOrWelcomePath(window.location.pathname)) {
-              navigatePath('/', true);
+              showToast(
+                pushResult === 'enabled'
+                  ? `You and ${connectedWith.displayName} are friends now · Notifications on`
+                  : `You and ${connectedWith.displayName} are friends now`
+              );
+            } else {
+              if (isAuthOrWelcomePath(window.location.pathname)) navigatePath('/', true);
+              if (pushResult === 'enabled') showToast('Notifications are on');
             }
           }}
         />
@@ -1994,18 +2043,36 @@ export function App() {
 
               {/* Non-blocking graceful update reload pill (GC Hub live version_changed pattern) */}
               <AnimatePresence>
-                {(updateReady || newBitsReady) && (
+                {(updateReady || newBitsReady || needsRegPush) && (
                   <motion.button
-                    key={updateReady ? 'update' : 'new-bits'}
+                    key={updateReady ? 'update' : newBitsReady ? 'new-bits' : 'reg-push'}
                     type="button"
                     initial={{ opacity: 0, y: -16 }}
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: -16 }}
-                    onClick={() => (updateReady ? loadNewVersion() : void showNewBits())}
-                    className="absolute top-14 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] text-[12px] font-bold flex items-center gap-1.5 shadow-lg cursor-pointer"
+                    onClick={() =>
+                      updateReady
+                        ? loadNewVersion()
+                        : newBitsReady
+                          ? void showNewBits()
+                          : handleTurnOnRegPush()
+                    }
+                    className="absolute top-14 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] text-[12px] font-bold flex items-center gap-1.5 shadow-lg cursor-pointer whitespace-nowrap"
                   >
-                    {updateReady ? <RefreshCw className="w-3.5 h-3.5" /> : <ArrowUp className="w-3.5 h-3.5" />}
-                    <span>{updateReady ? 'New version · Tap to reload' : 'New bits'}</span>
+                    {updateReady ? (
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    ) : newBitsReady ? (
+                      <ArrowUp className="w-3.5 h-3.5" />
+                    ) : (
+                      <Bell className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {updateReady
+                        ? 'New version · Tap to reload'
+                        : newBitsReady
+                          ? 'New bits'
+                          : 'Turn on notifications'}
+                    </span>
                   </motion.button>
                 )}
               </AnimatePresence>
