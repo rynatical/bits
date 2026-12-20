@@ -99,6 +99,34 @@ describe('one comment', () => {
     expect(within(row('c2')).getByRole('button', { name: 'View Maya' }).className).toContain('w-6');
   });
 
+  /** The parts of a comment that lead to a profile */
+  const mentions = () =>
+    [...screen.getByTestId('comment-content').querySelectorAll('button')].map((el) => el.textContent);
+
+  it.each([
+    ['@ben', ['@ben']],
+    ['Ask @ben, @maya and (@Ben)!', ['@ben', '@maya', '@Ben']],
+    ["It was @ben. And @maya's idea", ['@ben', '@maya']],
+    ['first line\n@ben', ['@ben']],
+    ['@benjamin and @ben_ and @ben-hur are others', []],
+    ['@bené is another word, and so is é@ben', []],
+    ['Write to jane@ben.example or jane.doe@ben', []],
+    ['The page @ben.example', []],
+    ['https://video.example/@ben and http://x.example/?by=@ben', []],
+    ['www.video.example/@ben or video.example/@ben', []],
+    ['@nobody', []],
+  ])('"%s" leads to the people it names, and only to them', (text, named) => {
+    open([comment('c1', { text })]);
+    expect(mentions()).toEqual(named);
+    expect(screen.getByTestId('comment-content').textContent).toBe(text);
+  });
+
+  it('opens the profile of a person it names', () => {
+    const { props } = open([comment('c1', { text: 'Hi @Ben' })]);
+    tap('@Ben');
+    expect(props.onSelectFriend).toHaveBeenCalledWith('ben');
+  });
+
   it('keeps room for a GIF before it has loaded', () => {
     open([comment('c1', { type: 'gif', gif: GIF })]);
     expect(screen.getByLabelText('A wave').closest<HTMLElement>('[style*="aspect-ratio"]')?.style.aspectRatio).toBe('200 / 120');

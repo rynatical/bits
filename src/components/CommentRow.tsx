@@ -2,6 +2,7 @@ import React from 'react';
 import { motion, useIsPresent, useReducedMotion } from 'framer-motion';
 import { MoreHorizontal } from 'lucide-react';
 import { Friend, Reply } from '../types';
+import { splitAtHandles } from '../utils/mentions';
 import { AudioBubble } from './AudioBubble';
 import { Avatar } from './Avatar';
 import { AutoplayGif } from './GifKeyboardDrawer';
@@ -146,11 +147,9 @@ const Content: React.FC<Pick<CommentRowProps, 'comment' | 'friendsMap' | 'onSele
 
 /** Turns "@handle" of somebody you know into a way to their profile. */
 function withMentions(text: string, friendsMap: Record<string, Friend>, onSelectFriend: (id: string) => void) {
-  return text.split(/(@[a-z0-9_]{2,24})/gi).map((part, i) => {
-    const friend = part.startsWith('@')
-      ? Object.values(friendsMap).find((f) => f.handle.toLowerCase() === part.slice(1).toLowerCase())
-      : undefined;
-    if (!friend) return <React.Fragment key={i}>{part}</React.Fragment>;
+  return splitAtHandles(text).map((part, i) => {
+    const friend = part.handle && Object.values(friendsMap).find((f) => f.handle.toLowerCase() === part.handle);
+    if (!friend) return <React.Fragment key={i}>{part.text}</React.Fragment>;
     return (
       <button
         key={i}
@@ -158,7 +157,7 @@ function withMentions(text: string, friendsMap: Record<string, Friend>, onSelect
         onClick={() => onSelectFriend(friend.id)}
         className="font-semibold text-[var(--warm-accent)] cursor-pointer"
       >
-        {part}
+        {part.text}
       </button>
     );
   });
