@@ -386,7 +386,7 @@ const script: Array<Question | (() => Promise<void>)> = [
   q('POST /api/auth/recover', recovery({ attemptId: 'another-attempt-' })),
   q('POST /api/auth/recover', recovery({ attemptId: undefined })),
   q('POST /api/auth/recover', recovery({ newPassword: 'Something else 1' })),
-  q('POST /api/auth/recover', recovery()),
+  q('POST /api/auth/recover', recovery({ handle: ' @Sam' })),
   q('GET /api/auth/me'),
 
   // Leaving
@@ -406,7 +406,7 @@ const script: Array<Question | (() => Promise<void>)> = [
   q('POST /api/auth/register', signUp({ password: 'short' })),
   q('POST /api/auth/register', signUp({ inviteCode: undefined })),
   q('POST /api/auth/register', signUp({ inviteCode: 'nothing' })),
-  q('POST /api/auth/register', signUp({ handle: 'sam' })),
+  q('POST /api/auth/register', signUp({ handle: '@Sam' })),
   lost('POST /api/auth/register', signUp(), ['nora', (b) => b.user.id]),
   q('GET /api/auth/me'),
   q('POST /api/auth/register', signUp({ attemptId: 'another-attempt-' })),
@@ -414,6 +414,8 @@ const script: Array<Question | (() => Promise<void>)> = [
   q('POST /api/auth/register', signUp()),
   q('GET /api/auth/me'),
   q('GET /api/circle'),
+  q('POST /api/auth/recovery-code', { password: 'not mine' }),
+  q('POST /api/auth/recovery-code', { password: PASSWORD }),
   q('POST /api/auth/password', newPassword),
   q('POST /api/auth/password', { currentPassword: NEXT, newPassword: PASSWORD }),
   q('POST /api/auth/password', newPassword), // too late: the password has changed again since

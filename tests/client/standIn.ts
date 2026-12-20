@@ -288,6 +288,7 @@ const sentBefore = <T extends Seed>(list: T[], clientId: unknown) =>
 
 const ONE_MOMENT = 'One moment. Please try again.';
 const RETRY_MS = 15 * 60_000;
+const plainHandle = (raw: unknown) => String(raw ?? '').trim().toLowerCase().replace(/^@+/, '');
 const isPassword = (raw: unknown) => typeof raw === 'string' && raw.length >= 8 && raw.length <= 128;
 
 function newCode() {
@@ -336,14 +337,15 @@ export const routes: Record<string, (asked: Asked) => Answer> = {
     ok({ status: 'ok', version: '1', bootId: 'b', startedAt: 1, refreshedAt: 1, firstAccount: false, writesCaptions: false, uptimeSec: 1 }),
   'GET /api/auth/me': () => ok({ user: { ...server.me, notifPrefs: server.prefs } }),
   'POST /api/auth/login': () => {
-    server.signedIn = true;
+    Object.assign(server, { signedIn: true, unheardSince: null });
     return ok({ user: { ...server.me, notifPrefs: server.prefs }, connectedWith: null });
   },
   'POST /api/auth/logout': () => {
     server.signedIn = false;
     return ok({ ok: true });
   },
-  'POST /api/auth/register': ({ body: { handle, displayName, password, inviteCode, attemptId } }) => {
+  'POST /api/auth/register': ({ body: { displayName, password, inviteCode, attemptId, ...body } }) => {
+    const handle = plainHandle(body.handle);
     if (!/^[a-z0-9_]{2,24}$/.test(handle)) return refuse(400, 'Handle must be 2 to 24 letters, numbers, or underscores');
     if (!words(displayName)) return refuse(400, 'Display name is required');
     if (!isPassword(password)) return refuse(400, 'Password must be between 8 and 128 characters');
@@ -374,7 +376,8 @@ export const routes: Record<string, (asked: Asked) => Answer> = {
       );
     });
   },
-  'POST /api/auth/recover': ({ body: { handle, recoveryCode, newPassword, attemptId } }) => {
+  'POST /api/auth/recover': ({ body: { recoveryCode, newPassword, attemptId, ...body } }) => {
+    const handle = plainHandle(body.handle);
     if (!isPassword(newPassword)) return refuse(400, 'New password must be 8 to 128 characters');
     return oncePerAttempt('recover', attemptId, [handle, recoveryCode, newPassword], () =>
       handle === server.me.handle && recoveryCode === server.recoveryCode
@@ -392,6 +395,10 @@ export const routes: Record<string, (asked: Asked) => Answer> = {
       return ok({ ok: true, ...setPassword(newPassword) });
     });
   },
+  'POST /api/auth/recovery-code': ({ body }) =>
+    body.password === server.password
+      ? ok({ recoveryCode: newCode() })
+      : { status: 403, body: { error: 'That password is not right', code: 'WRONG_PASSWORD' } },
   'PATCH /api/profile': ({ body }) => {
     const name = words(body.displayName);
     if (name === '') return refuse(400, 'Your name cannot be empty');
