@@ -185,7 +185,7 @@ export interface ActivityItem {
   targetReplyId: string | null;
   title: string;
   body: string;
-  /** Where a tap leads: /post/<id>?comment=<id>, /prompt or /friend/<id> */
+  /** Where a tap leads: /post/<id>?comment=<id>, /prompt?answer=<id>&reply=<id> or /friend/<id> */
   url: string;
   readAt: number | null;
   createdAt: number;

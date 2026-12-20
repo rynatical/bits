@@ -104,6 +104,8 @@ describe('parseAppLink', () => {
     ['/post/post_12ab', { kind: 'post', postId: 'post_12ab' }],
     ['/post/post_12ab?comment=cmt_9', { kind: 'post', postId: 'post_12ab', commentId: 'cmt_9' }],
     ['/prompt', { kind: 'prompt' }],
+    ['/prompt?answer=pr_1&reply=pvr_2', { kind: 'prompt', answerId: 'pr_1', replyId: 'pvr_2' }],
+    ['/prompt?answer=../x', { kind: 'prompt' }],
     ['/friend/u_1', { kind: 'friend', friendId: 'u_1' }],
     ['https://bits.example/post/post_1', { kind: 'post', postId: 'post_1' }],
     ['/', null],

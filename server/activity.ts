@@ -9,13 +9,17 @@ export interface NotificationTarget {
   actorId?: string | null;
   targetPostId?: string | null;
   targetCommentId?: string | null;
+  targetResponseId?: string | null;
+  targetReplyId?: string | null;
 }
 
 /** Where a notification leads, in the list and when a push is tapped. */
-export function notificationPath({ kind, actorId, targetPostId, targetCommentId }: NotificationTarget): string {
+export function notificationPath(about: NotificationTarget): string {
+  const { kind, actorId, targetPostId, targetCommentId, targetResponseId, targetReplyId } = about;
   if (targetPostId) return `/post/${targetPostId}${targetCommentId ? `?comment=${targetCommentId}` : ''}`;
   if (kind === 'nfc_connect' && actorId) return `/friend/${actorId}`;
-  return '/prompt'; // the Daily Prompt itself, or a reply to your answer
+  if (targetResponseId && targetReplyId) return `/prompt?answer=${targetResponseId}&reply=${targetReplyId}`;
+  return '/prompt';
 }
 
 /**
@@ -73,12 +77,12 @@ export function mountActivityRoutes(app: Express, { db, requireAuth }: { db: Dat
           actorId: r.actor_id,
           targetPostId: r.target_post_id,
           targetCommentId: r.target_comment_id,
+          targetResponseId: r.target_response_id,
+          targetReplyId: r.target_reply_id,
         };
         return {
           id: r.id,
           ...target,
-          targetResponseId: r.target_response_id,
-          targetReplyId: r.target_reply_id,
           title: r.title,
           body: wordsFor(db, visible, r.body).text,
           url: notificationPath(target),

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import request from 'supertest';
+import { vi } from 'vitest';
 import { BitsServerInstance, createBitsServer } from '../../server/app.ts';
 import { registerUnconnected } from './helpers.ts';
 
@@ -11,6 +12,15 @@ export interface Person {
   id: string;
   handle: string;
   cookies: string[];
+}
+
+export interface Push {
+  to: string;
+  title: string;
+  body: string;
+  tag: string;
+  url: string;
+  account: string;
 }
 
 /** A phone photo small enough for a test: JPEG start, the bits mark, JPEG end. */
@@ -78,6 +88,28 @@ export class World {
   call(who: Person | null, method: 'get' | 'post' | 'patch' | 'put' | 'delete', url: string) {
     const req = request(this.srv.app)[method](url);
     return who ? req.set('Cookie', who.cookies) : req;
+  }
+
+  /**
+   * Gives each of these people a phone with notifications on and collects what arrives, as it was
+   * sent. `deliver` can hold a push back or make it fail.
+   */
+  phones(people: Person[], deliver: (to: string) => Promise<void> = async () => {}): Push[] {
+    const arrived: Push[] = [];
+    (this.srv.push as unknown as { offline: boolean }).offline = false;
+    vi.spyOn(this.srv.push, 'deliver').mockImplementation(async (phone, content) => {
+      const to = phone.endpoint.match(/phone-(\w+)-/)![1];
+      arrived.push({ to, ...JSON.parse(content) });
+      await deliver(to);
+    });
+    const add = this.srv.db.prepare(
+      `INSERT INTO push_subscriptions (id, endpoint, endpoint_key, p256dh, auth, user_id, label, created_at, updated_at)
+       VALUES (?, ?, ?, 'p', 'a', ?, 'phone', 1, 1)`
+    );
+    people.forEach((who, i) => {
+      add.run(`dev_${i}`, `https://web.push.apple.com/phone-${who.handle}-${i}`, `key${i}`, who.id);
+    });
+    return arrived;
   }
 
   async signInAgain(who: Person, userAgent = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X)'): Promise<Person> {

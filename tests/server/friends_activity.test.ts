@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { World } from './world.ts';
 
 describe('Friends, invites, activity and live news', () => {
@@ -6,7 +6,10 @@ describe('Friends, invites, activity and live news', () => {
   beforeEach(async () => {
     w = await World.create();
   });
-  afterEach(() => w.close());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    return w.close();
+  });
 
   const circleOf = async (who: typeof w.ana): Promise<string[]> =>
     (await w.call(who, 'get', '/api/circle').expect(200)).body.friends.map((f: { handle: string }) => f.handle).sort();
@@ -151,7 +154,7 @@ describe('Friends, invites, activity and live news', () => {
 
       expect(notifications.map((n) => [n.kind, n.url])).toEqual([
         ['nfc_connect', `/friend/${eva.id}`],
-        ['comment_reply', '/prompt'],
+        ['comment_reply', `/prompt?answer=${answer.id}&reply=${toAnswer.id}`],
         ['daily_prompt', '/prompt'], // one: yesterday's prompt is over
         ['video_reply', `/post/${reply}`],
         ['mention', `/post/${postId}?comment=${mention}`],
@@ -203,24 +206,18 @@ describe('Friends, invites, activity and live news', () => {
     });
   });
 
-  it('gives every push notification the address of what it is about', async () => {
-    const sent: string[] = [];
-    const send = w.srv.push.sendToDevice.bind(w.srv.push);
-    w.srv.push.sendToDevice = async (id, payload, options) => {
-      sent.push(payload.url);
-      return send(id, payload, options);
-    };
-    w.srv.db
-      .prepare(
-        `INSERT INTO push_subscriptions (id, endpoint, endpoint_key, p256dh, auth, user_id, label, created_at, updated_at)
-         VALUES ('dev_1', 'https://web.push.apple.com/a-0123456789', 'k', 'p', 'a', ?, 'phone', 1, 1)`
-      )
-      .run(w.ana.id);
-
+  it('tells the phone what each push is about and whose it is', async () => {
+    const sent = w.phones([w.ana]);
     const postId = await w.post(w.ana, { type: 'discussion', text: 'Hello' });
     const comment = await w.comment(w.ben, postId, 'Hi');
-    await w.startPrompt();
+    const answer = await w.answer(w.ana, await w.startPrompt());
+    const reply = await w.replyToAnswer(w.ben, answer.id);
 
-    expect(sent).toEqual([`/post/${postId}?comment=${comment}`, '/prompt']);
+    expect(sent.map((p) => p.url)).toEqual([
+      `/post/${postId}?comment=${comment}`,
+      '/prompt',
+      `/prompt?answer=${answer.id}&reply=${reply.id}`,
+    ]);
+    expect(sent.every((p) => p.account === w.ana.id)).toBe(true);
   });
 });

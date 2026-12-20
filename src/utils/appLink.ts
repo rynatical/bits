@@ -1,6 +1,6 @@
 export type AppLink =
   | { kind: 'post'; postId: string; commentId?: string }
-  | { kind: 'prompt' }
+  | { kind: 'prompt'; answerId?: string; replyId?: string }
   | { kind: 'friend'; friendId: string };
 
 /** What an address inside the app opens: from a notification, the activity list, or the address bar. */
@@ -13,10 +13,15 @@ export function parseAppLink(url: string): AppLink | null {
   }
   const [, page, id, ...rest] = parsed.pathname.split('/');
   if (rest.length > 0) return null;
-  if (page === 'prompt' && !id) return { kind: 'prompt' };
+  const idIn = (name: string) => parsed.searchParams.get(name)?.match(/^\w+$/)?.[0];
+  if (page === 'prompt' && !id) {
+    const answerId = idIn('answer');
+    const replyId = idIn('reply');
+    return { kind: 'prompt', ...(answerId && { answerId }), ...(replyId && { replyId }) };
+  }
   if (!id || !/^\w+$/.test(id)) return null;
   if (page === 'friend') return { kind: 'friend', friendId: id };
   if (page !== 'post') return null;
-  const commentId = parsed.searchParams.get('comment') ?? '';
-  return { kind: 'post', postId: id, ...(/^\w+$/.test(commentId) ? { commentId } : {}) };
+  const commentId = idIn('comment');
+  return { kind: 'post', postId: id, ...(commentId && { commentId }) };
 }

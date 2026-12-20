@@ -139,7 +139,7 @@ describe('Upgrading a database people already use', () => {
       const as = (req: request.Test) => req.set('Cookie', 'bits_session=token-a');
       const list = await as(request(srv.app).get('/api/notifications')).expect(200);
       expect(list.body.notifications.map((n: { url: string }) => n.url)).toEqual([
-        '/prompt',
+        '/prompt?answer=pr_1&reply=pvr_1',
         '/post/post_1?comment=cmt_2',
         '/post/post_1?comment=cmt_1',
         '/friend/u_b',
