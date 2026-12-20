@@ -24,6 +24,11 @@ interface CommentRowProps {
   onMove: () => void;
 }
 
+/*
+ * Every touch area is 44 px high or close to it. Nothing moves for that: they reach over what is around them
+ * (z-[1]). Where two of them meet the lower one wins, and a recording or a mention wins over both (z-[2]).
+ */
+
 /**
  * One comment. Every part has its place: picture, name, time, whom it answers, what it says, Reply.
  * A part that is missing leaves no gap, and none moves what is above it, whatever kind it is.
@@ -61,7 +66,14 @@ export const CommentRow: React.FC<CommentRowProps> = ({
             lit ? 'before:bg-[var(--warm-tint)]' : 'before:bg-transparent'
           }`}
         >
-          <Avatar friend={author} size={nested ? 'xs' : 'sm'} onClick={() => onSelectFriend(author.id)} />
+          <button
+            type="button"
+            aria-label={`View ${author.name}`}
+            onClick={() => onSelectFriend(author.id)}
+            className="relative after:absolute after:top-0 after:left-1/2 after:size-11 after:-translate-x-1/2 shrink-0 rounded-full cursor-pointer transition-transform active:scale-90"
+          >
+            <Avatar friend={author} size={nested ? 'xs' : 'sm'} />
+          </button>
           <div className="relative flex-1 min-w-0">
             <div className="flex items-start">
               <div className="flex-1 min-w-0 flex flex-wrap items-baseline gap-x-1.5">
@@ -69,9 +81,9 @@ export const CommentRow: React.FC<CommentRowProps> = ({
                   <button
                     type="button"
                     onClick={() => onSelectFriend(author.id)}
-                    className="min-w-0 truncate text-[13.5px] leading-5 font-semibold text-[var(--label-primary)] cursor-pointer"
+                    className="relative z-[1] after:absolute after:left-0 after:top-0 after:-bottom-6 after:w-full after:min-w-11 min-w-0 text-[13.5px] leading-5 font-semibold text-[var(--label-primary)] cursor-pointer"
                   >
-                    {author.isYou ? 'You' : author.firstName}
+                    <span className="block truncate">{author.isYou ? 'You' : author.firstName}</span>
                   </button>
                   <span className="shrink-0 text-[12px] leading-5 text-[var(--label-secondary)]">
                     {comment.timestamp}
@@ -97,12 +109,13 @@ export const CommentRow: React.FC<CommentRowProps> = ({
               <Content comment={comment} friendsMap={friendsMap} onSelectFriend={onSelectFriend} />
             </div>
 
-            {/* Reply can be touched over the end of the words, but not over a recording or a mention */}
             <div className="mt-1 flex">
               <button
                 type="button"
                 onClick={onReply}
-                className="relative after:absolute after:-inset-x-2 after:-top-5 after:-bottom-3.5 text-[12px] leading-4 font-semibold text-[var(--label-secondary)] hover:text-[var(--label-primary)] cursor-pointer"
+                className={`relative z-[1] after:absolute after:left-0 after:-inset-y-3.5 ${
+                  comment.type === 'audio' ? 'after:-right-44' : 'after:-right-4' // past the end of the recording
+                } text-[12px] leading-4 font-semibold text-[var(--label-secondary)] hover:text-[var(--label-primary)] cursor-pointer`}
               >
                 Reply
               </button>
@@ -128,7 +141,7 @@ const Content: React.FC<Pick<CommentRowProps, 'comment' | 'friendsMap' | 'onSele
   }
   if (comment.type === 'audio' && comment.audioUrl) {
     return (
-      <div className="relative z-[1]">
+      <div className="relative z-[2]">
         <AudioBubble
           audioUrl={comment.audioUrl}
           durationSec={comment.audioDurationSec ?? 1}
@@ -158,7 +171,7 @@ function withMentions(text: string, friendsMap: Record<string, Friend>, onSelect
         key={i}
         type="button"
         onClick={() => onSelectFriend(friend.id)}
-        className="relative z-[1] font-semibold text-[var(--warm-accent)] cursor-pointer"
+        className="relative z-[2] font-semibold text-[var(--warm-accent)] cursor-pointer"
       >
         {part.text}
       </button>

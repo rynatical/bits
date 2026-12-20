@@ -23,7 +23,7 @@ export const ReplyLabel: React.FC<ReplyLabelProps> = ({ replyTo, friendsMap, onS
     <button
       type="button"
       onClick={() => onShowOriginal(replyTo.commentId)}
-      className="relative after:absolute after:-inset-x-1 after:-inset-y-1.5 max-w-full text-[12px] leading-5 text-[var(--label-secondary)] cursor-pointer"
+      className="relative z-[1] after:absolute after:-inset-x-1 after:top-0 after:-bottom-6 max-w-full text-[12px] leading-5 text-[var(--label-secondary)] cursor-pointer"
     >
       <span className="block truncate">
         replying to{' '}

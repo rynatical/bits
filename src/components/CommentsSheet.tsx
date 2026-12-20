@@ -50,8 +50,9 @@ interface CommentsSheetProps {
 /** Longer conversations start folded. */
 const SHOWN_ANSWERS = 2;
 const TITLE = 'font-display text-[17px] font-bold text-[var(--label-primary)]';
+// Its touch area is higher only to the right of the Reply button above it
 const FOLD_BUTTON =
-  'relative after:absolute after:-inset-x-2 after:-top-1.5 after:-bottom-3 inline-flex items-center gap-2 text-[12px] leading-4 font-semibold text-[var(--label-secondary)] hover:text-[var(--label-primary)] cursor-pointer';
+  'relative after:absolute after:-left-2 after:-right-10 after:top-0 after:-bottom-3.5 before:absolute before:left-20 before:-right-10 before:-inset-y-3.5 inline-flex items-center gap-2 text-[12px] leading-4 font-semibold text-[var(--label-secondary)] hover:text-[var(--label-primary)] cursor-pointer';
 
 /**
  * The comments of one post, over 80% of the screen. Answers stay below the comment that started the
