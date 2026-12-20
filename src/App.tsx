@@ -62,6 +62,7 @@ import {
 import { AppLink, parseAppLink } from './utils/appLink';
 import { BackLayer, closeSheets, settleAddress } from './utils/backStack';
 import { FeedMediaCacheManager, getMountWindow } from './utils/mediaCache';
+import { scrollMotion } from './utils/motion';
 import { listenForOpenRequests, OpenRequest, requestFromAddress } from './utils/openRequests';
 import { getCurrentEndpoint, registerBitsServiceWorker } from './utils/pushClient';
 import { linkPushToSignIn, rememberPushBeforeSignOut } from './utils/pushLink';
@@ -774,7 +775,7 @@ export function App() {
     const el = feedRef.current;
     if (!el) return;
     const clamped = Math.max(0, Math.min(totalSlides - 1, targetIdx));
-    el.scrollTo({ top: clamped * el.clientHeight, behavior: 'smooth' });
+    el.scrollTo({ top: clamped * el.clientHeight, behavior: scrollMotion() });
   }, [totalSlides]);
 
   // Non-passive wheel listener for desktop mouse testing (avoids React passive onWheel warning! Fixes F8)
@@ -1771,7 +1772,7 @@ export function App() {
                     whileTap={{ scale: 0.9 }}
                     onClick={() => handleTabChange(id)}
                     aria-label={label}
-                    className={`relative w-13 h-10 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                    className={`tap-area relative w-13 h-10 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
                       active ? 'text-[var(--warm-accent-fg)]' : 'text-[var(--label-secondary)]'
                     }`}
                   >
@@ -1873,7 +1874,7 @@ export function App() {
               exit={{ opacity: 0, y: -14, scale: 0.94 }}
               transition={{ type: 'spring', stiffness: 460, damping: 32 }}
               role="status"
-              className="pointer-events-none fixed top-14 inset-x-0 mx-auto w-full max-w-[430px] px-4 z-[90] flex justify-center safe-top"
+              className="pointer-events-none fixed top-14 inset-x-0 mx-auto w-full max-w-app px-4 z-[90] flex justify-center safe-top"
             >
               <div className="rounded-[20px] bg-[var(--bg-card)] border border-[var(--separator)] shadow-[var(--shadow-float)] px-4 py-2 text-[13px] font-semibold text-[var(--label-primary)] text-center max-w-[330px]">
                 {toast}

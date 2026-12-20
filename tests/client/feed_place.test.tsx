@@ -94,6 +94,27 @@ describe('the first post of the day', () => {
   });
 });
 
+describe('moving around', () => {
+  it.each([
+    [true, 'auto'],
+    [false, 'smooth'],
+  ])('with "Reduce motion" %s the way back to the top is %s', async (reduced, behavior) => {
+    await start();
+    await scrollToSlide(2);
+    const scrolled = vi.spyOn(Element.prototype, 'scrollTo');
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: reduced && query.includes('reduced-motion'), addEventListener: () => {}, removeEventListener: () => {},
+    }));
+    fireEvent.click(screen.getByRole('button', { name: /^bits/ }));
+    expect(scrolled).toHaveBeenCalledWith({ top: 0, behavior });
+  });
+
+  it('gives every button of the dock a touch area of 44 px', async () => {
+    await start();
+    for (const name of ['Feed', 'Circle', 'Profile']) expect(screen.getByRole('button', { name })).toHaveClass('tap-area');
+  });
+});
+
 describe('the post somebody is looking at', () => {
   it('stays in view when one above it is deleted', async () => {
     await start();
