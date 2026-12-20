@@ -59,6 +59,19 @@ describe('Friends, invites, activity and live news', () => {
       expect(await circleOf(w.ben)).toContain('ana');
     });
 
+    it('changes nothing when it is asked for twice, not even a new invite made in between', async () => {
+      await w.call(w.ana, 'delete', `/api/circle/${w.ben.id}`).expect(200);
+      const invite = await w.call(w.ben, 'post', '/api/nfc/invites').send({}).expect(201);
+      const [live] = await w.liveDuring([w.ben], async () => {
+        await w.call(w.ana, 'delete', `/api/circle/${w.ben.id}`).expect(404);
+        await w.call(w.ben, 'delete', `/api/circle/${w.ana.id}`).expect(404);
+      });
+      expect(live).toEqual([]);
+      expect(w.count('connections')).toBe(3);
+      await w.call(w.ana, 'post', `/api/nfc/invites/${invite.body.invite.code}/accept`).expect(200);
+      expect(w.count('connections')).toBe(4);
+    });
+
     it('reaches only the two people, live', async () => {
       const [ana, ben, cleo] = await w.liveDuring([w.ana, w.ben, w.cleo], () =>
         w.call(w.ana, 'delete', `/api/circle/${w.ben.id}`).expect(200)

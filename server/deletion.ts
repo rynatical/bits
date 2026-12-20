@@ -140,12 +140,10 @@ export function mountDeletionRoutes(app: Express, { db, storage, bus, requireAut
       )
       .get(commentId, postId) as { author_id: string; post_author_id: string } | undefined;
 
+    // Only who wrote it, and nobody else: not the author of the post, not the admin
     const visible = circleWithSelf(db, myId);
     const seesPost = Boolean(row && visible.has(row.post_author_id));
-    if (row?.post_author_id !== myId) {
-      const seesComment = seesPost && visible.has(row!.author_id);
-      if (refuse(req, res, row?.author_id === myId || seesComment ? row!.author_id : undefined, 'Comment')) return;
-    }
+    if (refuse(req, res, seesPost || row?.author_id === myId ? row?.author_id : undefined, 'Comment')) return;
 
     await deleteWithMedia(db, storage, mediaOf(db, 'comments', 'id = ?', commentId), () => {
       db.prepare('DELETE FROM notifications WHERE target_comment_id = ?').run(commentId);

@@ -74,10 +74,13 @@ describe('Upgrading a database people already use', () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bits-upgrade-'));
     const db = new DatabaseSync(path.join(dir, 'bits.db'));
     db.exec(V4);
-    db.prepare("INSERT INTO sessions VALUES (?, 'u_a', 'Mozilla/5.0 (iPhone; CPU', 1, ?, 1)").run(
-      hashSessionToken('token-a'),
-      Date.now() + 60_000
-    );
+    for (const person of ['a', 'b']) {
+      db.prepare("INSERT INTO sessions VALUES (?, ?, 'Mozilla/5.0 (iPhone; CPU', 1, ?, 1)").run(
+        hashSessionToken(`token-${person}`),
+        `u_${person}`,
+        Date.now() + 60_000
+      );
+    }
     db.close();
   });
   afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -144,7 +147,11 @@ describe('Upgrading a database people already use', () => {
       // Replies from before know the top comment only, and that is who they answer
       const old = await as(request(srv.app).get('/api/posts/post_1/comments')).expect(200);
       expect(old.body.comments[2].replyTo).toEqual({ kind: 'visible', commentId: 'cmt_2', authorId: 'u_b' });
-      await as(request(srv.app).delete('/api/posts/post_1/comments/cmt_1')).expect(200);
+      await as(request(srv.app).delete('/api/posts/post_1/comments/cmt_1')).expect(403); // Ben wrote it
+      await request(srv.app)
+        .delete('/api/posts/post_1/comments/cmt_1')
+        .set('Cookie', 'bits_session=token-b')
+        .expect(200);
       const after = await as(request(srv.app).get('/api/notifications')).expect(200);
       expect(after.body.notifications.map((n: { id: string }) => n.id)).toEqual(['ntf_3', 'ntf_2', 'ntf_4']);
       await as(request(srv.app).delete('/api/posts/post_1')).expect(200);

@@ -227,16 +227,44 @@ describe('Deleting and editing what you shared', () => {
       expect(notifications.map((n) => n.targetCommentId)).toEqual([reply]);
     });
 
-    it('lets the author of the post delete any comment under it', async () => {
-      const postId = await w.post(w.ana, { type: 'discussion', text: 'Hello' });
-      const bens = await w.comment(w.ben, postId, 'Rude @cleo');
-      expect((await w.activity(w.cleo)).notifications).toHaveLength(1);
+    it('is refused to the author of the post: a comment belongs to whoever wrote it', async () => {
+      const postId = await w.post(w.ben, { type: 'discussion', text: 'Hello' });
+      const voice = await w.upload(w.cleo, 'audio');
+      const cleos = await w.comment(w.cleo, postId, { type: 'audio', audioKey: voice, audioDurationSec: 3 });
+      const before = await w.activity(w.ben);
 
-      await w.call(w.ana, 'delete', `/api/posts/${postId}/comments/${bens}`).expect(200, { ok: true, commentCount: 0 });
+      const [live] = await w.liveDuring([w.cleo], async () => {
+        const res = await w.call(w.ben, 'delete', `/api/posts/${postId}/comments/${cleos}`).expect(403);
+        expect(res.body).toEqual({ error: 'Only the person who shared this can do that' });
+      });
 
+      expect(live).toEqual([]);
+      expect(w.count('comments')).toBe(1);
+      expect(w.isGone(voice)).toBe(false);
+      expect(await w.activity(w.ben)).toEqual(before);
+      // Deleting the whole post still takes its comments along
+      await w.call(w.ben, 'delete', `/api/posts/${postId}`).expect(200);
       expect(w.count('comments')).toBe(0);
-      expect((await w.activity(w.cleo)).notifications).toEqual([]);
-      expect((await w.activity(w.ana)).notifications).toEqual([]);
+      expect(w.isGone(voice)).toBe(true);
+    });
+
+    it('is refused to the admin, under the post of a friend and under the own one', async () => {
+      expect((await w.call(w.ana, 'get', '/api/auth/me').expect(200)).body.user.role).toBe('admin');
+      for (const author of [w.ben, w.ana]) {
+        const postId = await w.post(author, { type: 'discussion', text: 'Hello' });
+        const cleos = await w.comment(w.cleo, postId, 'Hi');
+        await w.call(w.ana, 'delete', `/api/posts/${postId}/comments/${cleos}`).expect(403);
+      }
+      expect(w.count('comments')).toBe(2);
+    });
+
+    it('looks like it does not exist once its writer left the circle of the post author', async () => {
+      const postId = await w.post(w.ben, { type: 'discussion', text: 'Hello' });
+      const cleos = await w.comment(w.cleo, postId, 'Hi');
+      await w.call(w.ben, 'delete', `/api/circle/${w.cleo.id}`).expect(200);
+      await w.call(w.ben, 'delete', `/api/posts/${postId}/comments/${cleos}`).expect(404, { error: 'Comment not found' });
+      // The writer can still take it back, without learning how many comments there are by now
+      await w.call(w.cleo, 'delete', `/api/posts/${postId}/comments/${cleos}`).expect(200, { ok: true, commentCount: 0 });
     });
 
     it('is refused to other friends, and a stranger cannot tell the comment exists', async () => {
