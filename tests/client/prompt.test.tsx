@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DailyPromptViewer } from '../../src/components/DailyPromptViewer.tsx';
 import type { InlineCameraViewfinder } from '../../src/components/InlineCameraViewfinder.tsx';
@@ -215,6 +215,108 @@ describe('your own reply to an answer', () => {
     renderViewer({ minutesLeft: 0, responses, replyId: 'theirs' });
     expect(screen.getByRole('button', { name: 'Close reply' })).toBeInTheDocument();
     expect(saveButton()).toBeNull();
+  });
+});
+
+describe('when an answer is deleted while somebody looks at it', () => {
+  const reply = (id: string, authorId: string) => ({
+    id, authorId, mediaType: 'photo' as const, mediaUrl: `/media/${id}.jpg`, timestamp: 'now',
+  });
+  const FIRST = { ...ANSWER, visualReplies: [reply('v1', 'me'), reply('v2', 'tom')] };
+  const SECOND = { ...ANSWER, id: 'r2', authorId: 'tom', mediaUrl: '/media/r2.jpg' };
+  const view = (onShowToast = vi.fn()) => {
+    const viewer = (responses: PromptResponse[], promptId = 'p1') => (
+      <DailyPromptViewer
+        prompt={{ id: promptId, question: 'What is in front of you?', locked: false, answeredBy: [], responses }}
+        initialIndex={0}
+        friendsMap={{ ...FRIENDS, tom: friend('tom', 'Tom') }}
+        hasUserAnswered={false}
+        expiresAt={0}
+        onClose={vi.fn()}
+        onSelectFriend={vi.fn()}
+        onOpenPromptAnswer={vi.fn()}
+        onOpenVisualReply={vi.fn()}
+        onShowToast={onShowToast}
+      />
+    );
+    const { rerender, container } = render(viewer([FIRST, SECOND]));
+    return { container, onShowToast, becomes: (responses: PromptResponse[], promptId?: string) => rerender(viewer(responses, promptId)) };
+  };
+  const stage = () => screen.queryByAltText('Daily prompt moment');
+  const notice = () => screen.getByText('This answer was deleted').closest('[role="status"]');
+
+  it('stays there and says so, instead of showing another answer', async () => {
+    const { becomes } = view();
+    fireEvent.click(screen.getByRole('button', { name: /Your reply/ }));
+    expect(screen.getByText('Your reply')).toBeInTheDocument();
+
+    becomes([SECOND]);
+    expect(notice()).toHaveTextContent('The replies to it are gone too.');
+    await waitFor(() => expect(stage()).toBeNull());
+    await waitFor(() => expect(screen.queryByText('Your reply')).toBeNull());
+    expect(replyButton()).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'See the other answers' }));
+    expect(stage()).toHaveAttribute('src', '/media/r2.jpg');
+    expect(screen.queryByText('This answer was deleted')).toBeNull();
+  });
+
+  it('says the same when it was the only one', () => {
+    const { becomes } = view();
+    becomes([SECOND]);
+    becomes([]);
+    expect(notice()).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'See the other answers' })).toBeNull();
+    expect(screen.queryByText(/no one in your circle answered/i)).toBeNull();
+  });
+
+  it('starts afresh with the next prompt', () => {
+    const { becomes } = view();
+    becomes([SECOND], 'p2');
+    expect(screen.queryByText('This answer was deleted')).toBeNull();
+    expect(screen.getByText('1 / 1')).toBeInTheDocument();
+  });
+
+  it('says so when only the reply somebody looks at was deleted', () => {
+    const { becomes, onShowToast } = view();
+    fireEvent.click(screen.getByRole('button', { name: /Reply from Tom/ }));
+    becomes([{ ...FIRST, visualReplies: [reply('v1', 'me')] }, SECOND]);
+    expect(onShowToast).toHaveBeenCalledWith('This reply was deleted');
+    expect(onShowToast).toHaveBeenCalledTimes(1);
+    expect(stage()).toHaveAttribute('src', '/media/r1.jpg');
+  });
+
+  it('shows no flame beside the replies: nothing here is a streak', () => {
+    const { container } = view();
+    expect(screen.getByText(/^Replies \(2\)/)).toBeInTheDocument();
+    expect(container.querySelector('[class*="flame"]')).toBeNull();
+  });
+});
+
+describe('the screens of the Daily Prompt for a screen reader', () => {
+  it('are dialogs with a name, and the focus goes in and back out', () => {
+    const opener = document.body.appendChild(document.createElement('button'));
+    opener.focus();
+    renderViewer({ minutesLeft: -1 });
+    expect(screen.getByRole('dialog', { name: 'Daily Prompt' })).toHaveFocus();
+    cleanup();
+    expect(opener).toHaveFocus();
+
+    render(
+      <PromptAnswerSheet
+        mode="answer"
+        question="What is in front of you?"
+        expiresAt={Date.now() + 60_000}
+        onClose={vi.fn()}
+        onSeeAnswers={vi.fn()}
+        onCaptureComplete={vi.fn()}
+        onShowToast={vi.fn()}
+      />
+    );
+    expect(screen.getByRole('dialog', { name: 'Answer: What is in front of you?' })).toHaveFocus();
+    cleanup();
+    expect(opener).toHaveFocus();
+    opener.remove();
   });
 });
 

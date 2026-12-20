@@ -7,6 +7,7 @@ import { usePageVisible } from '../utils/pageVisibility';
 import { watchTrack } from '../utils/lostTrack';
 import { proxyPictureSize, savedPictureSize, verticalCrop } from '../utils/pictureShape';
 import type { CheckedVideo } from '../utils/recordedVideo';
+import { rememberLocalBlob } from '../utils/postDrafts';
 import { playSoftTap, playVoiceNoteCue } from '../utils/sound';
 import { formatAudioTime } from './AudioBubble';
 import { canRedraw, openVerticalStream, VerticalStream } from '../utils/verticalStream';
@@ -467,11 +468,14 @@ export const InlineCameraViewfinder: React.FC<InlineCameraViewfinderProps> = ({
           else setNoSound(!canHear(microphone));
           return;
         }
+        const signedBlob = stampBitsSignatureOnVideoBlob(video.file);
+        const videoUrl = URL.createObjectURL(signedBlob);
+        rememberLocalBlob(videoUrl, signedBlob);
         stopStream();
         onCapture({
           kind: 'video',
           mediaUrl: posterDuringRecRef.current ?? '',
-          videoUrl: URL.createObjectURL(stampBitsSignatureOnVideoBlob(video.file)),
+          videoUrl,
           durationSec: Math.max(1, Math.min(maxVideoSec, Math.round(video.sec))),
           silent: video.silent,
           endedBecause: endedBecause ?? (video.missing ? MISSING_TEXT[video.missing] : undefined),

@@ -101,4 +101,31 @@ describe('A notification that is still going out', () => {
       expect(await phonesAfter(() => end(id) as unknown as Promise<unknown>)).toBe(4);
     });
   });
+
+  describe('for the Daily Prompt', () => {
+    afterEach(() => void vi.useRealTimers());
+    const lifetimes = () => vi.mocked(w.srv.push.deliver).mock.calls.map(([, , { ttl }]) => ttl!);
+    const later = async (minutes: number) => void vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + minutes * 60_000 });
+
+    it('waits for a phone only as long as the prompt can be answered', async () => {
+      void w.srv.promptScheduler.triggerNow();
+      expect(await phonesAfter(() => later(4))).toBe(6);
+      const [first, , , , last] = lifetimes();
+      expect(first).toBeGreaterThan(590);
+      expect(first).toBeLessThanOrEqual(600);
+      expect(last).toBeGreaterThan(350); // sent four minutes later
+      expect(last).toBeLessThanOrEqual(360);
+    });
+
+    it('stops when the 10 minutes are up', async () => {
+      void w.srv.promptScheduler.triggerNow();
+      expect(await phonesAfter(() => later(11))).toBe(4);
+    });
+
+    it('names no time, because nobody knows when it is read', async () => {
+      void w.srv.promptScheduler.triggerNow();
+      await phonesAfter(async () => {});
+      expect(new Set(arrived.map((p) => p.body))).toEqual(new Set(['Time to share a bit of yourself.']));
+    });
+  });
 });

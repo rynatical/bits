@@ -6,11 +6,11 @@ import {
   ChevronRight,
   Clock,
   Eye,
-  Flame,
   Loader2,
   Lock,
   MoreHorizontal,
   Play,
+  Trash2,
   Volume2,
   VolumeX,
   X,
@@ -23,6 +23,7 @@ import { MediaLightbox } from './MediaLightbox';
 import { PromptMenu } from './PromptMenu';
 import { PullToRefresh, RefreshTitle } from './PullToRefresh';
 import { SaveButton } from './SaveButton';
+import { useOverlayFocus } from './Sheet';
 import { useBackLayer } from '../utils/backStack';
 import { listNames } from '../utils/listNames';
 import { playSoftTap } from '../utils/sound';
@@ -155,7 +156,11 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
   onRefresh,
   onShowToast,
 }) => {
-  const [shownId, setShownId] = useState(prompt.responses[initialIndex]?.id);
+  const [shown, setShown] = useState<{ promptId: string; id?: string; authorId?: string }>({
+    promptId: prompt.id,
+    id: prompt.responses[initialIndex]?.id,
+  });
+  const shownId = shown.promptId === prompt.id ? shown.id : undefined;
   const [direction, setDirection] = useState(0);
   const [videoProgress, setVideoProgress] = useState(0);
   const [inspectedId, setInspectedId] = useState(initialReplyId);
@@ -163,6 +168,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
   const refresh = useRefresh(async () => onRefresh?.());
   const stageRef = useRef<HTMLDivElement>(null);
   useBackLayer(onClose, { path: '/prompt' });
+  const box = useOverlayFocus(() => (inspectedId ? setInspectedId(undefined) : onClose()));
   // Local 1Hz live countdown strictly while modal is mounted (fixes M-P2-5!)
   const [secondsRemaining, setSecondsRemaining] = useState(() =>
     Math.max(0, Math.floor((expiresAt - Date.now()) / 1000))
@@ -181,16 +187,28 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
   const answered = prompt.answeredBy.flatMap((id) => friendsMap[id]?.firstName ?? []);
   const missedIt = !windowOpen && !hasUserAnswered;
   // By id, not by place: a friend's new answer comes in front of the one being looked at
-  const index = Math.max(prompt.responses.findIndex((r) => r.id === shownId), 0);
-  const current = prompt.responses[index];
+  const place = prompt.responses.findIndex((r) => r.id === shownId);
+  const index = Math.max(place, 0);
+  /** The answer being looked at was deleted, or its author left the circle. Nobody is taken to another one without a word. */
+  const isGone = !isLocked && shownId !== undefined && place === -1;
+  const current = isGone ? undefined : prompt.responses[index];
   const author = current ? friendsMap[current.authorId] : undefined;
 
   // Gone as soon as its answer is, or the reply itself
   const inspectingVisualReply = current?.visualReplies.find((r) => r.id === inspectedId);
 
   useEffect(() => {
-    if (!isLocked) setShownId(current?.id);
-  }, [current?.id, isLocked]);
+    if (!isLocked && !isGone) setShown({ promptId: prompt.id, id: current?.id, authorId: current?.authorId });
+  }, [current?.id, current?.authorId, isGone, isLocked, prompt.id]);
+
+  const seenReplyRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (inspectingVisualReply) seenReplyRef.current = inspectingVisualReply.id;
+    else if (inspectedId && inspectedId === seenReplyRef.current) {
+      setInspectedId(undefined);
+      if (current) onShowToast('This reply was deleted');
+    }
+  }, [current, inspectedId, inspectingVisualReply, onShowToast]);
 
   // Fixes C-P2-2: NEVER deadlock returning null when responses is empty (fresh server / newly triggered prompt!)
   const hasVisibleResponse = !isLocked && Boolean(current && author);
@@ -200,7 +218,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
     if (nextIndex < 0 || nextIndex >= prompt.responses.length) return;
     setDirection(nextIndex > index ? 1 : -1);
     setInspectedId(undefined);
-    setShownId(prompt.responses[nextIndex].id);
+    setShown({ promptId: prompt.id, id: prompt.responses[nextIndex].id });
     playSoftTap();
   };
 
@@ -210,11 +228,16 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
 
   return (
     <motion.div
+      ref={box}
+      tabIndex={-1}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Daily Prompt"
       initial={{ opacity: 0, scale: 0.96 }}
       animate={{ opacity: 1, scale: 1 }}
       exit={{ opacity: 0, scale: 0.96 }}
       transition={{ type: 'spring', stiffness: 400, damping: 34 }}
-      className="absolute inset-0 z-50 bg-[#0b0b0a] flex flex-col overflow-hidden"
+      className="absolute inset-0 z-50 bg-[#0b0b0a] flex flex-col overflow-hidden outline-none"
     >
       {/* Top Progress + Revealed Prompt */}
       <div className="relative z-20 pt-3 px-3.5 pb-2 bg-gradient-to-b from-black/82 via-black/40 to-transparent safe-top">
@@ -351,6 +374,28 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
               />
             </motion.div>
           </AnimatePresence>
+        ) : isGone ? (
+          <div
+            role="status"
+            className="relative z-20 mx-6 rounded-[28px] bg-[#161614]/90 border border-white/15 p-6 text-center text-white max-w-[320px] space-y-2.5"
+          >
+            <Trash2 className="w-6 h-6 text-white/70 mx-auto" />
+            <h3 className="font-display text-[19px] font-bold">
+              {shown.authorId && !friendsMap[shown.authorId]
+                ? "This answer isn't available any more"
+                : 'This answer was deleted'}
+            </h3>
+            <p className="text-[13px] text-white/70 leading-relaxed">The replies to it are gone too.</p>
+            {prompt.responses.length > 0 && (
+              <button
+                type="button"
+                onClick={() => goTo(0)}
+                className="w-full h-11 rounded-full bg-white text-[#141413] text-[14.5px] font-semibold cursor-pointer"
+              >
+                See the other answers
+              </button>
+            )}
+          </div>
         ) : (
           !isLocked && (
             <div className="relative z-20 mx-6 rounded-[28px] bg-[#161614]/90 border border-white/15 p-6 text-center text-white max-w-[320px] space-y-2.5">
@@ -438,7 +483,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
             <ChevronLeft className="w-5 h-5" />
           </button>
         )}
-        {!isLocked && index < prompt.responses.length - 1 && (
+        {!isLocked && !isGone && index < prompt.responses.length - 1 && (
           <button
             type="button"
             onClick={() => goTo(index + 1)}
@@ -459,7 +504,6 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
           {current.visualReplies.length > 0 && (
             <div className="space-y-1.5">
               <p className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-white/50 flex items-center gap-1">
-                <Flame className="w-3 h-3 text-[var(--warm-accent-dark)]" />
                 Replies ({current.visualReplies.length}) · Deleted when the next prompt drops
               </p>
               <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
@@ -587,7 +631,12 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
             <PromptMenu
               item={menuFor.kind === 'answer' ? { kind: 'answer', id: menuFor.id, timeLeft: windowOpen } : { kind: 'reply', id: menuFor.id }}
               onClose={() => setMenuFor(null)}
-              onDeleted={(id) => onDeleted?.(id, menuFor.kind)}
+              onDeleted={(id) => {
+                // Your own doing needs no explanation
+                if (menuFor.kind === 'answer') setShown({ promptId: prompt.id });
+                else setInspectedId(undefined);
+                onDeleted?.(id, menuFor.kind);
+              }}
             />
           </SheetGuard>
         )}

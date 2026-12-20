@@ -43,6 +43,36 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('ComposeSheet for a screen reader', () => {
+  it('is a dialog with a name, also after changing to the camera, and gives the focus back', () => {
+    const opener = document.body.appendChild(document.createElement('button'));
+    opener.focus();
+    const { onClose } = renderCompose('discussion');
+    const dialog = () => screen.getByRole('dialog', { name: 'New Bit' });
+    expect(dialog()).toHaveAttribute('aria-modal', 'true');
+    expect(dialog()).toContainElement(screen.getByRole('textbox'));
+    expect(screen.getByRole('textbox')).toHaveFocus();
+
+    const photo = screen.getByRole('button', { name: 'Photo' });
+    photo.focus();
+    fireEvent.click(photo); // which takes this very button away
+    expect(dialog()).toContainElement(document.activeElement as HTMLElement);
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    cleanup();
+    expect(opener).toHaveFocus();
+    opener.remove();
+  });
+
+  it('says that it is a video reply', () => {
+    renderCompose('video', {
+      context: { mode: 'video-reply', replyingTo: { postId: 'p1', authorId: 'kim', authorName: 'Kim', snippet: 'Hello' } },
+    });
+    expect(screen.getByRole('dialog', { name: 'Video Reply' })).toHaveFocus();
+  });
+});
+
 describe('ComposeSheet only ever posts something the person captured', () => {
   it.each(['photo', 'video'] as const)('starts a %s post with nothing captured and nothing to post', (mode) => {
     const { container } = renderCompose(mode);

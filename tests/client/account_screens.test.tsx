@@ -88,8 +88,8 @@ describe('settings keep testing tools for admins who ask for them', () => {
   const settings = (isAdmin: boolean, here: { id: string; mine: boolean } | null = null, waiting: unknown[] = [], onClose = vi.fn()) => {
     vi.spyOn(bitsApi, 'getPushDevices').mockResolvedValue({ devices: [], here });
     vi.spyOn(bitsApi, 'getAdminWaitlist').mockResolvedValue({ pendingCount: 1, entries: waiting, testFlightCsv: 'a,b' } as never);
-    vi.spyOn(bitsApi, 'getUpdateStatus').mockRejectedValue(new Error('offline'));
-    vi.spyOn(bitsApi, 'getAdminStatus').mockRejectedValue(new Error('offline'));
+    if (!vi.isMockFunction(bitsApi.getUpdateStatus)) vi.spyOn(bitsApi, 'getUpdateStatus').mockRejectedValue(new Error('offline'));
+    if (!vi.isMockFunction(bitsApi.getAdminStatus)) vi.spyOn(bitsApi, 'getAdminStatus').mockRejectedValue(new Error('offline'));
     return render(
       <SettingsSheet
         appearance="auto"
@@ -171,6 +171,26 @@ describe('settings keep testing tools for admins who ask for them', () => {
     fireEvent.click(send);
     fireEvent.click(screen.getByRole('button', { name: 'Send to everyone' }));
     await waitFor(() => expect(trigger).toHaveBeenCalledTimes(1));
+  });
+
+  it('asks before an update restarts bits for everybody', async () => {
+    window.localStorage.setItem('bits_debug', '1');
+    vi.spyOn(bitsApi, 'getUpdateStatus').mockResolvedValue({ updateAvailable: true, commitsBehind: 2 } as never);
+    const apply = vi.spyOn(bitsApi, 'applyUpdate').mockResolvedValue({ message: 'ok', snapshot: {} } as never);
+    settings(true);
+    const install = await screen.findByRole('button', { name: /Install Update/ });
+
+    fireEvent.click(install);
+    const question = screen.getByRole('alertdialog', { name: 'Install the update?' });
+    expect(question).toHaveTextContent('bits restarts for everybody and is away for about a minute.');
+    expect(apply).not.toHaveBeenCalled();
+    fireEvent.click(within(question).getByRole('button', { name: 'Not now' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(apply).not.toHaveBeenCalled();
+
+    fireEvent.click(install);
+    fireEvent.click(screen.getByRole('button', { name: 'Install and restart' }));
+    await waitFor(() => expect(apply).toHaveBeenCalledTimes(1));
   });
 
   it('tests notifications on this phone alone, without a prompt for anybody', async () => {

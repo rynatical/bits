@@ -124,7 +124,7 @@ async function promptStarts() {
     id: 'q1', question: 'What now?', windowMinutes: 10, secondsRemaining: 599,
     responses: [{ id: 'a1', authorId: 'kim', mediaType: 'photo', mediaUrl: '/media/a1.jpg', createdAt: Date.now() }],
   };
-  const body = 'Time to share a bit of yourself. 10 minutes left.';
+  const body = 'Time to share a bit of yourself.';
   server.activity = [{ id: 'n0', kind: 'daily_prompt', body, url: '/prompt', createdAt: Date.now() }];
   server.unread = 1;
   happens('prompt.triggered', { promptId: 'q1' });
@@ -245,6 +245,9 @@ const script: Array<Question | (() => Promise<void>)> = [
   q('POST /api/posts', (ids) => ({ type: 'photo', mediaKey: ids.photoKey, proxyDataUrl: PROXY, caption: ' My street ' }), ['myPhoto', postId]),
   q('POST /api/posts', (ids) => ({ type: 'video', mediaKey: ids.photoKey, videoKey: ids.videoKey, durationSec: 3.4, clientId: 'send-number-1' }), ['myVideo', postId]),
   q('POST /api/posts', (ids) => ({ type: 'video', mediaKey: ids.photoKey, videoKey: ids.videoKey, durationSec: 3.4, clientId: 'send-number-1' })),
+  q('POST /api/posts', (ids) => ({ type: 'video', mediaKey: ids.photoKey, videoKey: ids.videoKey, caption: 'Changed', clientId: 'send-number-1-v2' })),
+  q('GET /api/posts/sent/send-number-1-v2'),
+  q('GET /api/posts/sent/send-number-2'),
   q('POST /api/posts', (ids) => ({
     type: 'video-reply', mediaKey: ids.photoKey, videoKey: ids.videoKey, durationSec: 60, caption: 'Same here', replyingToPostId: ids.photo,
     videoEdit: { brightness: 5, contrast: -5, overlayText: ' Hi ', overlayTextY: 40, secondLayerUrl: undefined },
@@ -319,6 +322,7 @@ const script: Array<Question | (() => Promise<void>)> = [
   q('POST /api/prompt/{prompt}/responses', (ids) => ({ mediaType: 'photo', mediaKey: ids.videoKey })),
   q('POST /api/prompt/responses/{kimsAnswer}/replies', (ids) => ({ mediaType: 'video', mediaKey: ids.photoKey, videoKey: ids.videoKey, clientId: 'reply-number-1' }), ['myPromptReply', (b) => b.reply.id]),
   q('POST /api/prompt/responses/{kimsAnswer}/replies', (ids) => ({ mediaType: 'video', mediaKey: ids.photoKey, videoKey: ids.videoKey, clientId: 'reply-number-1' })),
+  q('POST /api/prompt/responses/{kimsAnswer}/replies', (ids) => ({ mediaType: 'photo', mediaKey: ids.photoKey, clientId: 'reply-number-1-v2' })),
   q('POST /api/prompt/responses/{kimsAnswer}/replies', { mediaType: 'text' }),
   q('POST /api/prompt/responses/{kimsAnswer}/replies', { mediaType: 'photo' }),
   q('POST /api/prompt/responses/nothing/replies', { mediaType: 'photo' }),

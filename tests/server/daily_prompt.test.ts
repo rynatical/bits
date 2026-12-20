@@ -88,7 +88,7 @@ describe('before you have answered', () => {
         if (url === '/api/live') return [`${url}?since=${bootId}:${seq}`];
         if (url === '/api/feed') return [url, ...[w.ana, w.ben, w.cleo].map((who) => `${url}?author=${who.id}`)];
         if (url === '/media/:mediaKey') return heldBack.filter((id) => id.includes('.')).map((key) => `/media/${key}`);
-        return [url.replace(':id', talk).replace(':code', code)];
+        return [url.replace(':id', talk).replace(':code', code).replace(':clientId', 'send-00000001')];
       });
       expect(urls.filter((url) => url.includes(':') && !url.includes('since='))).toEqual([]);
       const read: Record<string, string> = {};

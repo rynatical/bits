@@ -1,4 +1,5 @@
 import { SetStateAction, useCallback, useRef, useState } from 'react';
+import { clearAllPostDrafts, openPostDrafts } from './postDrafts';
 
 const PREFIX = 'bits.unsent:';
 
@@ -32,6 +33,7 @@ export function openDrafts(accountId: string) {
       }
     }
   });
+  void openPostDrafts(accountId);
 }
 
 export function clearDrafts() {
@@ -40,7 +42,10 @@ export function clearDrafts() {
   onPhone((storage) => {
     for (const name of Object.keys(storage)) if (name.startsWith(PREFIX)) storage.removeItem(name);
   });
+  void clearAllPostDrafts();
 }
+
+export const currentDraftAccount = (): string | null => account;
 
 export const getDraft = (key: string): unknown => drafts.get(key);
 export const draftKeys = (): string[] => [...drafts.keys()];

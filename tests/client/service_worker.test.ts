@@ -146,3 +146,14 @@ describe('tapping a notification', () => {
     }
   );
 });
+
+describe('a notification that came without words', () => {
+  it('claims nothing about time', () => {
+    const on: Record<string, (event: unknown) => void> = {};
+    const showNotification = vi.fn();
+    const self = { addEventListener: (name: string, fn: (event: unknown) => void) => (on[name] = fn), registration: { showNotification }, location: { origin: 'https://x' } };
+    vm.runInNewContext(fs.readFileSync('public/sw.js', 'utf8'), { self, URL });
+    on.push({ data: null, waitUntil: () => {} });
+    expect(showNotification).toHaveBeenCalledWith('bits', expect.objectContaining({ body: 'There is something new in bits.' }));
+  });
+});

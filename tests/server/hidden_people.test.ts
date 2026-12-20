@@ -226,7 +226,7 @@ describe('People outside your circle', () => {
     const live = w.srv.bus.since();
     const since = `${live.bootId}:${live.seq}`;
     const photo = await w.upload(quill, 'photo');
-    const quillsPost = await w.post(quill, { type: 'photo', mediaKey: photo, caption: 'Quillon Hidden here' });
+    const quillsPost = await w.post(quill, { type: 'photo', mediaKey: photo, caption: 'Quillon Hidden here', clientId: 'quills-send-1' });
     const quillsAnswer = await w.answer(quill, promptId);
     const bensAnswer = await w.answer(w.ben, promptId);
     const quillsReply = await w.replyToAnswer(quill, bensAnswer.id);
@@ -257,7 +257,7 @@ describe('People outside your circle', () => {
       .prepare("UPDATE posts SET voice_memo_json = json_set(voice_memo_json, '$.caption', 'at home with @quillon') WHERE id = ?")
       .run(heard);
     const toQuill = await w.post(w.ben, { type: 'video-reply', videoKey: await w.upload(w.ben, 'video'), replyingToPostId: quillsPost });
-    const toBen = await w.post(w.cleo, { type: 'video-reply', videoKey: await w.upload(w.cleo, 'video'), replyingToPostId: talk });
+    const toBen = await w.post(w.cleo, { type: 'video-reply', videoKey: await w.upload(w.cleo, 'video'), replyingToPostId: talk, clientId: 'cleos-send-1' });
     const quillsComment = await w.comment(quill, talk, 'Quillon Hidden was here');
     his.push(quillsComment);
     const bensComment = await w.comment(w.ben, talk, { type: 'text', text: allSpellings.slice(0, 600), replyToCommentId: quillsComment });
@@ -307,6 +307,7 @@ describe('People outside your circle', () => {
       }
       for (const id of [talk, video, heard, toQuill, toBen, quillsPost]) {
         await ask(person, 'GET /api/posts/:id', { id });
+        for (const clientId of ['quills-send-1', 'cleos-send-1']) await ask(person, 'GET /api/posts/sent/:clientId', { clientId });
         await ask(person, 'GET /api/posts/:id/comments', { id });
         await ask(person, 'PATCH /api/posts/:id', { id }, { text: 'x', caption: 'x' });
         await ask(person, 'DELETE /api/posts/:id', { id: id === toBen ? talk : id });

@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import { Clock, Loader2, RotateCcw, X } from 'lucide-react';
 import { useBackLayer } from '../utils/backStack';
-import { CapturedPhoto, CapturedVideo, prepareFile } from '../utils/captureFile';
+import { CapturedPhoto, CapturedVideo, prepareFromPhoneCamera } from '../utils/captureFile';
 import { playSoftTap } from '../utils/sound';
 import { SendState } from '../utils/useSend';
 import { CaptureNote, CaptureTop, overPictureButton, PostButton } from './CaptureLayer';
@@ -12,6 +12,7 @@ import { InlineCameraCaptureResult, InlineCameraViewfinder } from './InlineCamer
 import { SaveButton } from './SaveButton';
 import { Segments } from './Segments';
 import { SendCard } from './SendStatus';
+import { useOverlayFocus } from './Sheet';
 
 interface PromptAnswerSheetProps {
   /** Either answering today's Daily Prompt OR replying visually (photo/video) to a friend's prompt bit */
@@ -97,9 +98,11 @@ export const PromptAnswerSheet: React.FC<PromptAnswerSheetProps> = ({
     'Keep it'
   );
 
-  useBackLayer(() => {
+  const handleClose = () => {
     if (!submitting) leave(onClose);
-  });
+  };
+  useBackLayer(handleClose);
+  const box = useOverlayFocus(handleClose);
   useBackLayer(() => {}, { open: recording }); // a slip of the thumb must not end a recording
 
   const handlePhoneCamera = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -108,7 +111,7 @@ export const PromptAnswerSheet: React.FC<PromptAnswerSheetProps> = ({
     if (!file) return;
     setProblem(null);
     setPreparing(true);
-    const result = await prepareFile(file, mediaType);
+    const result = await prepareFromPhoneCamera(file, mediaType);
     setPreparing(false);
     input.value = '';
     if ('reason' in result) setProblem(`${result.title}. ${result.reason}`);
@@ -163,10 +166,15 @@ export const PromptAnswerSheet: React.FC<PromptAnswerSheetProps> = ({
 
   return (
     <motion.div
+      ref={box}
+      tabIndex={-1}
+      role="dialog"
+      aria-modal="true"
+      aria-label={mode === 'answer' ? `Answer: ${question}` : `Reply to ${targetFriendName}`}
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
-      className="absolute inset-0 z-[58] bg-black text-white overflow-hidden"
+      className="absolute inset-0 z-[58] bg-black text-white overflow-hidden outline-none"
     >
       <input
         ref={phoneCameraRef}

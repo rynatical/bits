@@ -1,4 +1,4 @@
-import React, { RefObject, useEffect, useRef } from 'react';
+import React, { RefObject, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, useDragControls, useReducedMotion } from 'framer-motion';
 import { ChevronLeft, X } from 'lucide-react';
@@ -116,13 +116,16 @@ const openOverlays: object[] = [];
 /** Moves the focus in (to `first` if there is one) and back out again, and lets Escape close whatever lies on top. */
 export function useOverlayFocus(onClose?: () => void, first?: RefObject<HTMLElement | null>) {
   const box = useRef<HTMLDivElement>(null);
+  const [opener] = useState(() => document.activeElement as HTMLElement | null); // before a field in here takes the focus
   const close = useRef(onClose);
   close.current = onClose;
   useEffect(() => {
     const me = {};
     openOverlays.push(me);
-    const before = document.activeElement as HTMLElement | null;
-    if (!box.current?.contains(before)) (first?.current ?? box.current)?.focus({ preventScroll: true });
+    const focused = document.activeElement as HTMLElement | null;
+    const isInside = Boolean(box.current?.contains(focused));
+    const before = isInside ? opener : focused;
+    if (!isInside) (first?.current ?? box.current)?.focus({ preventScroll: true });
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && openOverlays[openOverlays.length - 1] === me) close.current?.();
     };

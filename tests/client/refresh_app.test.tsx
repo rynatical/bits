@@ -308,7 +308,10 @@ describe('a friend who is gone', () => {
     expect(screen.queryByText('Kim')).toBeNull();
     expect(screen.getByText('1/2')).toBeInTheDocument(); // no empty pages where theirs were
     expect(screen.queryByText('1 / 2')).toBeNull();
-    expect(screen.getByAltText('Daily prompt moment')).toBeInTheDocument(); // Lea's
+    expect(screen.queryByAltText('Daily prompt moment')).toBeNull();
+    expect(screen.getByText("This answer isn't available any more")).toBeInTheDocument(); // it wasn't deleted
+    await tap('See the other answers');
+    expect(screen.getByAltText('Daily prompt moment')).toHaveAttribute('src', '/media/a2.jpg'); // Lea's
   });
 
   it('leaves an old post of yours open that the feed has not loaded', async () => {

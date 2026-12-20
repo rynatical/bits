@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { rememberLocalBlob } from './postDrafts';
 import { playVoiceNoteCue } from './sound';
 import { pauseVoicePlayback } from './voicePlayback';
 
@@ -191,8 +192,10 @@ export function useVoiceRecorder(onDone: (rec: VoiceRecording) => void, barCount
         );
         return;
       }
+      const audioUrl = URL.createObjectURL(recorded);
+      rememberLocalBlob(audioUrl, recorded);
       onDoneRef.current({
-        audioUrl: URL.createObjectURL(recorded),
+        audioUrl,
         durationSec: Math.max(1, Math.min(MAX_VOICE_SEC, Math.round(elapsedMs / 1000))),
         bars: levelsToBars(levels, barCount),
         ...(isLost && { note: 'The microphone stopped, maybe because of a call. What you said until then is here.' }),

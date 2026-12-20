@@ -19,6 +19,7 @@ import {
 import { ApiUser, apiUserToFriend, bitsApi, BitsApiError, isPasswordChanged, onOthersSignedOut } from './api/client';
 import { UnreadDot } from './components/ActivitySheet';
 import type { AccountPage } from './components/AccountSheet';
+import { useAlreadyPosted } from './components/AlreadyPosted';
 import { AuthView } from './components/AuthView';
 import { BitsWordmark } from './components/BitsLogos';
 import { DiscardDialog, Question } from './components/DiscardDialog';
@@ -68,7 +69,7 @@ import { AppLink, parseAppLink } from './utils/appLink';
 import { BackLayer, closeSheets, settleAddress } from './utils/backStack';
 import { FeedMediaCacheManager, getMountWindow } from './utils/mediaCache';
 import { scrollMotion } from './utils/motion';
-import { LostPosts, mayBePosted } from './utils/lostPosts';
+import { LostPosts, mayBePosted, sendOnce, Settled } from './utils/lostPosts';
 import { listenForOpenRequests, OpenRequest, requestFromAddress } from './utils/openRequests';
 import { getCurrentEndpoint, registerBitsServiceWorker } from './utils/pushClient';
 import { linkPushToSignIn, rememberPushBeforeSignOut } from './utils/pushLink';
@@ -80,6 +81,7 @@ import { CapturedVideo } from './utils/captureFile';
 import { pause } from './utils/attempt';
 import { CommentOutbox, useNotice } from './utils/commentOutbox';
 import { clearDrafts, getDraft, openDrafts } from './utils/drafts';
+import { clearPostDraft, hasPostDraft, postDraftSlot } from './utils/postDrafts';
 import { withoutComments } from './utils/sentPost';
 import { freshPosts, freshPrompt } from './utils/timeLabels';
 import { keepTrying, Trying, useTrying } from './utils/tryAgain';
@@ -101,6 +103,8 @@ function formatCountdown(totalSec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+const secondsUntil = (time: number) => Math.max(0, Math.floor((time - Date.now()) / 1000));
+
 /**
  * Isolated leaf 1Hz countdown pill so <App> NEVER re-renders every second during 120Hz scrolling (fixes F8!).
  */
@@ -110,10 +114,10 @@ const PromptCountdownPill: React.FC<{
   currentSlideIsDarkMedia: boolean;
   onOpen: () => void;
 }> = React.memo(({ expiresAt, hasUserAnswered, currentSlideIsDarkMedia, onOpen }) => {
-  const [secLeft, setSecLeft] = useState(() => Math.max(0, Math.floor((expiresAt - Date.now()) / 1000)));
+  const [secLeft, setSecLeft] = useState(() => secondsUntil(expiresAt));
 
   useEffect(() => {
-    const sync = () => setSecLeft(Math.max(0, Math.floor((expiresAt - Date.now()) / 1000)));
+    const sync = () => setSecLeft(secondsUntil(expiresAt));
     sync();
     if (expiresAt <= Date.now()) return;
     const id = window.setInterval(sync, 1000);
@@ -287,6 +291,7 @@ export function App() {
   const [toast, setToast] = useState<string | null>(null);
   /** Asked over everything, before something is lost */
   const [question, setQuestion] = useState<Question | null>(null);
+  const { ask: askWhatToDo, callOff, question: alreadyPosted } = useAlreadyPosted();
   const [outbox] = useState(() => new CommentOutbox());
   const [lostPosts] = useState(() => new LostPosts());
   /** Thrown away or changed, and then it turned out that it had been posted */
@@ -385,7 +390,9 @@ export function App() {
   }, [dropStrangers]);
 
   const loadPrompt = useCallback(async () => {
+    const askedAt = Date.now(); // not when the answer came: on a slow line that would show more time than there is
     const { prompt } = await bitsApi.getTodayPrompt();
+    const expiresAt = prompt ? askedAt + prompt.secondsRemaining * 1000 : 0;
     setDailyPrompt(
       prompt && {
         id: prompt.id,
@@ -395,8 +402,8 @@ export function App() {
         responses: prompt.responses,
       }
     );
-    setPromptExpiresAt(prompt ? Date.now() + prompt.secondsRemaining * 1000 : 0);
-    return prompt;
+    setPromptExpiresAt(expiresAt);
+    return prompt && { ...prompt, expiresAt };
   }, []);
 
   /** Puts the newest page on top of what is loaded, keeping comments that were already opened. */
@@ -477,8 +484,8 @@ export function App() {
     }
   }, [reloadPost, showToast]);
 
-  const lookForLostPosts = useCallback(async (me: ApiUser) => {
-    const found = await lostPosts.look(me.id, () => bitsApi.getFeed(null, FEED_PAGE));
+  const lookForLostPosts = useCallback(async () => {
+    const found = await lostPosts.look();
     if (found.length === 0) return;
     setPosts((prev) => {
       const isNew = (p: SentPost) => !prev.some((q) => q.id === p.id);
@@ -530,6 +537,7 @@ export function App() {
     getMediaCache().clearAll();
     outbox.clear();
     lostPosts.clear();
+    callOff();
     setOutAfterAll(null);
     if (!keepWords) clearDrafts();
     setQuestion(null);
@@ -566,7 +574,7 @@ export function App() {
     setStudioSession(null);
     setUnauthedScreen('auth');
     setAuthInitialMode('login');
-  }, [forget, lostPosts, outbox]);
+  }, [callOff, forget, lostPosts, outbox]);
 
   /** It was changed here, the answer got lost and nobody sends it again: only the new password helps. */
   const askForNewPassword = useCallback(() => {
@@ -684,12 +692,13 @@ export function App() {
             await checkForNewBits();
           }
           if (happened.has('prompt.triggered')) {
-            await loadPrompt();
-            showToast('Daily Prompt · 10 minutes to answer');
+            const prompt = await loadPrompt();
+            const left = prompt?.locked ? secondsUntil(prompt.expiresAt) : 0; // it can be over, or answered elsewhere
+            if (left > 0) showToast(`Daily Prompt · ${formatCountdown(left)} to answer`);
           } else if (happened.has('prompt.answers')) await loadPrompt();
         }
         if (outbox.hasQuestions()) void outbox.check();
-        lookForLostPosts(currentUser).catch(() => {}); // next time then
+        lookForLostPosts().catch(() => {}); // next time then
         // Only now: after a failed request the same events are handled again
         liveCursorRef.current = { bootId: res.bootId, seq: res.seq, version: res.version };
         // Last, because it starts this effect over: any earlier, and while a request above keeps failing
@@ -994,13 +1003,13 @@ export function App() {
     });
 
   /** Puts a post that was just shared at the top of the feed and shows it. */
-  const showOwnNewPost = (post: SentPost, message: string) => {
+  const showOwnNewPost = (post: SentPost, message: string | null) => {
     setPosts((prev) => [withoutComments(post), ...prev.filter((p) => p.id !== post.id)]);
     setPushedScreens([]);
     setActiveTab('today');
     setDockVisible(true);
     window.setTimeout(() => snapToSlide(0), 60);
-    showToast(message);
+    if (message) showToast(message);
   };
 
   /** Uploads what exists only on this phone: once, also when sending has to be tried again. */
@@ -1015,14 +1024,23 @@ export function App() {
     forget();
     lostPosts.giveUp();
     if (!currentUser || !lostPosts.hasQuestions()) return;
-    pause(1000).then(() => lookForLostPosts(currentUser)).catch(() => {}); // it may still be on its way
+    pause(1000).then(lookForLostPosts).catch(() => {}); // it may still be on its way
+  };
+
+  const createPost = async (job: SendJob, post: Parameters<typeof lostPosts.create>[0], posted: string) => {
+    const { item, choice, deletedId }: Settled<SentPost> = await lostPosts.create(post, job, askWhatToDo);
+    if (deletedId) removePost(deletedId);
+    showOwnNewPost(
+      item,
+      choice === 'words' ? `${post.type === 'discussion' ? 'Words' : 'Caption'} changed` : choice === 'leave' ? null : posted
+    );
   };
 
   // Each of these resolves to whether it went out. If not, the open sheet says why and offers to try again.
   const handlePublishDiscussion = (text: string, voiceMemo?: VoiceRecording) =>
-    send({ text, voice: voiceMemo?.audioUrl }, async (job) => {
+    send({ type: 'discussion', made: voiceMemo?.audioUrl, words: text }, async (job) => {
       const audio = await uploadOnce(job, voiceMemo?.audioUrl, 'audio', job);
-      const res = await lostPosts.create({
+      await createPost(job, {
         type: 'discussion',
         text: text || undefined,
         voiceMemo: voiceMemo && {
@@ -1030,22 +1048,18 @@ export function App() {
           durationSec: voiceMemo.durationSec,
           bars: voiceMemo.bars,
         },
-        clientId: job.clientId,
-      }, postsRef.current);
-      showOwnNewPost(res.post, 'Posted Talk to your circle');
+      }, 'Posted Talk to your circle');
     });
 
   const handlePublishPhoto = (mediaUrl: string, caption: string, proxyDataUrl?: string) =>
-    send({ mediaUrl, caption }, async (job) => {
+    send({ type: 'photo', made: mediaUrl, words: caption }, async (job) => {
       const uploaded = await uploadOnce(job, mediaUrl, 'photo', { proxyDataUrl, onProgress: job.onProgress });
-      const res = await lostPosts.create({
+      await createPost(job, {
         type: 'photo',
         mediaKey: uploaded.mediaKey,
         proxyDataUrl,
         caption: caption || undefined,
-        clientId: job.clientId,
-      }, postsRef.current);
-      showOwnNewPost(res.post, 'Posted photo');
+      }, 'Posted photo');
     });
 
   const handlePublishVideoQuick = (
@@ -1053,28 +1067,27 @@ export function App() {
     caption: string,
     replyingTo?: ComposeContext['replyingTo']
   ) =>
-    send({ video: video.videoUrl, caption, replyingTo: replyingTo?.postId }, async (job) => {
+    send({ type: `video ${replyingTo?.postId}`, made: { video: video.videoUrl }, words: caption }, async (job) => {
       const [posterUp, videoUp] = await Promise.all([
         uploadOnce(job, video.posterUrl, 'photo'),
         uploadOnce(job, video.videoUrl, 'video', job),
       ]);
-      const res = await lostPosts.create({
+      await createPost(job, {
         type: replyingTo ? 'video-reply' : 'video',
         mediaKey: posterUp.mediaKey,
         videoKey: videoUp.mediaKey,
         durationSec: video.durationSec,
         caption: caption || undefined,
         replyingToPostId: replyingTo?.postId,
-        clientId: job.clientId,
-      }, postsRef.current);
-      showOwnNewPost(res.post, replyingTo ? 'Posted video reply' : 'Posted video');
+      }, replyingTo ? 'Posted video reply' : 'Posted video');
     });
 
   const handleStudioPublish = async (edits: StudioEdits): Promise<boolean> => {
     if (!studioSession) return false;
     const { videoUrl, posterUrl, durationSec, replyingTo } = studioSession;
     const layer = edits.secondLayer;
-    const posted = await send({ videoUrl, edits, replyingTo: replyingTo?.postId }, async (job) => {
+    const { caption, ...made } = edits;
+    const posted = await send({ type: `video ${replyingTo?.postId}`, made: { video: videoUrl, ...made }, words: caption }, async (job) => {
       const done = { video: 0, layer: 0 };
       const report = (part: keyof typeof done) => (fraction: number) => {
         done[part] = fraction;
@@ -1085,12 +1098,12 @@ export function App() {
         uploadOnce(job, videoUrl, 'video', { onProgress: report('video') }),
         uploadOnce(job, layer?.url, layer?.kind ?? 'photo', { onProgress: report('layer') }),
       ]);
-      const res = await lostPosts.create({
+      await createPost(job, {
         type: replyingTo ? 'video-reply' : 'video',
         mediaKey: posterUp.mediaKey,
         videoKey: videoUp.mediaKey,
         durationSec,
-        caption: edits.caption || undefined,
+        caption: caption || undefined,
         videoEdit: {
           brightness: edits.brightness,
           contrast: edits.contrast,
@@ -1099,11 +1112,12 @@ export function App() {
           secondLayerUrl: layerUp.mediaUrl,
         },
         replyingToPostId: replyingTo?.postId,
-        clientId: job.clientId,
-      }, postsRef.current);
-      showOwnNewPost(res.post, 'Posted video');
+      }, 'Posted video');
     });
-    if (posted) setStudioSession(null);
+    if (posted) {
+      if (currentUser) void clearPostDraft(currentUser.id, postDraftSlot(replyingTo));
+      setStudioSession(null);
+    }
     return posted;
   };
 
@@ -1317,7 +1331,7 @@ export function App() {
     if (!promptCaptureCtx) return false;
     const { promptId } = promptCaptureCtx;
     const target = promptCaptureCtx.mode === 'answer' ? null : promptCaptureCtx.responseId;
-    const sent = await send({ ...payload, target, promptId }, async (job) => {
+    const sent = await send({ type: `prompt ${promptId} ${target}`, made: payload }, async (job) => {
       const [photoUp, videoUp] = await Promise.all([
         uploadOnce(job, payload.mediaUrl, 'photo', payload.videoUrl ? {} : job),
         uploadOnce(job, payload.videoUrl, 'video', job),
@@ -1343,19 +1357,27 @@ export function App() {
         setPromptViewer({ key: ++screenKeyRef.current, index: 0 });
         showToast('Moment posted · Not added to your profile');
       } else {
-        const { reply } = await bitsApi.postPromptVisualReply(target, media).catch(mayBePosted);
+        const { item: reply, choice, deletedId } = await sendOnce(job, askWhatToDo, {
+          name: 'reply',
+          create: async () => {
+            const { reply: item, sentAs } = await bitsApi.postPromptVisualReply(target, media).catch(mayBePosted);
+            return { item, sentAs };
+          },
+          remove: bitsApi.deletePromptReply,
+        });
+        const isOther = (v: { id: string }) => v.id !== reply.id && v.id !== deletedId;
         setDailyPrompt(
           (prev) =>
             prev && {
               ...prev,
               responses: prev.responses.map((r) =>
                 r.id === target
-                  ? { ...r, visualReplies: [...r.visualReplies.filter((v) => v.id !== reply.id), reply] }
+                  ? { ...r, visualReplies: [...r.visualReplies.filter(isOther), reply] }
                   : r
               ),
             }
         );
-        showToast('Reply sent · Deleted when the next prompt drops');
+        if (choice !== 'leave') showToast('Reply sent · Deleted when the next prompt drops');
       }
     });
     if (!sent) loadPrompt().catch(() => {}); // it may be closed, or an answer may be gone
@@ -1435,6 +1457,7 @@ export function App() {
     const comments = outbox.count();
     const lost = [
       comments > 0 && `${comments} ${comments === 1 ? "comment isn't" : "comments aren't"} posted yet`,
+      hasPostDraft(currentUser?.id) && "a post draft isn't posted yet",
       getDraft('profile') !== undefined && "the changes to your profile aren't saved",
     ].filter(Boolean);
     if (lost.length === 0) return void signOut();
@@ -2291,6 +2314,7 @@ export function App() {
           {composeContext && (
             <ComposeSheet
               context={composeContext}
+              userId={currentUser.id}
               onClose={() => {
                 setComposeContext(null);
                 discardSending();
@@ -2301,8 +2325,7 @@ export function App() {
               onPublishPhoto={handlePublishPhoto}
               onPublishVideoQuick={handlePublishVideoQuick}
               onOpenVideoStudio={(init) => {
-                setComposeContext(null);
-                discardSending();
+                setComposeContext(null); // not thrown away: what was sent already may be out, and the studio has to know
                 setStudioSession({ ...init });
               }}
               onShowToast={showToast}
@@ -2324,6 +2347,8 @@ export function App() {
           )}
         </AnimatePresence>
 
+        {alreadyPosted}
+
         {/* Full-Page Optional Video Studio */}
         <AnimatePresence>
           {studioSession && (
@@ -2333,6 +2358,7 @@ export function App() {
               durationSec={studioSession.durationSec}
               initialCaption={studioSession.caption}
               onBack={() => {
+                if (currentUser) void clearPostDraft(currentUser.id, postDraftSlot(studioSession.replyingTo));
                 setStudioSession(null);
                 discardSending();
               }}

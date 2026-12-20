@@ -8,9 +8,10 @@ import { App } from '../../src/App.tsx';
 import type { InlineCameraViewfinder } from '../../src/components/InlineCameraViewfinder.tsx';
 import { clearDrafts } from '../../src/utils/drafts.ts';
 import * as saving from '../../src/utils/saveToPhone.ts';
-import { installServer, lost, server, wait } from './appServer.ts';
+import { happens, installServer, lost, server, wait } from './appServer.ts';
 
 const PICTURE = 'data:image/jpeg;base64,/9j/real';
+let nextPicture = PICTURE;
 
 /** The camera itself is tested in inline_camera.test.tsx. Here it only has to hand over a capture. */
 vi.mock('../../src/components/InlineCameraViewfinder.tsx', () => ({
@@ -20,7 +21,7 @@ vi.mock('../../src/components/InlineCameraViewfinder.tsx', () => ({
       onClick={() =>
         onCapture(
           mode === 'photo'
-            ? { kind: 'photo', mediaUrl: PICTURE, proxyDataUrl: PICTURE }
+            ? { kind: 'photo', mediaUrl: nextPicture, proxyDataUrl: nextPicture }
             : { kind: 'video', mediaUrl: PICTURE, videoUrl: 'blob:http://localhost/clip', durationSec: 3 }
         )
       }
@@ -43,6 +44,7 @@ let upload: ReturnType<typeof vi.spyOn>;
 let finishUpload: (() => void) | null;
 
 beforeEach(() => {
+  nextPicture = PICTURE;
   window.localStorage.clear();
   clearDrafts();
   installServer();
@@ -175,17 +177,6 @@ describe('sending', () => {
     });
   });
 
-  it('changed words are something new', async () => {
-    await start();
-    await cases[0].make();
-    server.instead['/api/posts'] = { status: 500, body: { error: 'No.' } };
-    await tap('Post');
-    const first = server.sent['/api/posts'] as { clientId: string };
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Lunch?' } });
-    await tap('Post');
-    expect((server.sent['/api/posts'] as { clientId: string }).clientId).not.toBe(first.clientId);
-  });
-
   const loseAnswersOf = (path: string) =>
     (server.onTheWay = (call) => (call === `POST ${path}` ? { back: lost() } : undefined));
   const MAYBE = 'It may already be posted. Trying again never posts it twice.';
@@ -245,19 +236,233 @@ describe('sending', () => {
     expect(server.calls.filter((c) => c.startsWith('GET /api/feed')).length).toBeLessThan(4); // looked for it once
   });
 
-  it('tells you when the words you changed were out already', async () => {
-    await start();
-    await cases[0].make();
-    loseAnswersOf('/api/posts');
-    await tap('Post');
-    server.onTheWay = null;
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Lunch?' } });
-    await tap('Post');
-    await wait(3000);
-    expect(server.posts.slice(0, 2).map((p) => p.text)).toEqual(['Lunch?', 'Dinner?']);
-    expect(screen.getByRole('alert')).toHaveTextContent(AFTER_ALL);
-    await tap('Open');
-    expect(screen.getByTestId('pushed-screen')).toHaveTextContent('Dinner?');
+  describe('when it was changed before it was sent again', () => {
+    const question = () => screen.queryByRole('alertdialog', { name: 'Already posted' });
+    const write = (words: string) => fireEvent.change(screen.getByRole('textbox'), { target: { value: words } });
+    const mine = () => server.posts.filter((p) => p.authorId === 'sam');
+    const postedWithoutAnswer = async ({ make, send, path }: Case) => {
+      server.posts = server.posts.filter((p) => p.authorId !== 'sam');
+      await start();
+      await make();
+      loseAnswersOf(path);
+      await tap(send);
+      server.onTheWay = null;
+    };
+
+    it('just goes out when the first one never arrived', async () => {
+      server.posts = server.posts.filter((p) => p.authorId !== 'sam');
+      await start();
+      await cases[0].make();
+      server.onTheWay = (call) => (call === 'POST /api/posts' ? { there: lost() } : undefined);
+      await tap('Post');
+      server.onTheWay = null;
+      write('Lunch?');
+      await tap('Post');
+      expect(question()).toBeNull();
+      expect(mine().map((p) => p.text)).toEqual(['Lunch?']);
+      expect(screen.queryByRole('dialog', { name: 'New Bit' })).toBeNull();
+    });
+
+    it('says that a Talk is out already, and gives that one the new words', async () => {
+      await postedWithoutAnswer(cases[0]);
+      write('Lunch?');
+      await tap('Post');
+      expect(mine().map((p) => p.text)).toEqual(['Dinner?']); // not two
+      expect(question()).toHaveTextContent('Your Talk went out the first time. Friends see it with the old words.');
+      await tap('Change the words');
+      expect(mine().map((p) => p.text)).toEqual(['Lunch?']);
+      expect(screen.queryByRole('dialog', { name: 'New Bit' })).toBeNull();
+      expect(screen.getByText('Words changed')).toBeInTheDocument();
+      expect(screen.getAllByText('Lunch?')).not.toHaveLength(0);
+      await wait(12_000);
+      expect(screen.queryByText(AFTER_ALL)).toBeNull(); // said already
+    });
+
+    it.each([
+      ['', 'A walk', 'Friends see it without a caption.', 'Add the caption'],
+      ['A walk', 'A long walk', 'Friends see it with the old caption.', 'Change the caption'],
+      ['A walk', '', 'Friends see it with the old caption.', 'Remove the caption'],
+    ])('a photo with "%s" that became "%s": the caption of the one that is out', async (before, now, says, button) => {
+      await postedWithoutAnswer({ ...cases[1], make: async () => (await cases[1].make(), write(before)) });
+      write(now);
+      await tap('Post');
+      expect(question()).toHaveTextContent(`Your photo went out the first time. ${says}`);
+      await tap(button);
+      expect(mine()).toHaveLength(1);
+      expect(mine()[0].caption ?? '').toBe(now);
+    });
+
+    it('leaves it as it is when that is enough', async () => {
+      await postedWithoutAnswer(cases[0]);
+      write('Lunch?');
+      await tap('Post');
+      await tap('Leave it as it is');
+      expect(mine().map((p) => p.text)).toEqual(['Dinner?']);
+      expect(screen.queryByRole('dialog', { name: 'New Bit' })).toBeNull();
+      expect(screen.getAllByText('Dinner?')).not.toHaveLength(0);
+      expect(screen.queryByText(/^Posted/)).toBeNull();
+    });
+
+    it('a tap beside the question changes nothing, and the next one asks again', async () => {
+      await postedWithoutAnswer(cases[0]);
+      write('Lunch?');
+      await tap('Post');
+      fireEvent.click(question()!);
+      await wait(400);
+      expect(question()).toBeNull();
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(screen.getByRole('textbox')).toHaveValue('Lunch?');
+      expect(mine().map((p) => p.text)).toEqual(['Dinner?']);
+      await tap('Post');
+      expect(question()).not.toBeNull();
+    });
+
+    it('asks nothing when the words are what they were again', async () => {
+      await postedWithoutAnswer(cases[0]);
+      write('Lunch?');
+      write('Dinner?');
+      await tap('Post');
+      expect(question()).toBeNull();
+      expect(mine().map((p) => p.text)).toEqual(['Dinner?']);
+      expect(screen.queryByRole('dialog', { name: 'New Bit' })).toBeNull();
+    });
+
+    it('knows that the new words arrived when only that answer got lost', async () => {
+      await postedWithoutAnswer(cases[0]);
+      write('Lunch?');
+      await tap('Post');
+      server.onTheWay = (call) => (call.startsWith('PATCH') ? { back: lost() } : undefined);
+      await tap('Change the words');
+      expect(screen.getByRole('alert')).toHaveTextContent('No connection.');
+      expect(screen.getByRole('textbox')).toHaveValue('Lunch?');
+      server.onTheWay = null;
+      await tap('Try again');
+      expect(question()).toBeNull();
+      expect(mine().map((p) => p.text)).toEqual(['Lunch?']);
+    });
+
+    const another = async () => (await tap('Retake'), await tap('Discard'), await tap('take photo'));
+    it('another photo takes the place of the first only when you say so', async () => {
+      await postedWithoutAnswer(cases[1]);
+      const [first] = mine();
+      server.uploads['key-second'] = 'photo';
+      vi.mocked(bitsApi.uploadMedia).mockResolvedValue({ mediaKey: 'key-second', mediaUrl: '/media/second' } as never);
+      nextPicture = `${PICTURE}/second`;
+      await another();
+      await tap('Post');
+      expect(mine()).toEqual([first]);
+      expect(question()).toHaveTextContent('Your photo went out the first time, as it was before you changed it.');
+      await tap('Delete it and post this one');
+      expect(mine()).toHaveLength(1);
+      expect(mine()[0].id).not.toBe(first.id);
+      expect(mine()[0].mediaUrl).toBe('/media/key-second');
+      expect(screen.getByText('Posted photo')).toBeInTheDocument();
+    });
+
+    it('keeps this one when the connection goes after the first was deleted', async () => {
+      await postedWithoutAnswer(cases[1]);
+      nextPicture = `${PICTURE}/second`;
+      await another();
+      await tap('Post');
+      server.onTheWay = (call) => (call === 'POST /api/posts' ? { there: lost() } : undefined);
+      await tap('Delete it and post this one');
+      expect(mine()).toEqual([]);
+      expect(screen.getByRole('alert')).toHaveTextContent('No connection.');
+      server.onTheWay = null;
+      await tap('Try again');
+      expect(question()).toBeNull();
+      expect(mine()).toHaveLength(1);
+      expect(screen.queryByRole('dialog', { name: 'New Bit' })).toBeNull();
+    });
+
+    it('the first leaves the screen at once, also when the feed has it by now', async () => {
+      server.posts = [];
+      await postedWithoutAnswer({ ...cases[1], make: async () => (await cases[1].make(), write('The first')) });
+      happens('feed.new_post', { postId: 'gone-already', authorId: 'kim' }); // so the app looks at the feed again
+      await wait(6000);
+      expect(screen.getByText('The first', { selector: 'p, span' })).toBeInTheDocument(); // under the sheet
+      nextPicture = `${PICTURE}/second`;
+      await another();
+      write('The second');
+      await tap('Post');
+      await tap('Delete it and post this one');
+      expect(screen.queryByText('The first')).toBeNull();
+      expect(screen.getByText('The second')).toBeInTheDocument();
+    });
+
+    it('posts this one also when the first was deleted on another phone meanwhile', async () => {
+      await postedWithoutAnswer(cases[1]);
+      nextPicture = `${PICTURE}/second`;
+      await another();
+      await tap('Post');
+      server.posts = [];
+      await tap('Delete it and post this one');
+      expect(mine()).toHaveLength(1);
+      expect(screen.queryByRole('dialog', { name: 'New Bit' })).toBeNull();
+    });
+
+    it('keeps the first photo when you say so, and this one is not posted', async () => {
+      await postedWithoutAnswer(cases[1]);
+      const [first] = mine();
+      nextPicture = `${PICTURE}/second`;
+      await another();
+      await tap('Post');
+      await tap('Keep the first one');
+      expect(mine()).toEqual([first]);
+      expect(screen.queryByRole('dialog', { name: 'New Bit' })).toBeNull();
+    });
+
+    it('a photo is something else than the Talk before it: both are posted, and you hear of both', async () => {
+      await postedWithoutAnswer(cases[0]);
+      write('');
+      await tap('Photo');
+      await tap('take photo');
+      await tap('Post');
+      expect(question()).toBeNull();
+      expect(mine().map((p) => p.type)).toEqual(['photo', 'discussion']);
+      await wait(3000);
+      expect(screen.getByRole('alert')).toHaveTextContent(AFTER_ALL);
+    });
+
+    it('a video that went out is not posted again from the studio', async () => {
+      await postedWithoutAnswer(cases[2]);
+      const [first] = mine();
+      await tap('Edit in Video Studio');
+      await tap('Publish');
+      expect(mine()).toEqual([first]);
+      expect(question()).toHaveTextContent('Your video went out the first time, as it was before you changed it.');
+    });
+
+    it('a second reply to an answer takes the place of the first only when you say so', async () => {
+      const replies = () => (server.prompt as { responses: { visualReplies: { id: string }[] }[] }).responses[0].visualReplies;
+      await postedWithoutAnswer(cases[6]);
+      const [first] = replies();
+      nextPicture = `${PICTURE}/second`;
+      await another();
+      await tap('Send');
+      expect(replies()).toEqual([first]);
+      expect(question()).toHaveTextContent('Your reply went out the first time, as it was before you changed it.');
+      await tap('Delete it and send this one');
+      expect(replies()).toHaveLength(1);
+      expect(replies()[0].id).not.toBe(first.id);
+    });
+
+    it('signing out elsewhere ends the question, and the next account can post', async () => {
+      await postedWithoutAnswer(cases[0]);
+      write('Lunch?');
+      await tap('Post');
+      server.signedIn = false;
+      await wait(12_000);
+      expect(question()).toBeNull();
+      fireEvent.change(screen.getByLabelText('Handle'), { target: { value: 'sam' } });
+      fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'password 1' } });
+      fireEvent.submit(screen.getByLabelText('Handle').closest('form')!);
+      await wait(3000);
+      await tap('Share a new Bit');
+      write('Hello again');
+      await tap('Post');
+      expect(mine().map((p) => p.text)).toContain('Hello again');
+    });
   });
 
   it.each(cases.filter((c) => c.name === 'a video reply'))('$name to a post that is gone meanwhile says so, and can only be saved', async ({ make, send }) => {
