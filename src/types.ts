@@ -44,6 +44,10 @@ export interface Reply {
   type: ReplyType;
   text?: string;
   mentions?: string[];
+  /** Comments with the same threadId belong together, at the place of the first of them */
+  threadId?: string;
+  /** Who is being answered. "hidden" is somebody outside your circle: there is no name to show, only "someone" */
+  replyTo?: { kind: 'visible'; commentId: string; authorId: string } | { kind: 'hidden' } | { kind: 'deleted' };
   /** Root parent comment ID for Instagram-style nested replies */
   replyToCommentId?: string;
   replyToName?: string;
@@ -54,6 +58,7 @@ export interface Reply {
   /** Official verified GIPHY / KLIPY inline autoplaying GIF */
   gif?: CommentGif;
   timestamp: string;
+  createdAt?: number;
 }
 
 export type AuthSource = 'bits-camera' | 'phone-camera' | 'bits-draft';
@@ -108,6 +113,8 @@ export interface FeedPost {
   type: PostType;
   timestamp: string;
   createdAt?: number;
+  /** When the words were last changed. Missing if they never were */
+  editedAt?: number;
   isOlder?: boolean;
   /** Official 720p Medium-Light photo or video poster */
   mediaUrl?: string;
@@ -134,6 +141,7 @@ export interface FeedPost {
     authorName?: string;
     snippet?: string;
     originalInCircle?: boolean;
+    originalDeleted?: boolean;
   };
   /** Instant comment count delivered on feed even before comments are lazily fetched */
   commentCount?: number;
@@ -166,6 +174,42 @@ export interface PushDeviceInfo {
   lastErrorAt: number | null;
   testOkAt: number | null;
   fails: number;
+}
+
+/** One entry of the activity list */
+export interface ActivityItem {
+  id: string;
+  kind: 'comment_reply' | 'mention' | 'video_reply' | 'nfc_connect' | 'daily_prompt';
+  actorId: string | null;
+  targetPostId: string | null;
+  targetCommentId: string | null;
+  targetResponseId: string | null;
+  targetReplyId: string | null;
+  title: string;
+  body: string;
+  /** Where a tap leads: /post/<id>?comment=<id>, /prompt or /friend/<id> */
+  url: string;
+  readAt: number | null;
+  createdAt: number;
+}
+
+export interface SignedInDevice {
+  id: string;
+  name: string;
+  current: boolean;
+  createdAt: number;
+  lastSeenAt: number;
+}
+
+export interface OpenInvite {
+  code: string;
+  label: string;
+  url: string;
+  path: string;
+  uses: number;
+  maxUses: number;
+  createdAt: number;
+  expiresAt: number;
 }
 
 export interface UpdateStatusInfo {

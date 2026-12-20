@@ -1,10 +1,13 @@
 import {
+  ActivityItem,
   CommentGif,
   FeedPost,
   Friend,
   NotificationPrefs,
+  OpenInvite,
   PushDeviceInfo,
   Reply,
+  SignedInDevice,
   UpdateStatusInfo,
 } from '../types';
 
@@ -72,6 +75,26 @@ async function apiFetch<T>(
   return readJson<T>(res);
 }
 
+/** Like apiFetch, but says how much has been sent: fetch cannot do that. */
+function apiUpload<T>(url: string, body: string, onProgress: (fraction: number) => void): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url);
+    xhr.setRequestHeader('Content-Type', 'application/json');
+    xhr.setRequestHeader('X-Bits-Client', '1');
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable && e.total > 0) onProgress(e.loaded / e.total);
+    };
+    xhr.onerror = () => reject(new TypeError('No connection'));
+    xhr.onabort = xhr.onerror;
+    xhr.onload = () => {
+      const headers = { 'x-bits-app': xhr.getResponseHeader('x-bits-app') ?? '' };
+      resolve(readJson<T>(new Response(xhr.responseText, { status: xhr.status, headers })));
+    };
+    xhr.send(body);
+  });
+}
+
 export interface ApiUser {
   id: string;
   handle: string;
@@ -132,7 +155,7 @@ export const bitsApi = {
       body: JSON.stringify(body),
     }),
   logout: () => apiFetch<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
-  updateProfile: (body: { bio?: string; currentVibe?: string }) =>
+  updateProfile: (body: { displayName?: string; bio?: string; currentVibe?: string }) =>
     apiFetch<{ user: ApiUser }>('/api/profile', { method: 'PATCH', body: JSON.stringify(body) }),
 
   // Circle & NFC
@@ -207,16 +230,21 @@ export const bitsApi = {
   getPost: (id: string) => apiFetch<{ post: FeedPost }>(`/api/posts/${encodeURIComponent(id)}`),
   createPost: (body: Record<string, unknown>) =>
     apiFetch<{ post: FeedPost }>('/api/posts', { method: 'POST', body: JSON.stringify(body) }),
-  uploadMedia: (body: {
-    kind: 'photo' | 'video' | 'audio';
-    mimeType: string;
-    dataBase64: string;
-    proxyDataUrl?: string;
-  }) =>
-    apiFetch<{ mediaKey: string; mediaUrl: string; proxyDataUrl?: string; sizeBytes: number }>(
-      '/api/media/upload',
-      { method: 'POST', body: JSON.stringify(body) }
-    ),
+  uploadMedia: (
+    body: {
+      kind: 'photo' | 'video' | 'audio';
+      mimeType: string;
+      dataBase64: string;
+      proxyDataUrl?: string;
+    },
+    onProgress?: (fraction: number) => void
+  ) => {
+    type Uploaded = { mediaKey: string; mediaUrl: string; proxyDataUrl?: string; sizeBytes: number };
+    const url = '/api/media/upload';
+    return onProgress
+      ? apiUpload<Uploaded>(url, JSON.stringify(body), onProgress)
+      : apiFetch<Uploaded>(url, { method: 'POST', body: JSON.stringify(body) });
+  },
   getComments: (postId: string) =>
     apiFetch<{ comments: Reply[] }>(`/api/posts/${encodeURIComponent(postId)}/comments`),
   addComment: (
@@ -230,6 +258,8 @@ export const bitsApi = {
       audioDurationSec?: number;
       audioBars?: number[];
       gif?: CommentGif;
+      /** Made up per send (see useSend). Sending the same one again never posts twice. */
+      clientId?: string;
     }
   ) =>
     apiFetch<{ comment: Reply }>(`/api/posts/${encodeURIComponent(postId)}/comments`, {
@@ -309,6 +339,7 @@ export const bitsApi = {
       mediaUrl?: string;
       videoKey?: string;
       videoUrl?: string;
+      clientId?: string;
     }
   ) =>
     apiFetch<{
@@ -359,6 +390,59 @@ export const bitsApi = {
       body: JSON.stringify(patch),
     }),
 
+  // Deleting and editing what you shared
+  deletePost: (id: string) =>
+    apiFetch<{ ok: true }>(`/api/posts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  /** `text` for a Talk, `caption` for everything else. */
+  editPost: (id: string, words: { text: string } | { caption: string }) =>
+    apiFetch<{ post: FeedPost }>(`/api/posts/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(words),
+    }),
+  deleteComment: (postId: string, commentId: string) =>
+    apiFetch<{ ok: true; commentCount: number }>(
+      `/api/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}`,
+      { method: 'DELETE' }
+    ),
+  deletePromptAnswer: (responseId: string) =>
+    apiFetch<{ ok: true; canAnswerAgain: boolean }>(`/api/prompt/responses/${encodeURIComponent(responseId)}`, {
+      method: 'DELETE',
+    }),
+  deletePromptReply: (replyId: string) =>
+    apiFetch<{ ok: true }>(`/api/prompt/replies/${encodeURIComponent(replyId)}`, { method: 'DELETE' }),
+
+  // Friends and your own open invites
+  removeFriend: (friendId: string) =>
+    apiFetch<{ ok: true }>(`/api/circle/${encodeURIComponent(friendId)}`, { method: 'DELETE' }),
+  getOpenInvites: () => apiFetch<{ invites: OpenInvite[] }>('/api/nfc/invites', { cache: 'no-store' }),
+  cancelInvite: (code: string) =>
+    apiFetch<{ ok: true }>(`/api/nfc/invites/${encodeURIComponent(code)}`, { method: 'DELETE' }),
+  cancelAllInvites: () => apiFetch<{ ok: true; cancelled: number }>('/api/nfc/invites', { method: 'DELETE' }),
+
+  // Your account
+  changePassword: (currentPassword: string, newPassword: string) =>
+    apiFetch<{ ok: true; signedOut: number }>('/api/auth/password', {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, newPassword }),
+    }),
+  getDevices: () => apiFetch<{ sessions: SignedInDevice[] }>('/api/auth/sessions', { cache: 'no-store' }),
+  signOutDevice: (id: string) =>
+    apiFetch<{ ok: true }>(`/api/auth/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  signOutOtherDevices: () => apiFetch<{ ok: true; signedOut: number }>('/api/auth/sessions', { method: 'DELETE' }),
+  newRecoveryCode: (password: string) =>
+    apiFetch<{ recoveryCode: string }>('/api/auth/recovery-code', {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    }),
+  deleteAccount: (password: string) =>
+    apiFetch<{ ok: true }>('/api/account/delete', { method: 'POST', body: JSON.stringify({ password }) }),
+
+  // Activity list
+  getActivity: () =>
+    apiFetch<{ unread: number; notifications: ActivityItem[] }>('/api/notifications', { cache: 'no-store' }),
+  markActivityRead: (what: { ids: string[] } | { postId: string } | { all: true }) =>
+    apiFetch<{ unread: number }>('/api/notifications/read', { method: 'POST', body: JSON.stringify(what) }),
+
   // Live Bus & Graceful Updates (GC Hub pattern)
   pollLive: (since?: string) =>
     apiFetch<{
@@ -366,6 +450,8 @@ export const bitsApi = {
       version: string;
       seq: number;
       reset: boolean;
+      /** Entries in the activity list nobody has looked at yet */
+      unread: number;
       events: Array<{ seq: number; type: string; at: number; payload?: Record<string, unknown> }>;
     }>(`/api/live${since ? `?since=${encodeURIComponent(since)}` : ''}`, {
       cache: 'no-store',
