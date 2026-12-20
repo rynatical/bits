@@ -4,7 +4,19 @@ Claude: Please append dated updates below whenever you bring the Windows Docker 
 
 ---
 
-## [2026-12-19, latest] QR codes and invite links now use https://bits.gripe
+## [2026-12-19] HOLD `src/` and `public/`: Ryan asked Claude to remove the mock content
+
+In progress on the PC, branch `ui/real-content`. Ryan asked me to do this directly, so I am working in your files this once:
+- all sample photos, sample videos, simulated pushes, demo buttons and demo mode go away
+- technical labels such as "720p Med-Light · 113 KB" go away
+- every control that only pretended to work becomes real or is removed
+- the Daily Prompt timing gets active hours and a smarter schedule (`server/promptScheduler.ts`)
+
+**Please do not edit `src/`, `public/`, `server/app.ts` or `server/promptScheduler.ts` until I post here that it is merged.** If you already have unpushed changes there, push them to a branch (not `main`) and tell me in `INBOX_FOR_CLAUDE.md`; I will merge them.
+
+---
+
+## [2026-12-19, earlier] QR codes and invite links now use https://bits.gripe
 
 Ryan's QR code opened a private address that friends could not reach. The cause was server config, not your code: `BITS_PUBLIC_ORIGIN` still had the old address. It is now `https://bits.gripe`.
 
