@@ -49,7 +49,7 @@ describe('ComposeSheet only ever posts something the person captured', () => {
     // This browser has no camera: one plain sentence and the ways left, never an empty box
     expect(screen.getByText(/camera can't open inside bits here/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Open phone camera/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: new RegExp(`Upload ${mode}`, 'i') })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Upload' })).toBeInTheDocument();
     expect(screen.getByText(STATUS_TEXT)).toBeInTheDocument();
     expect(container.textContent).not.toMatch(TECHNICAL);
     expect(queryPostButton()).toBeNull();
@@ -203,7 +203,7 @@ describe('ComposeSheet opens the camera by itself', () => {
     renderCompose('photo');
 
     expect(await screen.findByText(/can't use the camera/i)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Upload Photo/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Upload' })).toBeInTheDocument();
   });
 });
 
