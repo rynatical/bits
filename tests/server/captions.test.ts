@@ -80,6 +80,19 @@ describe('real captions on voice-only Talk posts', () => {
     expect(heard[0].includes('ftypM4A')).toBe(true); // the recording itself was sent
   });
 
+  it('keeps every word of a minute of fast speech, and shows when an even longer text goes on', async () => {
+    const minute = Array(220).fill('quickly').join(' '); // 1759 characters
+    says(minute);
+    const all = await talk();
+    await srv.captions.idle();
+    expect(await captionOf(all)).toBe(minute);
+
+    says(minute.repeat(3));
+    const start = await talk();
+    await srv.captions.idle();
+    expect(await captionOf(start)).toMatch(/^quickly .*[a-z]…$/);
+  });
+
   it('follows the words of an edited Talk: none next to text, and one as soon as only the recording is left', async () => {
     const edit = (id: string, text: string) =>
       request(srv.app).patch(`/api/posts/${id}`).set('Cookie', ana).send({ text }).expect(200);

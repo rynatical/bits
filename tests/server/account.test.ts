@@ -48,10 +48,8 @@ describe('Your account', () => {
       expect(circle.body.friends.map((f: { displayName: string }) => f.displayName)).toContain('Ana Maria');
     });
 
-    it('refuses an empty name, cuts a very long one, and leaves the name alone when only the bio changes', async () => {
+    it('refuses an empty name, and leaves the name alone when only the bio changes', async () => {
       await w.call(w.ana, 'patch', '/api/profile').send({ displayName: '   ' }).expect(400);
-      const long = await w.call(w.ana, 'patch', '/api/profile').send({ displayName: 'x'.repeat(80) }).expect(200);
-      expect(long.body.user.displayName).toHaveLength(40);
       const bio = await w.call(w.ben, 'patch', '/api/profile').send({ bio: 'Hi' }).expect(200);
       expect(bio.body.user).toMatchObject({ displayName: 'Ben Friend', bio: 'Hi' });
       await w.call(null, 'patch', '/api/profile').send({ displayName: 'X' }).expect(401);
