@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MotionGlobalConfig } from 'framer-motion';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bitsApi } from '../../src/api/client.ts';
@@ -116,6 +116,53 @@ describe('a voice comment', () => {
     await tap('Send voice comment');
     await until(() => expect(onServer()).toHaveLength(1));
     expect(onServer()[0]).toMatchObject({ type: 'audio', audioDurationSec: 60 });
+    expect(button('Send voice comment')).toBeUndefined();
+  });
+
+  it.each([
+    ['a call takes the microphone', () => mic.mute()],
+    ['the headset is taken off', () => mic.end()],
+    ['the recorder gives up', () => mic.breakOff()],
+  ])('keeps what was said when %s, says why it stopped, and is only sent when you say so', async (_what, happens) => {
+    await record();
+    await act(async () => happens());
+    await wait(600);
+    expect(mic.isRecording()).toBe(false);
+    expect(mic.stopped).toBe(true);
+    expect(screen.queryByText(/^Recording/)).toBeNull();
+    expect(button('Play voice recording')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('The microphone stopped, maybe because of a call. What you said until then is here.');
+    expect(upload).not.toHaveBeenCalled();
+    await wait(10_000);
+    expect(screen.getByRole('alert')).toBeInTheDocument(); // still there when the call is over
+    await tap('Send voice comment');
+    await until(() => expect(onServer()).toHaveLength(1));
+    expect(onServer()[0]).toMatchObject({ type: 'audio', audioDurationSec: 4 });
+    expect(screen.queryByText(/The microphone stopped/)).toBeNull();
+  });
+
+  it('goes on when the phone mutes the microphone only for a moment', async () => {
+    await record();
+    await act(async () => mic.mute());
+    await wait(300);
+    await act(async () => mic.mute(false));
+    await wait(1000);
+    expect(mic.isRecording()).toBe(true);
+    await tap('Discard voice comment');
+  });
+
+  it('says so when the microphone gives nothing from the start', async () => {
+    cleanup();
+    mic.restore();
+    mic = installFakeMicrophone({ muted: true });
+    installServer();
+    await start();
+    await openComments();
+    await tap('Record voice comment');
+    await wait(600);
+    expect(mic.stopped).toBe(true);
+    expect(screen.getByText('The microphone gave no sound. Check that no call or other app is using it, then try again.')).toBeInTheDocument();
+    expect(button('Record voice comment')).toBeEnabled();
     expect(button('Send voice comment')).toBeUndefined();
   });
 

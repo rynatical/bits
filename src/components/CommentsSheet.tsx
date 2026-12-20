@@ -188,8 +188,8 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
   };
 
   const sendWhenRecorded = useRef(false);
-  const recorder = useVoiceRecorder(({ audioUrl, durationSec, bars }) => {
-    outbox.attach(postId, { type: 'audio', audioUrl, audioDurationSec: durationSec, audioBars: bars });
+  const recorder = useVoiceRecorder(({ audioUrl, durationSec, bars, note }) => {
+    outbox.attach(postId, { type: 'audio', audioUrl, audioDurationSec: durationSec, audioBars: bars }, note);
     if (sendWhenRecorded.current) send('extra');
   }, 14);
 
@@ -520,6 +520,11 @@ export const CommentsSheet: React.FC<CommentsSheetProps> = ({
                 </motion.button>
               )}
             </div>
+          )}
+          {extra?.note && extra.status.kind === 'idle' && (
+            <p role="alert" className="text-[12.5px] leading-snug font-medium text-[var(--label-secondary)]">
+              {extra.note}
+            </p>
           )}
           {extra?.discarded && extra.status.kind === 'sending' ? (
             <p className="text-[12.5px] font-medium text-[var(--label-secondary)]">Discarding…</p>

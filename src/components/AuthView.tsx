@@ -197,7 +197,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
               type="button"
               whileTap={{ scale: 0.96 }}
               onClick={handleCopyRecovery}
-              className="w-full h-10 rounded-full bg-[var(--bg-secondary)] text-[var(--label-primary)] text-[13px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+              className="w-full h-11 rounded-full bg-[var(--bg-secondary)] text-[var(--label-primary)] text-[13px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
             >
               {copiedCode ? (
                 <>
@@ -218,7 +218,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             )}
           </div>
 
-          <label className="flex items-start gap-2.5 text-[13px] text-[var(--label-secondary)] cursor-pointer select-none px-1">
+          <label className="flex items-start py-1 -my-1 gap-2.5 text-[13px] text-[var(--label-secondary)] cursor-pointer select-none px-1">
             <input
               type="checkbox"
               checked={savedChecked}

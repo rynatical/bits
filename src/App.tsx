@@ -2261,6 +2261,7 @@ export function App() {
                 discardSending();
                 setStudioSession({ ...init });
               }}
+              onShowToast={showToast}
             />
           )}
         </AnimatePresence>

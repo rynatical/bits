@@ -35,6 +35,7 @@ interface ComposeSheetProps {
   onOpenVideoStudio: (
     init: CapturedVideo & { caption: string; replyingTo?: ComposeContext['replyingTo'] }
   ) => void;
+  onShowToast: (message: string) => void;
 }
 
 const TABS: { id: ComposeMode; label: string }[] = [
@@ -52,6 +53,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
   onPublishPhoto,
   onPublishVideoQuick,
   onOpenVideoStudio,
+  onShowToast,
 }) => {
   const [mode, setMode] = useState<ComposeMode>(context.mode);
   const [text, setText] = useState('');
@@ -200,6 +202,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
           onCancel={handleClose}
           onOpenStudio={handleEnterStudio}
           replyingTo={mode === 'video-reply' ? context.replyingTo : undefined}
+          onShowToast={onShowToast}
           heading={
             mode === 'video-reply' ? (
               <h3 className="text-[15.5px] font-semibold">Video Reply</h3>
@@ -307,6 +310,11 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
                       <Trash2 className="w-4 h-4" />
                     </button>
                   </div>
+                  {voiceMemo.note && (
+                    <p role="alert" className="text-[12px] leading-snug text-[var(--label-secondary)] px-1">
+                      {voiceMemo.note}
+                    </p>
+                  )}
                   {writesCaptions && !text.trim() && (
                     <p className="text-[12px] leading-snug text-[var(--label-tertiary)] px-1">
                       A caption is added after you post.
