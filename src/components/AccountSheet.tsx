@@ -1,11 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, ChevronRight, Copy, KeyRound, Lock, MonitorSmartphone, Trash2, UserRound } from 'lucide-react';
-import { ApiUser, bitsApi } from '../api/client';
+import { ApiUser, bitsApi, BitsApiError } from '../api/client';
 import { OpenInvite, SignedInDevice } from '../types';
+import { isUnclear, pause, sendAgainIfUnclear, useAttemptId } from '../utils/attempt';
 import { plainError } from '../utils/plainError';
 import { playSoftTap } from '../utils/sound';
 import { isTooLong, TEXT_LIMITS } from '../utils/textLimits';
 import { timeAgo } from '../utils/timeLabels';
+import { codeIsSaved, noteCodeTrouble } from '../utils/unsavedCode';
 import { useList } from '../utils/useList';
 import { ConfirmDialog, ErrorNote } from './ConfirmDialog';
 import { CharactersLeft, LoadFailed, Loading, PrimaryButton, TextField } from './FormParts';
@@ -17,6 +19,7 @@ import { Sheet } from './Sheet';
 
 interface AccountSheetProps {
   user: { handle: string; name: string };
+  firstPage?: AccountPage;
   onClose: () => void;
   onRenamed: (user: ApiUser) => void;
   /** The account is gone and this device is signed out: show the start screen. */
@@ -24,14 +27,14 @@ interface AccountSheetProps {
   onShowToast: (message: string) => void;
 }
 
-type Page = 'home' | 'name' | 'password' | 'devices' | 'code' | 'delete';
+export type AccountPage = 'home' | 'name' | 'password' | 'devices' | 'code' | 'delete';
 
 const MIN_PASSWORD = 8;
 
 /** Everything about your account in one place: name, password, devices, recovery code, deleting it. */
 export const AccountSheet: React.FC<AccountSheetProps> = (props) => {
-  const { user, onClose } = props;
-  const [page, setPage] = useState<Page>('home');
+  const { user, onClose, firstPage = 'home' } = props;
+  const [page, setPage] = useState<AccountPage>(firstPage);
   const back = () => setPage('home');
 
   // Known before the password page opens, so that its words do not change under somebody's eyes
@@ -93,6 +96,8 @@ type PageProps = AccountSheetProps & { onBack: () => void };
 function useRequest() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** No answer came back, so it may be done or not */
+  const [unsure, setUnsure] = useState(false);
   const running = useRef(false);
   const run = async (request: () => Promise<void>) => {
     if (running.current) return;
@@ -101,36 +106,76 @@ function useRequest() {
     setError(null);
     try {
       await request();
+      setUnsure(false);
     } catch (err) {
+      setUnsure(isUnclear(err));
       setError(plainError(err));
     } finally {
       running.current = false;
       setBusy(false);
     }
   };
-  return { busy, error, run };
+  return { busy, error, unsure, run };
 }
+
+/** Remembered at once, in case the app is closed before it is known. */
+function useCodeMayBeDead(unsure: boolean, handle: string) {
+  useEffect(() => {
+    if (unsure) noteCodeTrouble(handle, 'unsure');
+  }, [unsure, handle]);
+}
+
+/** What is asked before a page is left, if something would be lost by that. */
+interface LeavingQuestion {
+  title: string;
+  text: string;
+  confirmLabel: string;
+  cancelLabel: string;
+}
+const notSaved = (what: string, unsure = false): LeavingQuestion => ({
+  title: 'Discard this?',
+  text: `Your new ${what} ${unsure ? 'may not be' : "isn't"} saved.`,
+  confirmLabel: 'Discard',
+  cancelLabel: 'Keep editing',
+});
 
 const FormPage: React.FC<{
   title: string;
   busy: boolean;
+  question?: LeavingQuestion | false;
   onClose: () => void;
   onBack: () => void;
   onSubmit: () => void;
   children: React.ReactNode;
-}> = ({ title, busy, onClose, onBack, onSubmit, children }) => (
-  <Sheet tall title={title} onClose={busy ? undefined : onClose} onBack={busy ? undefined : onBack}>
-    <form
-      className="pb-4 space-y-4"
-      onSubmit={(e) => {
-        e.preventDefault();
-        onSubmit();
-      }}
-    >
-      {children}
-    </form>
-  </Sheet>
-);
+}> = ({ title, busy, question, onClose, onBack, onSubmit, children }) => {
+  const [leaving, setLeaving] = useState<(() => void) | null>(null);
+  const leave = (go: () => void) => (busy ? undefined : () => (question ? setLeaving(() => go) : go()));
+  return (
+    <>
+      <Sheet tall title={title} onClose={leave(onClose)} onBack={leave(onBack)}>
+        <form
+          className="pb-4 space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            onSubmit();
+          }}
+        >
+          {children}
+        </form>
+      </Sheet>
+      {question && leaving && (
+        <ConfirmDialog
+          title={question.title}
+          text={question.text}
+          confirmLabel={question.confirmLabel}
+          cancelLabel={question.cancelLabel}
+          onConfirm={leaving}
+          onClose={() => setLeaving(null)}
+        />
+      )}
+    </>
+  );
+};
 
 const Note: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <p className="px-1 text-[14px] leading-relaxed text-[var(--label-secondary)]">{children}</p>
@@ -142,8 +187,10 @@ const PasswordField: React.FC<{
   onChange: (value: string) => void;
   isNew?: boolean;
   hint?: string;
-}> = ({ label, value, onChange, isNew, hint }) => (
+  readOnly?: boolean;
+}> = ({ label, value, onChange, isNew, hint, readOnly }) => (
   <TextField
+    readOnly={readOnly}
     label={label}
     hint={hint}
     type="password"
@@ -156,7 +203,7 @@ const PasswordField: React.FC<{
 
 const NamePage: React.FC<PageProps> = ({ user, onClose, onBack, onRenamed, onShowToast }) => {
   const [name, setName] = useState(user.name);
-  const { busy, error, run } = useRequest();
+  const { busy, error, unsure, run } = useRequest();
   const canSave = Boolean(name.trim()) && name.trim() !== user.name && !isTooLong(name, TEXT_LIMITS.name);
   const save = () =>
     void run(async () => {
@@ -166,7 +213,12 @@ const NamePage: React.FC<PageProps> = ({ user, onClose, onBack, onRenamed, onSho
       onBack();
     });
   return (
-    <FormPage title="Change name" {...{ busy, onClose, onBack }} onSubmit={save}>
+    <FormPage
+      title="Change name"
+      {...{ busy, onClose, onBack }}
+      question={name.trim() !== user.name && notSaved('name', unsure)}
+      onSubmit={save}
+    >
       <TextField
         label="Name"
         autoComplete="name"
@@ -195,11 +247,13 @@ const PasswordPage: React.FC<PageProps & { invites: OpenInvite[] | null }> = ({
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
   const [made, setMade] = useState<{ code: string; signedOut: string } | null>(null);
-  const { busy, error, run } = useRequest();
+  const { busy, error, unsure, run } = useRequest();
+  const attemptId = useAttemptId();
+  useCodeMayBeDead(unsure, user.handle);
 
   if (made) {
     return (
-      <NewCodeSheet code={made.code} onSaved={onBack}>
+      <NewCodeSheet code={made.code} handle={user.handle} onSaved={onBack}>
         Your password is changed{made.signedOut && `, and ${made.signedOut}`}. The recovery code you had does not work
         any more. If you forget your password, this new one is the only way back into your account. You won&apos;t see
         it again.
@@ -209,31 +263,54 @@ const PasswordPage: React.FC<PageProps & { invites: OpenInvite[] | null }> = ({
 
   const save = () =>
     void run(async () => {
-      const { signedOut: count, recoveryCode } = await bitsApi.changePassword(current, next);
+      const { signedOut: count, recoveryCode } = await sendAgainIfUnclear(() =>
+        bitsApi.changePassword(current, next, attemptId(current, next))
+      );
       const signedOut = count === 0 ? '' : `${count} other ${count === 1 ? 'device was' : 'devices were'} signed out`;
       if (recoveryCode) return setMade({ code: recoveryCode, signedOut });
       onShowToast(signedOut ? `Password changed. ${signedOut}.` : 'Password changed');
       onBack();
     });
   return (
-    <FormPage title="Password" {...{ busy, onClose, onBack }} onSubmit={save}>
+    <FormPage
+      title="Password"
+      {...{ busy, onClose, onBack }}
+      question={
+        unsure
+          ? {
+              title: 'Leave without knowing?',
+              text: 'Your password may already be the new one. If the old one does not work any more, use the new one.',
+              confirmLabel: 'Leave',
+              cancelLabel: 'Stay here',
+            }
+          : Boolean(next) && notSaved('password')
+      }
+      onSubmit={save}
+    >
       <Note>
         Your other devices are signed out{whatInvitesEnd(invites)}This device stays signed in. If you have a recovery
         code, a new one takes its place.
       </Note>
       {/* Tells password managers which account this is */}
       <input type="text" autoComplete="username" value={user.handle} readOnly hidden />
-      <PasswordField label="Current password" value={current} onChange={setCurrent} />
+      {/* Anything else would be another attempt, and could not find out about this one */}
+      <PasswordField label="Current password" value={current} onChange={setCurrent} readOnly={unsure || busy} />
       <PasswordField
+        readOnly={unsure || busy}
         label="New password"
         value={next}
         onChange={setNext}
         isNew
         hint={`At least ${MIN_PASSWORD} characters`}
       />
-      {error && <ErrorNote>{error}</ErrorNote>}
+      {error && (
+        <ErrorNote>
+          {error}
+          {unsure && ' Your password may already be the new one: trying again finds out.'}
+        </ErrorNote>
+      )}
       <PrimaryButton type="submit" busy={busy} disabled={!current || next.length < MIN_PASSWORD}>
-        Change password
+        {unsure ? 'Try again' : 'Change password'}
       </PrimaryButton>
     </FormPage>
   );
@@ -322,11 +399,13 @@ const DevicesPage: React.FC<{ onClose: () => void; onBack: () => void }> = ({ on
 };
 
 /** Shows a recovery code for the only time. No way out but "Done": closing by accident would lose the only copy. */
-const NewCodeSheet: React.FC<{ code: string; onSaved: () => void; children: React.ReactNode }> = ({
-  code,
-  onSaved,
-  children,
-}) => {
+const NewCodeSheet: React.FC<{
+  code: string;
+  handle: string;
+  onSaved: () => void;
+  children: React.ReactNode;
+}> = ({ code, handle, onSaved, children }) => {
+  useEffect(() => noteCodeTrouble(handle, 'missing'), [handle]); // in case the app is closed now
   const [saved, setSaved] = useState(false);
   const [copied, setCopied] = useState<boolean | null>(null);
   const copy = () =>
@@ -365,7 +444,13 @@ const NewCodeSheet: React.FC<{ code: string; onSaved: () => void; children: Reac
           />
           I saved this code
         </label>
-        <PrimaryButton disabled={!saved} onClick={onSaved}>
+        <PrimaryButton
+          disabled={!saved}
+          onClick={() => {
+            codeIsSaved();
+            onSaved();
+          }}
+        >
           Done
         </PrimaryButton>
       </div>
@@ -376,11 +461,12 @@ const NewCodeSheet: React.FC<{ code: string; onSaved: () => void; children: Reac
 const RecoveryCodePage: React.FC<PageProps> = ({ user, onClose, onBack }) => {
   const [password, setPassword] = useState('');
   const [code, setCode] = useState<string | null>(null);
-  const { busy, error, run } = useRequest();
+  const { busy, error, unsure, run } = useRequest();
+  useCodeMayBeDead(unsure, user.handle);
 
   if (code) {
     return (
-      <NewCodeSheet code={code} onSaved={onBack}>
+      <NewCodeSheet code={code} handle={user.handle} onSaved={onBack}>
         If you forget your password, this code is the only way back into your account. You won&apos;t see it again.
       </NewCodeSheet>
     );
@@ -388,14 +474,31 @@ const RecoveryCodePage: React.FC<PageProps> = ({ user, onClose, onBack }) => {
 
   const make = () => void run(async () => setCode((await bitsApi.newRecoveryCode(password)).recoveryCode));
   return (
-    <FormPage title="New recovery code" {...{ busy, onClose, onBack }} onSubmit={make}>
+    <FormPage
+      title="New recovery code"
+      {...{ busy, onClose, onBack }}
+      question={
+        unsure && {
+          title: 'Leave without a new code?',
+          text: 'Your old code may not work any more. Without one nobody can let you back in if you forget your password.',
+          confirmLabel: 'Leave',
+          cancelLabel: 'Stay here',
+        }
+      }
+      onSubmit={make}
+    >
       <Note>
         The recovery code gets you back in when you forget your password. Your old code stops working as soon as you
         make a new one.
       </Note>
       <input type="text" autoComplete="username" value={user.handle} readOnly hidden />
       <PasswordField label="Password" value={password} onChange={setPassword} />
-      {error && <ErrorNote>{error}</ErrorNote>}
+      {error && (
+        <ErrorNote>
+          {error}
+          {unsure && ' Your old code may not work any more. Make a new one before you go.'}
+        </ErrorNote>
+      )}
       <PrimaryButton type="submit" busy={busy} disabled={!password}>
         Make a new code
       </PrimaryButton>
@@ -405,6 +508,23 @@ const RecoveryCodePage: React.FC<PageProps> = ({ user, onClose, onBack }) => {
 
 const DeletePage: React.FC<PageProps> = ({ user, onClose, onBack, onAccountDeleted }) => {
   const [password, setPassword] = useState('');
+  const mayBeGone = useRef(false);
+  const deleteIt = async () => {
+    const isSignedOut = (err: unknown) => err instanceof BitsApiError && err.status === 401;
+    try {
+      await bitsApi.deleteAccount(password);
+    } catch (err) {
+      if (isUnclear(err)) {
+        mayBeGone.current = true;
+        await pause(300);
+      }
+      // Then it shows in whether this phone is still signed in
+      const isGone =
+        mayBeGone.current && (isSignedOut(err) || (await bitsApi.me().then(() => false, isSignedOut)));
+      if (!isGone) throw err;
+    }
+    onAccountDeleted();
+  };
   return (
     <Sheet tall title="Delete account" onClose={onClose} onBack={onBack}>
       <div className="pb-4 space-y-4">
@@ -426,10 +546,7 @@ const DeletePage: React.FC<PageProps> = ({ user, onClose, onBack, onAccountDelet
           word={user.handle}
           shortLabel="Delete"
           disabled={!password}
-          onConfirm={async () => {
-            await bitsApi.deleteAccount(password);
-            onAccountDeleted();
-          }}
+          onConfirm={deleteIt}
         />
       </div>
     </Sheet>

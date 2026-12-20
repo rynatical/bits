@@ -3,11 +3,11 @@ import { motion } from 'framer-motion';
 import { X } from 'lucide-react';
 
 /** Something that went wrong out of sight. It stays until somebody has dealt with it. */
-export const NoticeBar: React.FC<{ text: string; onOpen?: () => void; onDismiss: () => void }> = ({
-  text,
-  onOpen,
-  onDismiss,
-}) => (
+export const NoticeBar: React.FC<{
+  text: string;
+  action?: { label: string; onTap: () => void };
+  onDismiss: () => void;
+}> = ({ text, action, onDismiss }) => (
   <motion.div
     role="alert"
     initial={{ opacity: 0, y: -18 }}
@@ -17,13 +17,13 @@ export const NoticeBar: React.FC<{ text: string; onOpen?: () => void; onDismiss:
     className="pointer-events-auto w-full max-w-[380px] flex items-center gap-1.5 rounded-[22px] bg-[var(--bg-card)] border border-[var(--separator)] shadow-[var(--shadow-float)] pl-4 pr-1.5 py-1.5"
   >
     <p className="flex-1 min-w-0 py-1.5 text-[13.5px] leading-snug font-semibold text-[var(--label-primary)]">{text}</p>
-    {onOpen && (
+    {action && (
       <button
         type="button"
-        onClick={onOpen}
-        className="shrink-0 h-11 px-4 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] text-[13.5px] font-semibold cursor-pointer"
+        onClick={action.onTap}
+        className="shrink-0 h-11 px-4 whitespace-nowrap rounded-full bg-[var(--accent)] text-[var(--accent-fg)] text-[13.5px] font-semibold cursor-pointer"
       >
-        Open
+        {action.label}
       </button>
     )}
     <button

@@ -113,6 +113,9 @@ describe('PostMenu', () => {
     tap('Save');
     expect(await screen.findByRole('alert')).toHaveTextContent('No connection');
     expect(box).toHaveValue('The view');
+    tap('Close');
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('They may not be saved.'); // nobody knows
+    tap('Keep editing');
 
     const edited = { ...photo, caption: 'The view', editedAt: 5 };
     edit.mockResolvedValue({ post: edited });

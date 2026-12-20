@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { ApiUser, apiUserToFriend, bitsApi, BitsApiError } from './api/client';
 import { UnreadDot } from './components/ActivitySheet';
+import type { AccountPage } from './components/AccountSheet';
 import { AuthView } from './components/AuthView';
 import { BitsWordmark } from './components/BitsLogos';
 import { DiscardDialog, Question } from './components/DiscardDialog';
@@ -68,6 +69,7 @@ import { listenForOpenRequests, OpenRequest, requestFromAddress } from './utils/
 import { getCurrentEndpoint, registerBitsServiceWorker } from './utils/pushClient';
 import { linkPushToSignIn, rememberPushBeforeSignOut } from './utils/pushLink';
 import { playDetentClick, playSoftTap } from './utils/sound';
+import { CodeTrouble, codeTroubleOf } from './utils/unsavedCode';
 import { useAppearance } from './utils/useAppearance';
 import { readWaitlistClaim } from './utils/waitlistClaim';
 import { CapturedVideo } from './utils/captureFile';
@@ -257,7 +259,8 @@ export function App() {
   const [showNfcSheet, setShowNfcSheet] = useState(false);
   const [showInvites, setShowInvites] = useState(false);
   const [showActivity, setShowActivity] = useState(false);
-  const [showAccount, setShowAccount] = useState(false);
+  const [showAccount, setShowAccount] = useState<AccountPage | null>(null);
+  const [codeTrouble, setCodeTrouble] = useState<CodeTrouble | null>(null);
   /** The menu of one of your posts, or of a friend */
   const [menu, setMenu] = useState<{ postId: string; friendId?: undefined } | { friendId: string; postId?: undefined } | null>(null);
   /** New entries in the activity list */
@@ -469,6 +472,8 @@ export function App() {
 
   // Notifications on this phone belong to a sign-in: renewed at every start, and after signing in
   const signedInId = currentUser?.id;
+  const signedInAs = currentUser?.handle;
+  useEffect(() => setCodeTrouble(signedInAs ? codeTroubleOf(signedInAs) : null), [signedInAs]);
   useEffect(() => {
     if (signedInId) void linkPushToSignIn(signedInId);
   }, [signedInId]);
@@ -548,7 +553,7 @@ export function App() {
     setShowNfcSheet(false);
     setShowInvites(false);
     setShowActivity(false);
-    setShowAccount(false);
+    setShowAccount(null);
     setShowSettingsSheet(false);
     setMenu(null);
     setUnread(0);
@@ -1389,7 +1394,7 @@ export function App() {
     showNfcSheet ||
     showInvites ||
     showActivity ||
-    showAccount ||
+    showAccount !== null ||
     Boolean(menuPost ?? menuFriend) ||
     composeContext !== null ||
     showSettingsSheet ||
@@ -1424,8 +1429,26 @@ export function App() {
           <NoticeBar
             key={notice.id}
             text={notice.text}
-            onOpen={notice.postId ? () => void openUnsent(notice.postId!) : undefined}
+            action={notice.postId ? { label: 'Open', onTap: () => void openUnsent(notice.postId!) } : undefined}
             onDismiss={() => outbox.dismiss(notice)}
+          />
+        )}
+        {codeTrouble && !notice && currentUser && (
+          <NoticeBar
+            key="code"
+            text={
+              codeTrouble === 'missing'
+                ? 'You have no saved recovery code. Without one nobody can let you back in if you forget your password.'
+                : 'Your old recovery code may not work any more. Make a new one.'
+            }
+            action={{
+              label: 'Make one',
+              onTap: () => {
+                setCodeTrouble(null);
+                setShowAccount('code');
+              },
+            }}
+            onDismiss={() => setCodeTrouble(null)}
           />
         )}
       </AnimatePresence>
@@ -1483,7 +1506,7 @@ export function App() {
           onConnected={async (friendName) => {
             window.history.replaceState({}, '', '/');
             setNfcInviteCode(null);
-            if (currentUser) await hydrateUserData(currentUser);
+            if (currentUser) await hydrateUserData(currentUser).catch(() => {}); // they are friends; the rest comes later
             showToast(`${friendName} is in your circle now`);
           }}
           onCancel={() => {
@@ -2076,7 +2099,7 @@ export function App() {
               isAdmin={currentUser.role === 'admin'}
               notifPrefs={notifPrefs}
               friendsMap={friendsMap}
-              onOpenAccount={() => setShowAccount(true)}
+              onOpenAccount={() => setShowAccount('home')}
               onUpdateNotifPrefs={(p) => void handleUpdateNotifPrefs(p)}
               onClose={() => setShowSettingsSheet(false)}
               onChooseAppearance={chooseAppearance}
@@ -2124,7 +2147,8 @@ export function App() {
             <AccountSheet
               key="account"
               user={{ handle: you.handle, name: you.name }}
-              onClose={() => setShowAccount(false)}
+              firstPage={showAccount}
+              onClose={() => setShowAccount(null)}
               onRenamed={showOwnProfile}
               onAccountDeleted={() => {
                 endSession();

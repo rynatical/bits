@@ -60,7 +60,7 @@ describe('AccountSheet', () => {
     type('Current password', 'right');
     tap('Change password');
     await waitFor(() => expect(onShowToast).toHaveBeenCalledWith('Password changed. 2 other devices were signed out.'));
-    expect(change).toHaveBeenLastCalledWith('right', 'long enough');
+    expect(change).toHaveBeenLastCalledWith('right', 'long enough', expect.any(String));
   });
 
   describe('what a new password ends', () => {

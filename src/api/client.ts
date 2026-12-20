@@ -144,6 +144,8 @@ export const bitsApi = {
     password: string;
     inviteCode?: string;
     waitlistClaimToken?: string;
+    /** See useAttemptId. The server answers a repeat as it would have the first time. */
+    attemptId: string;
   }) =>
     apiFetch<{
       user: ApiUser;
@@ -456,7 +458,7 @@ export const bitsApi = {
 
   // Your account
   /** An account with a recovery code gets a new one with it, which is shown this once. */
-  changePassword: (currentPassword: string, newPassword: string) =>
+  changePassword: (currentPassword: string, newPassword: string, attemptId: string) =>
     apiFetch<{
       ok: true;
       signedOut: number;
@@ -465,7 +467,7 @@ export const bitsApi = {
       recoveryCode?: string;
     }>('/api/auth/password', {
       method: 'POST',
-      body: JSON.stringify({ currentPassword, newPassword }),
+      body: JSON.stringify({ currentPassword, newPassword, attemptId }),
     }),
   getDevices: () => apiFetch<{ sessions: SignedInDevice[] }>('/api/auth/sessions', { cache: 'no-store' }),
   signOutDevice: (id: string) =>

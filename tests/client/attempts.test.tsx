@@ -1,0 +1,360 @@
+// @vitest-environment jsdom
+import React from 'react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { MotionGlobalConfig } from 'framer-motion';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { App } from '../../src/App.tsx';
+import { installServer, lost, person, server, wait } from './appServer.ts';
+
+/** Signing in, signing up and changing the password, when the line breaks at the worst moment. */
+beforeAll(() => {
+  vi.useFakeTimers();
+  MotionGlobalConfig.skipAnimations = true;
+});
+afterAll(() => {
+  vi.useRealTimers();
+  MotionGlobalConfig.skipAnimations = false;
+});
+let asked: { path: string; body: Record<string, string> }[];
+beforeEach(() => {
+  window.localStorage.clear();
+  installServer();
+  asked = [];
+  const app = globalThis.fetch;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST') asked.push({ path: url, body: init.body ? JSON.parse(String(init.body)) : {} });
+    return app(url, init);
+  });
+  vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+});
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+const start = async () => {
+  render(<App />);
+  await wait(3000);
+};
+const tap = async (name: string | RegExp) => {
+  fireEvent.click(screen.getAllByRole('button', { name }).at(-1)!);
+  await wait(400);
+};
+const fill = (label: string | RegExp, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+const bodies = (path: string) => asked.filter((a) => a.path === path).map((a) => a.body);
+const ids = (path: string) => bodies(path).map((b) => b.attemptId);
+const inTheApp = () => screen.queryByRole('button', { name: 'Share a new Bit' });
+const error = () => screen.getByRole('alert');
+const CODE = 'BITS-AAAA-BBBB-CCCC-DDDD';
+const loseAnswersOf = (path: string) =>
+  (server.onTheWay = (call) => (call === `POST ${path}` ? { back: lost() } : undefined));
+const noConnection = () => (server.onTheWay = () => ({ there: lost() }));
+const connectionIsBack = () => (server.onTheWay = null);
+
+describe('signing in', () => {
+  beforeEach(async () => {
+    server.instead['/api/auth/me'] = { status: 401, body: { error: 'Not signed in' } };
+    await start();
+    fill('Handle', 'sam');
+    fill('Password', 'Password123!');
+  });
+
+  it('says so when the password was right and nothing could be loaded after it, and goes on from there', async () => {
+    server.onTheWay = (call) => (call.startsWith('GET') ? { there: lost() } : undefined);
+    await tap('Sign In');
+    expect(error()).toHaveTextContent("You're signed in, but your circle could not be loaded. No connection.");
+    expect(inTheApp()).toBeNull();
+    connectionIsBack();
+    await tap('Try again');
+    expect(inTheApp()).toBeInTheDocument();
+    expect(bodies('/api/auth/login')).toHaveLength(1); // one sign-in, so one device in the list
+  });
+});
+
+describe('creating an account', () => {
+  const REGISTER = '/api/auth/register';
+  beforeEach(async () => {
+    server.instead['/api/auth/me'] = { status: 401, body: { error: 'Not signed in' } };
+    server.instead['/healthz'] = { status: 200, body: { version: '1', firstAccount: true, writesCaptions: false } };
+    server.instead[REGISTER] = { status: 201, body: { user: person('sam', 'Sam'), recoveryCode: CODE, connectedWith: null } };
+    await start();
+    await tap('Create');
+    fill('Handle', 'sam');
+    fill('Display Name', 'Sam');
+    fill('Password', 'Password123!');
+  });
+  const create = () => tap(/^Create Account/);
+  const saveCode = async () => {
+    fireEvent.click(screen.getByRole('checkbox'));
+    await tap('Continue to bits');
+  };
+
+  it('sends the same again by itself when the answer got lost', async () => {
+    loseAnswersOf(REGISTER);
+    await create();
+    connectionIsBack();
+    await wait(3000);
+    expect(screen.getByText(CODE)).toBeInTheDocument();
+    expect(ids(REGISTER)).toHaveLength(2);
+    expect(ids(REGISTER)[0]).toMatch(/^[\w-]{16,64}$/);
+    expect(ids(REGISTER)[1]).toBe(ids(REGISTER)[0]);
+  });
+
+  it('says that it does not know, and leaves everything as it was for another try', async () => {
+    loseAnswersOf(REGISTER);
+    await create();
+    await wait(5000);
+    expect(error()).toHaveTextContent("No connection. Check your internet and try again. Your account may already be there: trying again finds out.");
+    expect(screen.getByLabelText('Handle')).toHaveAttribute('readonly');
+    connectionIsBack();
+    await tap('Try again');
+    expect(screen.getByText(CODE)).toBeInTheDocument();
+    expect(new Set(ids(REGISTER)).size).toBe(1);
+  });
+
+  it('remembers that the code was never seen, when somebody gives up and signs in later', async () => {
+    fill('Handle', '@Sam');
+    loseAnswersOf(REGISTER);
+    await create();
+    await wait(5000);
+    connectionIsBack();
+    cleanup();
+    delete server.instead['/api/auth/me'];
+    await start();
+    expect(screen.getByText(/You have no saved recovery code/)).toBeInTheDocument();
+  });
+
+  it('is another attempt once something was changed', async () => {
+    server.instead[REGISTER] = { status: 409, body: { error: 'That handle is already taken' } };
+    await create();
+    expect(error()).toHaveTextContent('That handle is already taken');
+    fill('Handle', 'sam2');
+    await create();
+    expect(bodies(REGISTER)).toHaveLength(2);
+    expect(ids(REGISTER)[1]).not.toBe(ids(REGISTER)[0]);
+  });
+
+  it('says so when the code is saved and the circle can not be loaded', async () => {
+    await create();
+    noConnection();
+    await saveCode();
+    expect(error()).toHaveTextContent("You're signed in, but your circle could not be loaded.");
+    connectionIsBack();
+    await tap('Continue to bits');
+    expect(inTheApp()).toBeInTheDocument();
+  });
+
+  it('does not let go of the recovery code by going back', async () => {
+    await create();
+    await act(async () => {
+      window.history.back();
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(screen.getByText(CODE)).toBeInTheDocument();
+  });
+
+  it('reminds you of the recovery code when the app was closed before it was saved', async () => {
+    await create();
+    expect(JSON.stringify(window.localStorage)).not.toContain(CODE); // only that it is missing
+    cleanup();
+    delete server.instead['/api/auth/me'];
+    await start();
+    expect(error()).toHaveTextContent('You have no saved recovery code. Without one nobody can let you back in if you forget your password.');
+    await tap('Make one');
+    expect(screen.getByRole('dialog', { name: 'New recovery code' })).toBeInTheDocument();
+    server.instead['/api/auth/recovery-code'] = { status: 200, body: { recoveryCode: CODE } };
+    fill('Password', 'Password123!');
+    await tap('Make a new code');
+    fireEvent.click(screen.getByRole('checkbox'));
+    await tap('Done');
+    cleanup();
+    await start();
+    expect(screen.queryByText(/no saved recovery code/)).toBeNull();
+  });
+
+  it('says nothing about the code once it was saved', async () => {
+    await create();
+    await saveCode();
+    cleanup();
+    delete server.instead['/api/auth/me'];
+    await start();
+    expect(inTheApp()).toBeInTheDocument();
+    expect(screen.queryByText(/no saved recovery code/)).toBeNull();
+  });
+});
+
+describe('a forgotten password', () => {
+  const RECOVER = '/api/auth/recover';
+  beforeEach(async () => {
+    server.instead['/api/auth/me'] = { status: 401, body: { error: 'Not signed in' } };
+    server.instead[RECOVER] = { status: 200, body: { user: person('sam', 'Sam'), recoveryCode: CODE } };
+    await start();
+    await tap('Forgot password');
+    fill('Handle', 'sam');
+    fill(/recovery code/i, 'BITS-1');
+    fill(/new password/i, 'Password123!');
+  });
+  const reset = () => tap(/^Reset Password/);
+
+  it('that was changed without us hearing of it lets you in, and says that the code has to be made again', async () => {
+    loseAnswersOf(RECOVER);
+    await reset();
+    await wait(3000);
+    expect(bodies('/api/auth/login')).toEqual([expect.objectContaining({ handle: 'sam', password: 'Password123!' })]);
+    expect(inTheApp()).toBeInTheDocument();
+    expect(screen.getByText(/You have no saved recovery code/)).toBeInTheDocument();
+  });
+
+  it('that was not changed can simply be changed again', async () => {
+    server.instead['/api/auth/login'] = { status: 401, body: { error: 'Handle or password is not right' } };
+    server.onTheWay = (call) => (call === `POST ${RECOVER}` ? { there: lost() } : undefined);
+    await reset();
+    await wait(3000);
+    expect(error()).toHaveTextContent('No connection. Check your internet and try again.');
+    expect(error()).not.toHaveTextContent('may already');
+    connectionIsBack();
+    await reset();
+    expect(screen.getByText(CODE)).toBeInTheDocument();
+  });
+
+  it('is not taken for unchanged only because signing in is refused for now', async () => {
+    server.instead['/api/auth/login'] = { status: 429, body: { error: 'Too many attempts. Please wait a minute.' } };
+    loseAnswersOf(RECOVER);
+    await reset();
+    await wait(3000);
+    expect(error()).toHaveTextContent('Too many attempts. Please wait a minute. Your password may already be the new one');
+  });
+
+  it('says what is not known, and finds out first on the next try', async () => {
+    server.onTheWay = (call) => (call.startsWith('POST') ? { back: lost() } : undefined);
+    await reset();
+    await wait(3000);
+    expect(error()).toHaveTextContent('Your password may already be the new one: trying again finds out.');
+    connectionIsBack();
+    await tap('Try again');
+    await wait(1000);
+    expect(bodies(RECOVER)).toHaveLength(1); // the old code would not have worked any more
+    expect(inTheApp()).toBeInTheDocument();
+  });
+});
+
+describe('your account', () => {
+  const PASSWORD = '/api/auth/password';
+  const changed = (recoveryCode?: string) => ({
+    status: 200, body: { ok: true, signedOut: 0, invitesCancelled: 0, waitingCancelled: 0, recoveryCode },
+  });
+  const open = async (row: string | RegExp) => {
+    await start();
+    await tap('Profile');
+    await tap('Preferences');
+    await tap(/^Account/);
+    await tap(row);
+  };
+  const newPassword = async () => {
+    await open('Password');
+    fill('Current password', 'the old one');
+    fill('New password', 'the new one');
+  };
+
+  it('a new password is sent again by itself with the same id, and ends with the new code', async () => {
+    server.instead[PASSWORD] = changed(CODE);
+    await newPassword();
+    loseAnswersOf(PASSWORD);
+    await tap('Change password');
+    connectionIsBack();
+    await wait(3000);
+    expect(screen.getByText(CODE)).toBeInTheDocument();
+    expect(ids(PASSWORD)).toHaveLength(2);
+    expect(ids(PASSWORD)[0]).toMatch(/^[\w-]{16,64}$/);
+    expect(ids(PASSWORD)[1]).toBe(ids(PASSWORD)[0]);
+  });
+
+  it('a new password that nobody knows about stays open for another try, and asks before it is left', async () => {
+    server.instead[PASSWORD] = changed(CODE);
+    await newPassword();
+    loseAnswersOf(PASSWORD);
+    await tap('Change password');
+    await wait(5000);
+    expect(error()).toHaveTextContent('Your password may already be the new one: trying again finds out.');
+    expect(screen.getByLabelText('New password')).toHaveAttribute('readonly'); // anything else would be another attempt
+    await tap('Close');
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('Your password may already be the new one');
+    await tap('Stay here');
+    connectionIsBack();
+    await tap('Try again');
+    expect(screen.getByText(CODE)).toBeInTheDocument();
+    expect(new Set(ids(PASSWORD)).size).toBe(1);
+  });
+
+  it('another password is another attempt', async () => {
+    server.instead[PASSWORD] = { status: 403, body: { error: 'That password is not right', code: 'WRONG_PASSWORD' } };
+    await newPassword();
+    await tap('Change password');
+    expect(error()).toHaveTextContent('That password is not right');
+    expect(bodies(PASSWORD)).toHaveLength(1); // a clear answer is not asked for twice
+    fill('Current password', 'the right one');
+    await tap('Change password');
+    expect(ids(PASSWORD)[1]).not.toBe(ids(PASSWORD)[0]);
+  });
+
+  it.each([
+    ['a name', /^Name/, () => fill('Name', 'Samantha')],
+    ['a password', 'Password', () => fill('New password', 'the new one')],
+  ])('asks before %s that was typed goes, whichever way it is left', async (_what, row, typeIt) => {
+    await open(row);
+    typeIt();
+    for (const way of ['Close', 'Back']) {
+      await tap(way);
+      expect(screen.getByRole('alertdialog')).toHaveTextContent("isn't saved");
+      await tap('Keep editing');
+    }
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await tap('Back');
+    await tap('Discard');
+    expect(screen.getByRole('dialog', { name: 'Account' })).toBeInTheDocument();
+  });
+
+  it('does not call a name unsaved when the answer got lost', async () => {
+    await open(/^Name/);
+    fill('Name', 'Samantha');
+    server.onTheWay = () => ({ back: lost() });
+    await tap('Save');
+    await tap('Close');
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('Your new name may not be saved.');
+  });
+
+  it('asks nothing where nothing was typed', async () => {
+    await open(/^Name/);
+    await tap('Back');
+    expect(screen.getByRole('dialog', { name: 'Account' })).toBeInTheDocument();
+  });
+
+  it('a new recovery code that never arrived: says that the old one may be dead, and remembers it', async () => {
+    server.instead['/api/auth/recovery-code'] = { status: 200, body: { recoveryCode: CODE } };
+    await open('New recovery code');
+    fill('Password', 'the old one');
+    loseAnswersOf('/api/auth/recovery-code');
+    await tap('Make a new code');
+    expect(error()).toHaveTextContent('Your old code may not work any more. Make a new one before you go.');
+    connectionIsBack();
+    await tap('Close');
+    await tap('Leave');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    cleanup();
+    await start();
+    expect(screen.getByText('Your old recovery code may not work any more. Make a new one.')).toBeInTheDocument();
+  });
+
+  it('is known to be deleted also when the answer got lost', async () => {
+    await open('Delete account');
+    fill('Password', 'the old one');
+    loseAnswersOf('/api/account/delete');
+    await tap("Can't hold? Type instead");
+    fill('Type sam to confirm', 'sam');
+    await tap('Delete');
+    await wait(500);
+    expect(screen.getByText('Your account was deleted')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('yourname')).toBeInTheDocument();
+  });
+});

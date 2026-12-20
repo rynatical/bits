@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
 import { bitsApi, BitsApiError } from '../api/client';
 import { CommentGif, Reply } from '../types';
+import { isUnclear, pause } from './attempt';
 import { draftKeys, getDraft, setDraft } from './drafts';
 import { plainError } from './plainError';
 import { uploadLocalMediaIfNeeded } from './uploadMedia';
@@ -90,9 +91,6 @@ const ANSWER_WITHIN_MS = 20_000;
 class AnsweredGone extends Error {}
 
 const isGone = (err: unknown) => err instanceof BitsApiError && (err.status === 403 || err.status === 404);
-/** Only an answer from bits itself says for certain that nothing was posted. */
-const isUnclear = (err: unknown) => !(err instanceof BitsApiError) || err.status === 0 || err.status >= 500;
-const pause = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
 
 /** On a dead line a request can hang for minutes. */
 const inTime = <T>(request: Promise<T>): Promise<T> =>
