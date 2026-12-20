@@ -11,7 +11,6 @@ const TEXTS: Array<[text: string, named: string[]]> = [
   ['first line\n@ben\tand @maya', ['ben', 'maya']],
   ['\u{1f389}@ben\u{1f389} "@maya"', ['ben', 'maya']],
   ['@ben\u3055\u3093 and \uff20maya', ['ben', 'maya']], // Japanese, where no space follows a name
-  ['\u043f\u0440\u0438\u0432\u0435\u0442@ben', ['ben']],
   ['@b\u00e9n', ['ben']],
   ['@@ben', ['ben']],
   ['<https://video.example/a>@ben', ['ben']],
@@ -21,7 +20,11 @@ const TEXTS: Array<[text: string, named: string[]]> = [
   // longer words
   ['@benjamin, @ben2, @ben_ and @ben_b', []],
   ['@bene\u0301 and @ben\u00f8', []],
+  // right behind a letter or a digit
   ['hey@ben and \u00e9@ben', []],
+  ['\u043f\u0440\u0438\u0432\u0435\u0442@ben, \u4f60\u597d@ben and e\u0301@ben', []],
+  ['until 5pm@ben, git@ben:repo.git', []],
+  ['@maya@ben', ['maya']],
   ['@ ben, @b and ben', []],
   // addresses
   ['Write to jane@ben.example or Jane.Doe+news@ben.example.', []],

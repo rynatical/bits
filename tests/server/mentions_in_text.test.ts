@@ -21,8 +21,11 @@ const MENTIONS: Array<[typed: string, read: string]> = [
   ['\u0421 \u0434\u043d\u0451\u043c \u0440\u043e\u0436\u0434\u0435\u043d\u0438\u044f, @quillon!', '\u0421 \u0434\u043d\u0451\u043c \u0440\u043e\u0436\u0434\u0435\u043d\u0438\u044f, @someone!'],
   ['@quillon\u3055\u3093\u3001\u304a\u3081\u3067\u3068\u3046', '@someone\u3055\u3093\u3001\u304a\u3081\u3067\u3068\u3046'],
   ['\u05e2\u05dd @quillon\u200f \u05d4\u05d9\u05d5\u05dd', '\u05e2\u05dd @someone\u200f \u05d4\u05d9\u05d5\u05dd'],
-  ['hey@quillon and \u043f\u0440\u0438\u0432\u0435\u0442@quillon', 'hey@someone and \u043f\u0440\u0438\u0432\u0435\u0442@someone'],
   ['@QUILLON, @quillon_ and \uff20quillon', '@someone, @someone and @someone'],
+  // right behind a sign
+  ['.@quillon ,@quillon ;@quillon :@quillon !@quillon ?@quillon \u2026@quillon', '.@someone ,@someone ;@someone :@someone !@someone ?@someone \u2026@someone'],
+  ['-@quillon \u2014@quillon /@quillon \\@quillon |@quillon &@quillon =@quillon +@quillon', '-@someone \u2014@someone /@someone \\@someone |@someone &@someone =@someone +@someone'],
+  ["'@quillon' [@quillon] {@quillon} *@quillon* ~@quillon~ _@quillon_ #@quillon @@quillon", "'@someone' [@someone] {@someone} *@someone* ~@someone~ _@someone #@someone @@someone"],
   // next to a link or an address
   ['https://pics.example/@quillon by @quillon', 'https://pics.example/@quillon by @someone'],
   ['https://pics.example/a\n@quillon', 'https://pics.example/a\n@someone'],
@@ -39,6 +42,12 @@ const NOT_A_MENTION = [
   '@quillon2, @quillon_b, @quillon_cooks rocks',
   '@quillon\u00f8 and @quillon\u00e9b',
   '@quillo, quillon, @ quillon',
+  // right behind a letter or a digit
+  'still here until 5pm@quillon, or 17@quillon',
+  'git@quillon:repo.git and root@quillon',
+  'hey@quillon, Hey@quillon? x@quillon',
+  'caf\u00e9@quillon, cafe\u0301@quillon, \u043f\u0440\u0438\u0432\u0435\u0442@quillon and \u4f60\u597d@quillon',
+  '@ben@quillon and hey%40quillon',
   // links
   'https://pics.example/@quillon',
   'https://pics.example/@quillon/video/1?x=1#top, nice',
@@ -114,10 +123,156 @@ describe('A handle in a text', () => {
     expect(await readBy(w.cleo)).toEqual(read);
   });
 
+  /**
+   * When he is gone, only the words of people who knew him change for good. Nobody else meant him, so what they
+   * typed stays, in the database and for themselves. Everybody who reads it gets "@someone" either way.
+   */
+  describe('once he is gone, in a text by', () => {
+    const TYPED = 'still @quillon \ud83d\ude02 until 5pm@quillon, git@quillon:repo.git (@quillon)';
+    const CHANGED = 'still @someone \ud83d\ude02 until 5pm@quillon, git@quillon:repo.git (@someone)';
+    let eva: Person;
+    let hisTalk: string;
+    let evasTalk: string;
+    let hisAnswer: string;
+    let evasAnswer: string;
+    const run = (sql: string, ...values: Array<string | null>) => w.srv.db.prepare(sql).run(...values);
+    const add = (table: string, row: Record<string, string | number | null>) =>
+      w.srv.db
+        .prepare(`INSERT INTO ${table} (${Object.keys(row)}) VALUES (${Object.keys(row).map(() => '?')})`)
+        .run(...Object.values(row));
+    const comment = (id: string, postId: string, author: Person, more = {}) =>
+      add('comments', { id, post_id: postId, author_id: author.id, type: 'text', text: 'Hi', created_at: 1, ...more });
+
+    beforeEach(async () => {
+      // Eva knows Ana and Cleo, and they are the ones who read what she writes
+      eva = await w.join('eva', 'Eva');
+      await w.befriend(eva, w.ana);
+      await w.befriend(eva, w.cleo);
+      hisTalk = await w.post(quill, { type: 'discussion', text: 'Mine' });
+      evasTalk = await w.post(eva, { type: 'discussion', text: 'Hers' });
+      const prompt = await w.startPrompt();
+      hisAnswer = (await w.answer(quill, prompt)).id;
+      evasAnswer = (await w.answer(eva, prompt)).id;
+      w.srv.db.prepare('DELETE FROM notifications').run();
+    });
+
+    it.each<[string, boolean, () => unknown]>([
+      ['a stranger', false, () => {}],
+      ['a friend', true, () => w.befriend(eva, quill)],
+      [
+        'somebody who was a friend once',
+        true,
+        async () => {
+          await w.befriend(eva, quill);
+          await w.call(eva, 'delete', `/api/circle/${quill.id}`).expect(200);
+        },
+      ],
+      [
+        'somebody in the same conversation',
+        true,
+        async () => {
+          const bens = await w.post(w.ben, { type: 'discussion', text: 'All of you' });
+          await w.befriend(eva, w.ben);
+          const his = await w.comment(quill, bens, 'I begin');
+          const answer = await w.comment(w.ben, bens, { type: 'text', text: 'Go on', replyToCommentId: his });
+          await w.comment(eva, bens, { type: 'text', text: 'To Ben', replyToCommentId: answer });
+        },
+      ],
+      [
+        'somebody in another conversation under the same post: the two never see each other',
+        false,
+        async () => {
+          const bens = await w.post(w.ben, { type: 'discussion', text: 'All of you' });
+          await w.befriend(eva, w.ben);
+          await w.comment(quill, bens, 'I begin');
+          await w.comment(eva, bens, 'So do I');
+        },
+      ],
+      ['a friend of a friend', false, () => w.befriend(eva, w.ben)],
+      // What can be left of a friendship from before friends could be removed
+      ['somebody who commented on his post', true, () => comment('x', hisTalk, eva)],
+      ['somebody whose post he commented on', true, () => comment('x', evasTalk, quill)],
+      ['somebody who answered a comment of his that is deleted', true, () => comment('x', evasTalk, eva, { reply_to_author_id: quill.id })],
+      ['somebody whose deleted comment he answered', true, () => comment('x', hisTalk, quill, { reply_to_author_id: eva.id })],
+      ['somebody who replied to his post with a video', true, () => run('UPDATE posts SET replying_to_author_id = ? WHERE id = ?', quill.id, evasTalk)],
+      ['somebody he replied to with a video', true, () => run('UPDATE posts SET replying_to_author_id = ? WHERE id = ?', eva.id, hisTalk)],
+      [
+        'somebody who replied to his answer to the Daily Prompt',
+        true,
+        () => add('prompt_visual_replies', { id: 'x', response_id: hisAnswer, author_id: eva.id, media_type: 'photo', media_url: '/media/x', created_at: 1 }),
+      ],
+      [
+        'somebody whose answer to the Daily Prompt he replied to',
+        true,
+        () => add('prompt_visual_replies', { id: 'x', response_id: evasAnswer, author_id: quill.id, media_type: 'photo', media_url: '/media/x', created_at: 1 }),
+      ],
+      [
+        'somebody who was told about him',
+        true,
+        () => add('notifications', { id: 'x', user_id: eva.id, actor_id: quill.id, kind: 'nfc_connect', title: '', body: 'Hi', created_at: 1 }),
+      ],
+      [
+        'somebody he was told about',
+        true,
+        () => add('notifications', { id: 'x', user_id: quill.id, actor_id: eva.id, kind: 'nfc_connect', title: '', body: 'Hi', created_at: 1 }),
+      ],
+    ])('%s: changed for good %s', async (_who, knewHim, meet) => {
+      await meet();
+      const id = await w.post(eva, { type: 'discussion', text: TYPED });
+      const read = async (who: Person) => (await w.call(who, 'get', `/api/posts/${id}`).expect(200)).body.post.text;
+      const stored = () => (w.srv.db.prepare('SELECT text FROM posts WHERE id = ?').get(id) as { text: string }).text;
+      expect([await read(eva), await read(w.ana), await read(w.cleo), stored()]).toEqual([TYPED, TYPED, CHANGED, TYPED]);
+      await leave(quill);
+      const left = knewHim ? CHANGED : TYPED;
+      expect([await read(eva), await read(w.ana), await read(w.cleo), stored()]).toEqual([left, CHANGED, CHANGED, left]);
+    });
+
+    it('a stranger, in no field at all, and by a friend in every one', async () => {
+      const dora = await w.join('dora', 'Dora');
+      const write = async (who: Person) => {
+        const words = 'At @quillon';
+        await w.call(who, 'patch', '/api/profile').send({ displayName: words, bio: words, currentVibe: words }).expect(200);
+        const post = await w.post(who, {
+          type: 'video', videoKey: await w.upload(who, 'video'), caption: words, videoEdit: { overlayText: words },
+        });
+        const talk = await w.post(who, { type: 'discussion', text: words });
+        run('UPDATE posts SET voice_memo_json = ? WHERE id = ?', JSON.stringify({ words }), talk);
+        await w.comment(who, post, words);
+        await w.comment(who, post, { type: 'gif', gif: { provider: 'giphy', id: 'abc123', mp4Url: 'https://media.giphy.com/media/abc123/giphy.mp4', title: words } });
+        const { body } = await w.call(who, 'post', '/api/nfc/invites').send({ label: words }).expect(201);
+        const [joins, waits] = [`j${who.handle}`, `w${who.handle}`];
+        const friend = await w.call(null, 'post', '/api/auth/register')
+          .send({ handle: joins, displayName: 'New', password: PASSWORD, inviteCode: body.invite.code }).expect(201);
+        await w.call(null, 'post', '/api/waitlist').send({ appleIdEmail: `${waits}@example.com`, inviteCode: body.invite.code }).expect(201);
+        run('UPDATE waitlist_signups SET display_name = ?, joined_user_id = ? WHERE apple_id_email = ?', words, who.id, `${waits}@example.com`);
+        add('notifications', { id: `n${who.handle}`, user_id: friend.body.user.id, actor_id: who.id, kind: 'comment_reply', title: '', body: words, created_at: 1 });
+        return friend.body.user.id as string;
+      };
+      const friendOfEva = await write(eva);
+      await write(dora);
+      await w.befriend(eva, quill);
+      // How two people met says nothing about who of them wrote it, so both have to have known him
+      run('INSERT OR IGNORE INTO connection_removals VALUES (min(?1, ?2), max(?1, ?2), 1)', quill.id, friendOfEva);
+      const words = () =>
+        ['users', 'posts', 'comments', 'notifications', 'nfc_invites', 'connections', 'waitlist_signups', 'waitlist_referrals']
+          .flatMap((table) => w.srv.db.prepare(`SELECT * FROM ${table}`).all().map((row) => [table, JSON.stringify(row)]))
+          .map(([table, row]) => [table, (row.match(/At @quillon/g) ?? []).length, (row.match(/At @someone/g) ?? []).length] as const);
+      const count = (which: 1 | 2) => {
+        const sums: Record<string, number> = {};
+        for (const row of words()) if (row[which]) sums[row[0]] = (sums[row[0]] ?? 0) + row[which];
+        return sums;
+      };
+      const each = { users: 3, posts: 4, comments: 2, notifications: 1, nfc_invites: 1, connections: 1, waitlist_signups: 1, waitlist_referrals: 1 };
+      expect(count(1)).toEqual(Object.fromEntries(Object.entries(each).map(([table, n]) => [table, 2 * n])));
+      await leave(quill);
+      expect([count(1), count(2)]).toEqual([each, each]);
+    });
+  });
+
   it('means whoever has exactly that handle, also when a shorter one begins the same', async () => {
     const names: Record<string, Person> = {};
     for (const handle of ['mo', 'mom', 'mom_', 'someone_']) names[handle] = await w.join(handle, handle);
-    await w.befriend(w.ben, names.mom_);
+    for (const handle of ['mo', 'mom', 'mom_']) await w.befriend(w.ben, names[handle]);
     await w.befriend(w.cleo, names.mom_);
     const text = '@mo @mom @mom_ @mom__ @moms @someone_';
     const id = await w.post(w.ben, { type: 'discussion', text });
@@ -186,8 +341,8 @@ describe('A handle in a text', () => {
     };
     add.run('cmt_0', talk, w.ben.id, '@quillon', 0);
     const [questions, hashes] = await costs();
-    for (let i = 1; i < 200; i++) add.run(`cmt_${i}`, talk, w.ben.id, '@quillon@no'.repeat(60).slice(0, 600), i);
-    expect(await costs()).toEqual([questions, hashes + 2]); // "@no", and the "@quil" that is left on the cut of 600
+    for (let i = 1; i < 200; i++) add.run(`cmt_${i}`, talk, w.ben.id, '@quillon @no '.repeat(60).slice(0, 600), i);
+    expect(await costs()).toEqual([questions, hashes + 1]); // "@no"
   });
 
   it('is found in a text of any length: looking through all of it again for each character would never end here', () => {

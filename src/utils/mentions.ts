@@ -23,7 +23,7 @@ export function splitAtHandles(text: string): Array<{ text: string; handle?: str
       // "https://pics.example/a,@ben" is rather two things
       if (link >= 0 && link < found.index && !/[),;!]$/.test(before)) continue;
       const isAddress = /[\p{L}\p{N}_+]$/u.test(before) ? DOMAIN.test(found[1] + after) : /^@/.test(after) && DOMAIN.test(after.slice(1));
-      if (isAddress || /[a-z\d_]$/.test(plain(before))) continue;
+      if (isAddress || /[\p{L}\p{N}_]$/u.test(plain(before))) continue;
       const start = run.index + found.index;
       parts.push({ text: text.slice(done, start) }, { text: found[0], handle: plain(found[1]) });
       done = start + found[0].length;

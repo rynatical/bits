@@ -24,11 +24,11 @@ interface Written {
   end: number;
   /** The word after the @, in plain small letters */
   word: string;
-  /** In https://pics.example/@quill and jane@quill.example no person is meant. These stay as they were typed. */
+  /** In https://pics.example/@quill, jane@quill.example and 5pm@quill no person is meant. These stay as they were typed. */
   kind: 'mention' | 'link' | 'address';
   /** Not certain for "@quill.cooks", which may be another name. Good enough to hide it, not to change it for good. */
   certain: boolean;
-  /** Letters stand right before the @ */
+  /** "_@quill": hidden like any other, but nobody is told */
   glued: boolean;
 }
 
@@ -71,7 +71,7 @@ export function findWritten(text: string): Written[] {
     const word = m.index + m[1].length;
     const last = word + m[2].length;
     const before = plain[m.index - 1] ?? '';
-    const written = { start: start[m.index], end: end[last - 1], word: m[2], glued: /[a-z0-9_]/.test(before) };
+    const written = { start: start[m.index], end: end[last - 1], word: m[2], glued: before === '_' };
     while (links[link]?.to <= written.start) link++;
     const inLink = links[link]?.from < written.start;
     const behindLink = inLink && /[),;!]/.test(before); // "https://pics.example/a,@quill" is rather two things
@@ -79,6 +79,7 @@ export function findWritten(text: string): Written[] {
     // jane@quill.example, or the first half of @quill@social.example
     const address = /[\p{L}\p{N}_+]/u.test(before) ? endOfDomain(word) : plain[last] === '@' ? endOfDomain(last + 1) : 0;
     if (address) return { ...written, end: end[address - 1], kind: 'address', certain: true };
+    if (/[\p{L}\p{N}]$/u.test(plain.slice(Math.max(0, m.index - 2), m.index))) return { ...written, kind: 'address', certain: true };
     return { ...written, kind: 'mention', certain: !behindLink && !/^[.-][a-z0-9]/.test(plain.slice(last, last + 2)) };
   });
 }
@@ -162,36 +163,63 @@ export function readJson(json: string, read: Reader) {
   return JSON.parse(json, (_key, value) => (typeof value === 'string' ? read(value) : value));
 }
 
-/** Every column that keeps something people typed. */
-const WRITTEN_IN: Array<[table: string, column: string]> = [
-  ['users', 'display_name'],
-  ['users', 'bio'],
-  ['users', 'current_vibe'],
-  ['posts', 'text'],
-  ['posts', 'caption'],
-  ['posts', 'video_edit_json'],
-  ['posts', 'voice_memo_json'],
-  ['comments', 'text'],
-  ['comments', 'gif_json'],
-  ['notifications', 'body'],
-  ['nfc_invites', 'label'],
-  ['connections', 'met_context'],
-  ['waitlist_signups', 'display_name'],
-  ['waitlist_referrals', 'met_context'],
+/** Every column that keeps something people typed, and who did. It can have been either of two friends. */
+const WRITTEN_IN: Array<[table: string, column: string, ...writers: string[]]> = [
+  ['users', 'display_name', 'id'],
+  ['users', 'bio', 'id'],
+  ['users', 'current_vibe', 'id'],
+  ['posts', 'text', 'author_id'],
+  ['posts', 'caption', 'author_id'],
+  ['posts', 'video_edit_json', 'author_id'],
+  ['posts', 'voice_memo_json', 'author_id'],
+  ['comments', 'text', 'author_id'],
+  ['comments', 'gif_json', 'author_id'],
+  ['notifications', 'body', 'actor_id'],
+  ['nfc_invites', 'label', 'creator_user_id'],
+  ['connections', 'met_context', 'user_a', 'user_b'],
+  ['waitlist_signups', 'display_name', 'joined_user_id'],
+  ['waitlist_referrals', 'met_context', 'inviter_user_id'],
 ];
 
+/** Everybody who knows this person or once did, as far as anything shows it. */
+export function peopleWhoKnow(db: DatabaseSync, userId: string): string[] {
+  const rows = db
+    .prepare(
+      `WITH met (one, other) AS (
+         SELECT user_a, user_b FROM connections
+         UNION ALL SELECT user_a, user_b FROM connection_removals
+         UNION ALL SELECT user_id, actor_id FROM notifications
+         UNION ALL SELECT author_id, replying_to_author_id FROM posts
+         UNION ALL SELECT author_id, reply_to_author_id FROM comments
+         UNION ALL SELECT c.author_id, p.author_id FROM comments c JOIN posts p ON p.id = c.post_id
+         UNION ALL SELECT v.author_id, r.author_id FROM prompt_visual_replies v JOIN prompt_responses r ON r.id = v.response_id
+         UNION ALL SELECT mine.author_id, c.author_id FROM comments mine JOIN comments c
+           ON c.post_id = mine.post_id AND COALESCE(c.reply_to_comment_id, c.id) = COALESCE(mine.reply_to_comment_id, mine.id)
+           WHERE mine.author_id = ?1
+       )
+       SELECT other AS id FROM met WHERE one = ?1 AND other IS NOT NULL UNION SELECT one FROM met WHERE other = ?1`
+    )
+    .all(userId) as Array<{ id: string }>;
+  return rows.map((r) => r.id);
+}
+
 /**
- * For an account that is being deleted: takes the handle out of what others wrote, and never gives
- * it to anybody else, so that no old text ends up pointing to a stranger. Nobody can undo this, so
- * only what certainly means this person changes. Call it while the account still exists.
+ * For an account that is being deleted: takes the handle out of what people who knew this person wrote, and
+ * never gives it to anybody else, so that no old text ends up pointing to a stranger. Nobody can undo this,
+ * so only what certainly means this person changes: for somebody who never knew them "@home" is a place.
+ * Call it while the account still exists, with `friends` from before anything of it was deleted.
  */
-export function retireHandle(db: DatabaseSync, handle: string) {
+export function retireHandle(db: DatabaseSync, handle: string, friends: string[]) {
   const whoIs = whoIsWho(db);
   const read = (text: string) => hideHandles(whoIs, text, (person, { certain }) => certain && person.handle === handle);
-  for (const [table, column] of WRITTEN_IN) {
+  for (const [table, column, ...writers] of WRITTEN_IN) {
+    const byFriends = writers.map((writer) => `${writer} IN (SELECT value FROM json_each(?1))`).join(' AND ');
     const rows = db
-      .prepare(`SELECT rowid AS row, ${column} AS words FROM ${table} WHERE ${column} GLOB '*[@\uff20\ufe6b]*' OR instr(${column}, '%40') > 0`)
-      .all() as Array<{ row: number; words: string }>;
+      .prepare(
+        `SELECT rowid AS row, ${column} AS words FROM ${table}
+         WHERE (${column} GLOB '*[@\uff20\ufe6b]*' OR instr(${column}, '%40') > 0) AND ${byFriends}`
+      )
+      .all(JSON.stringify(friends)) as Array<{ row: number; words: string }>;
     const save = db.prepare(`UPDATE ${table} SET ${column} = ? WHERE rowid = ?`);
     for (const { row, words } of rows) {
       const left = column.endsWith('_json') ? JSON.stringify(readJson(words, read)) : read(words);

@@ -23,7 +23,7 @@ import {
 import { rememberWhoWasAnswered } from './comments.ts';
 import { getCircleIds, inTransaction, orderedPair } from './db.ts';
 import { deleteWithMedia, mediaOf } from './deletion.ts';
-import { retireHandle } from './handles.ts';
+import { peopleWhoKnow, retireHandle } from './handles.ts';
 import { latestOf } from './replacedTokens.ts';
 import type { MediaStorageManager } from './storage.ts';
 import type { LiveEventBus } from './updates.ts';
@@ -273,6 +273,7 @@ export function mountAccountRoutes(app: Express, context: Context) {
       ...mediaOf(db, 'prompt_visual_replies', 'response_id IN (SELECT id FROM prompt_responses WHERE author_id = ?)', id),
     ];
     await deleteWithMedia(db, storage, files, () => {
+      const knewThem = peopleWhoKnow(db, id);
       db.prepare(
         `DELETE FROM notifications WHERE actor_id = ? OR target_post_id IN (SELECT id FROM posts WHERE author_id = ?)`
       ).run(id, id);
@@ -281,7 +282,7 @@ export function mountAccountRoutes(app: Express, context: Context) {
       const comments = db.prepare('SELECT id FROM comments WHERE author_id = ?').all(id) as Array<{ id: string }>;
       for (const comment of comments) rememberWhoWasAnswered(db, comment.id, false);
       db.prepare('UPDATE comments SET reply_to_author_id = NULL WHERE reply_to_author_id = ?').run(id);
-      retireHandle(db, handle);
+      retireHandle(db, handle, knewThem);
       db.prepare('DELETE FROM users WHERE id = ?').run(id); // everything else hangs off this row
     });
     for (const friend of friends) {
