@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { bitsApi, BitsApiError } from '../../src/api/client.ts';
 import { AccountSheet } from '../../src/components/AccountSheet.tsx';
+import { OpenInvite } from '../../src/types.ts';
 
 afterEach(() => {
   cleanup();
@@ -44,7 +45,7 @@ describe('AccountSheet', () => {
     const change = vi
       .spyOn(bitsApi, 'changePassword')
       .mockRejectedValueOnce(new BitsApiError('That password is not right', 403, 'WRONG_PASSWORD'))
-      .mockResolvedValue({ ok: true, signedOut: 2, invitesCancelled: 1 });
+      .mockResolvedValue({ ok: true, signedOut: 2, invitesCancelled: 1, waitingCancelled: 0 });
     const { onShowToast } = open('Password');
     expect(screen.getByLabelText('Current password')).toHaveAttribute('autocomplete', 'current-password');
     expect(screen.getByLabelText('New password')).toHaveAttribute('autocomplete', 'new-password');
@@ -60,6 +61,55 @@ describe('AccountSheet', () => {
     tap('Change password');
     await waitFor(() => expect(onShowToast).toHaveBeenCalledWith('Password changed. 2 other devices were signed out.'));
     expect(change).toHaveBeenLastCalledWith('right', 'long enough');
+  });
+
+  describe('what a new password ends', () => {
+    const invite = (waiting: number) => ({ code: `c${waiting}`, waiting }) as OpenInvite;
+    const GENERAL = 'Your other devices are signed out, and invite links you have shared stop working.';
+
+    it.each<[string, OpenInvite[], string]>([
+      ['nothing is open', [], 'Your other devices are signed out. This device stays signed in.'],
+      ['one invite', [invite(0)], 'Your other devices are signed out, and your open invite stops working. This device stays'],
+      ['somebody waits', [invite(1)], 'and your open invite stops working. 1 person is waiting to join with it and loses their place. This'],
+      ['several wait', [invite(1), invite(2), invite(0)],
+        'and your 3 open invites stop working. 3 people are waiting to join with them and lose their place. This'],
+    ])('is said before it happens: %s', async (_what, invites, words) => {
+      vi.spyOn(bitsApi, 'getOpenInvites').mockResolvedValue({ invites });
+      open('Password');
+      await waitFor(() => expect(screen.getByRole('dialog')).toHaveTextContent(words));
+      expect(screen.getByRole('dialog')).toHaveTextContent('If you have a recovery code, a new one takes its place.');
+    });
+
+    it('is said without numbers while they are not known', async () => {
+      vi.spyOn(bitsApi, 'getOpenInvites').mockRejectedValue(new TypeError('Failed to fetch'));
+      open('Password');
+      await act(async () => {});
+      expect(screen.getByRole('dialog')).toHaveTextContent(GENERAL);
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+  });
+
+  it('shows the new recovery code that comes with a new password, until it is saved', async () => {
+    vi.spyOn(bitsApi, 'getOpenInvites').mockResolvedValue({ invites: [] });
+    vi.spyOn(bitsApi, 'changePassword').mockResolvedValue({
+      ok: true, signedOut: 0, invitesCancelled: 0, waitingCancelled: 0, recoveryCode: 'BITS-EEEE-FFFF-GGGG-HHHH',
+    });
+    const { onClose, onShowToast } = open('Password');
+    type('Current password', 'right');
+    type('New password', 'long enough');
+    tap('Change password');
+    expect(await screen.findByText('BITS-EEEE-FFFF-GGGG-HHHH')).toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toHaveTextContent('Your password is changed. The recovery code you had does not work any more.');
+    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Back' })).toBeNull();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Done' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'I saved this code' }));
+    tap('Done');
+    expect(screen.queryByText('BITS-EEEE-FFFF-GGGG-HHHH')).toBeNull();
+    expect(screen.getByRole('dialog', { name: 'Account' })).toBeInTheDocument();
+    expect(onShowToast).toHaveBeenCalledWith('Password changed');
   });
 
   describe('devices', () => {

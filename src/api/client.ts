@@ -447,8 +447,15 @@ export const bitsApi = {
   cancelAllInvites: () => apiFetch<{ ok: true; cancelled: number }>('/api/nfc/invites', { method: 'DELETE' }),
 
   // Your account
+  /** An account with a recovery code gets a new one with it, which is shown this once. */
   changePassword: (currentPassword: string, newPassword: string) =>
-    apiFetch<{ ok: true; signedOut: number; invitesCancelled: number }>('/api/auth/password', {
+    apiFetch<{
+      ok: true;
+      signedOut: number;
+      invitesCancelled: number;
+      waitingCancelled: number;
+      recoveryCode?: string;
+    }>('/api/auth/password', {
       method: 'POST',
       body: JSON.stringify({ currentPassword, newPassword }),
     }),

@@ -1,7 +1,7 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Check, ChevronRight, Copy, KeyRound, Lock, MonitorSmartphone, Trash2, UserRound } from 'lucide-react';
 import { ApiUser, bitsApi } from '../api/client';
-import { SignedInDevice } from '../types';
+import { OpenInvite, SignedInDevice } from '../types';
 import { plainError } from '../utils/plainError';
 import { playSoftTap } from '../utils/sound';
 import { isTooLong, TEXT_LIMITS } from '../utils/textLimits';
@@ -11,6 +11,7 @@ import { ConfirmDialog, ErrorNote } from './ConfirmDialog';
 import { CharactersLeft, LoadFailed, Loading, PrimaryButton, TextField } from './FormParts';
 import { HoldButton } from './HoldButton';
 import { alreadyGoneIsFine } from './ItemMenu';
+import { losePlace } from './OpenInvitesSheet';
 import { PullToRefresh } from './PullToRefresh';
 import { Sheet } from './Sheet';
 
@@ -33,8 +34,15 @@ export const AccountSheet: React.FC<AccountSheetProps> = (props) => {
   const [page, setPage] = useState<Page>('home');
   const back = () => setPage('home');
 
+  // Known before the password page opens, so that its words do not change under somebody's eyes
+  const [invites, setInvites] = useState<OpenInvite[] | null>(null);
+  const asksForInvites = page === 'home' || page === 'password';
+  useEffect(() => {
+    if (asksForInvites) bitsApi.getOpenInvites().then((res) => setInvites(res.invites), () => {});
+  }, [asksForInvites]);
+
   if (page === 'name') return <NamePage {...props} onBack={back} />;
-  if (page === 'password') return <PasswordPage {...props} onBack={back} />;
+  if (page === 'password') return <PasswordPage {...props} invites={invites} onBack={back} />;
   if (page === 'devices') return <DevicesPage onClose={onClose} onBack={back} />;
   if (page === 'code') return <RecoveryCodePage {...props} onBack={back} />;
   if (page === 'delete') return <DeletePage {...props} onBack={back} />;
@@ -176,25 +184,44 @@ const NamePage: React.FC<PageProps> = ({ user, onClose, onBack, onRenamed, onSho
   );
 };
 
-const PasswordPage: React.FC<PageProps> = ({ user, onClose, onBack, onShowToast }) => {
+/** `invites` is null while it is not known which are open. */
+const PasswordPage: React.FC<PageProps & { invites: OpenInvite[] | null }> = ({
+  user,
+  invites,
+  onClose,
+  onBack,
+  onShowToast,
+}) => {
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
+  const [code, setCode] = useState<string | null>(null);
   const { busy, error, run } = useRequest();
+
+  if (code) {
+    return (
+      <NewCodeSheet code={code} onSaved={onBack}>
+        Your password is changed. The recovery code you had does not work any more. If you forget your password,
+        this new one is the only way back into your account. You won&apos;t see it again.
+      </NewCodeSheet>
+    );
+  }
+
   const save = () =>
     void run(async () => {
-      const { signedOut } = await bitsApi.changePassword(current, next);
+      const { signedOut, recoveryCode } = await bitsApi.changePassword(current, next);
       onShowToast(
         signedOut === 0
           ? 'Password changed'
           : `Password changed. ${signedOut} other ${signedOut === 1 ? 'device was' : 'devices were'} signed out.`
       );
-      onBack();
+      if (recoveryCode) setCode(recoveryCode);
+      else onBack();
     });
   return (
     <FormPage title="Password" {...{ busy, onClose, onBack }} onSubmit={save}>
       <Note>
-        Your other devices are signed out, and invite links you have shared stop working. This device stays
-        signed in.
+        Your other devices are signed out{whatInvitesEnd(invites)}This device stays signed in. If you have a recovery
+        code, a new one takes its place.
       </Note>
       {/* Tells password managers which account this is */}
       <input type="text" autoComplete="username" value={user.handle} readOnly hidden />
@@ -213,6 +240,13 @@ const PasswordPage: React.FC<PageProps> = ({ user, onClose, onBack, onShowToast 
     </FormPage>
   );
 };
+
+function whatInvitesEnd(invites: OpenInvite[] | null): string {
+  if (!invites) return ', and invite links you have shared stop working. ';
+  if (invites.length === 0) return '. ';
+  const which = invites.length === 1 ? 'your open invite stops' : `your ${invites.length} open invites stop`;
+  return `, and ${which} working. ${losePlace(invites)}`;
+}
 
 const loadDevices = async () => (await bitsApi.getDevices()).sessions;
 
@@ -289,59 +323,68 @@ const DevicesPage: React.FC<{ onClose: () => void; onBack: () => void }> = ({ on
   );
 };
 
+/** Shows a recovery code for the only time. No way out but "Done": closing by accident would lose the only copy. */
+const NewCodeSheet: React.FC<{ code: string; onSaved: () => void; children: React.ReactNode }> = ({
+  code,
+  onSaved,
+  children,
+}) => {
+  const [saved, setSaved] = useState(false);
+  const [copied, setCopied] = useState<boolean | null>(null);
+  const copy = () =>
+    navigator.clipboard.writeText(code).then(
+      () => setCopied(true),
+      () => setCopied(false)
+    );
+  return (
+    <Sheet tall title="Save your new code">
+      <div className="pb-4 space-y-4">
+        <Note>{children}</Note>
+        <div className="ios-card rounded-[22px] p-5 space-y-3.5 text-center">
+          <p className="font-mono text-[17px] font-bold tracking-[0.06em] py-3 px-2 rounded-[14px] bg-[var(--bg-secondary)] text-[var(--warm-accent)] select-all break-all">
+            {code}
+          </p>
+          <button
+            type="button"
+            onClick={() => void copy()}
+            className="w-full h-11 rounded-full bg-[var(--bg-secondary)] text-[14px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            {copied ? (
+              <Check className="w-4 h-4 text-[var(--warm-accent)]" aria-hidden />
+            ) : (
+              <Copy className="w-4 h-4" aria-hidden />
+            )}
+            {copied ? 'Copied' : 'Copy'}
+          </button>
+          {copied === false && <Note>Copying does not work here. Press and hold the code, or write it down.</Note>}
+        </div>
+        <label className="min-h-11 px-1 flex items-center gap-3 text-[14px] cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={saved}
+            onChange={(e) => setSaved(e.target.checked)}
+            className="w-5 h-5 accent-[var(--warm-accent)]"
+          />
+          I saved this code
+        </label>
+        <PrimaryButton disabled={!saved} onClick={onSaved}>
+          Done
+        </PrimaryButton>
+      </div>
+    </Sheet>
+  );
+};
+
 const RecoveryCodePage: React.FC<PageProps> = ({ user, onClose, onBack }) => {
   const [password, setPassword] = useState('');
   const [code, setCode] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
-  const [copied, setCopied] = useState<boolean | null>(null);
   const { busy, error, run } = useRequest();
 
   if (code) {
-    const copy = () =>
-      navigator.clipboard.writeText(code).then(
-        () => setCopied(true),
-        () => setCopied(false)
-      );
-    // No way out but "Done": closing by accident would lose the only copy
     return (
-      <Sheet tall title="Save your new code">
-        <div className="pb-4 space-y-4">
-          <Note>
-            If you forget your password, this code is the only way back into your account. You won&apos;t see it
-            again.
-          </Note>
-          <div className="ios-card rounded-[22px] p-5 space-y-3.5 text-center">
-            <p className="font-mono text-[17px] font-bold tracking-[0.06em] py-3 px-2 rounded-[14px] bg-[var(--bg-secondary)] text-[var(--warm-accent)] select-all break-all">
-              {code}
-            </p>
-            <button
-              type="button"
-              onClick={() => void copy()}
-              className="w-full h-11 rounded-full bg-[var(--bg-secondary)] text-[14px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              {copied ? (
-                <Check className="w-4 h-4 text-[var(--warm-accent)]" aria-hidden />
-              ) : (
-                <Copy className="w-4 h-4" aria-hidden />
-              )}
-              {copied ? 'Copied' : 'Copy'}
-            </button>
-            {copied === false && <Note>Copying does not work here. Press and hold the code, or write it down.</Note>}
-          </div>
-          <label className="min-h-11 px-1 flex items-center gap-3 text-[14px] cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={saved}
-              onChange={(e) => setSaved(e.target.checked)}
-              className="w-5 h-5 accent-[var(--warm-accent)]"
-            />
-            I saved this code
-          </label>
-          <PrimaryButton disabled={!saved} onClick={onBack}>
-            Done
-          </PrimaryButton>
-        </div>
-      </Sheet>
+      <NewCodeSheet code={code} onSaved={onBack}>
+        If you forget your password, this code is the only way back into your account. You won&apos;t see it again.
+      </NewCodeSheet>
     );
   }
 

@@ -350,8 +350,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
           {mode === 'recover' && (
             <>
               <p className="text-[13px] leading-relaxed text-[var(--label-secondary)]">
-                Your other devices are signed out, and invite links you have shared stop working. You get a new
-                recovery code.
+                Your other devices are signed out, and invite links you have shared stop working, also for people
+                who are waiting to join with one. You get a new recovery code.
               </p>
               <label className="block">
                 <span className="text-[11.5px] font-semibold text-[var(--label-secondary)] block mb-1">Saved Recovery Code (from Notes)</span>
