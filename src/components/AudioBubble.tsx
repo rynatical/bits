@@ -104,7 +104,7 @@ export const AudioBubble: React.FC<AudioBubbleProps> = ({
       aria-label={playing ? 'Pause voice recording' : 'Play voice recording'}
       whileTap={{ scale: 0.97 }}
       transition={{ type: 'spring', stiffness: 520, damping: 32 }}
-      className={`inline-flex items-center gap-2.5 rounded-full bg-[var(--accent-soft)] text-[var(--label-primary)] cursor-pointer select-none ${
+      className={`tap-area inline-flex items-center gap-2.5 rounded-full bg-[var(--accent-soft)] text-[var(--label-primary)] cursor-pointer select-none ${
         compact ? 'px-2.5 py-1.5' : 'px-3 py-2'
       }`}
     >

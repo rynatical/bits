@@ -400,6 +400,32 @@ describe('Feed, Lazy Comments, @Mentions, GIF Allowlist, Video Reply Privacy & M
     expect(partial.headers['cache-control']).toContain('immutable');
   });
 
+  it('refuses real photos and videos that show no sign of a phone camera or of bits', async () => {
+    const jpeg = Buffer.concat([
+      Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]),
+      Buffer.from('JFIF saved from a web page', 'ascii'),
+      Buffer.from([0xff, 0xd9]),
+    ]);
+    const mp4 = Buffer.concat([
+      Buffer.from([0x00, 0x00, 0x00, 0x18]),
+      Buffer.from('ftypmp42 a clip saved from a web page', 'ascii'),
+    ]);
+    const upload = (kind: string, mimeType: string, bytes: Buffer) =>
+      request(srv.app)
+        .post('/api/media/upload')
+        .set('Cookie', ryanCookies)
+        .send({ kind, mimeType, dataBase64: bytes.toString('base64') });
+
+    const photo = await upload('photo', 'image/jpeg', jpeg).expect(400);
+    expect(photo.body.error).toMatch(/phone camera or from bits/);
+    const video = await upload('video', 'video/mp4', mp4).expect(400);
+    expect(video.body.error).toMatch(/phone camera or from bits/);
+
+    // The same photo with the marker that bits adds to its own captures is fine
+    const signed = Buffer.concat([jpeg, Buffer.from('BITS_VERIFIED_V1|source=bits_inline', 'ascii')]);
+    await upload('photo', 'image/jpeg', signed).expect(201);
+  });
+
   it('nests comment replies cleanly under the root parent comment (Instagram-style 1-level threading)', async () => {
     const postRes = await request(srv.app)
       .post('/api/posts')
