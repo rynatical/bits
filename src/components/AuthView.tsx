@@ -6,11 +6,14 @@ import {
   Copy,
   KeyRound,
   Loader2,
-  Nfc,
+  UserCheck,
+  UserPlus,
 } from 'lucide-react';
 import { ApiUser, bitsApi } from '../api/client';
 import { BitsWordmark } from './BitsLogos';
+import { CharactersLeft } from './FormParts';
 import { playSoftTap } from '../utils/sound';
+import { isTooLong, TEXT_LIMITS } from '../utils/textLimits';
 import { clearWaitlistClaim, readWaitlistClaim } from '../utils/waitlistClaim';
 
 type AuthScreenMode = 'login' | 'register' | 'recover';
@@ -37,7 +40,7 @@ interface AuthViewProps {
  * - Sign Up (invited people only) -> Displays one-time Recovery Code to save in Notes
  * - Sign In -> Handle + Password
  * - Forgot Password -> Handle + saved Recovery Code -> resets password & rotates to fresh code
- * - Invite Banner -> auto-connects mutually with inviter right after signup/login!
+ * - Invite Banner -> connected with the person who sent the invite right after signing up or in
  */
 export const AuthView: React.FC<AuthViewProps> = ({
   initialMode = 'login',
@@ -50,8 +53,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [savedWaitlist] = useState(readWaitlistClaim);
   const canCreateAccount = Boolean(inviteContext || savedWaitlist || firstAccount);
   const [mode, setMode] = useState<AuthScreenMode>(() => {
-    const wanted = inviteContext ? 'register' : initialMode;
-    return wanted === 'register' && !canCreateAccount ? 'login' : wanted;
+    return initialMode === 'register' && !canCreateAccount ? 'login' : initialMode;
   });
   const [handle, setHandle] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -68,6 +70,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
     connectedWith?: { id: string; handle: string; displayName: string } | null;
     isRotated?: boolean;
   } | null>(null);
+  const invitedBy = inviteContext?.inviterName ?? (mode === 'register' ? savedWaitlist?.inviterName : undefined);
+  const nameTooLong = mode === 'register' && isTooLong(displayName, TEXT_LIMITS.name);
+
   const [copiedCode, setCopiedCode] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
   const [savedChecked, setSavedChecked] = useState(false);
@@ -146,18 +151,15 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 : 'Save your recovery code in Notes'}
             </h1>
             <p className="text-[14px] leading-relaxed text-[var(--label-secondary)]">
-              bits does not ask for your email or phone number. If you ever forget your password,
-              this code is the <strong>only</strong> way to recover your account. It will only be
-              shown once.
+              Your account has no email address and no phone number. If you ever forget your password, this code is
+              the <strong>only</strong> way back in. It is shown only once.
             </p>
           </div>
 
           {pendingRecovery.connectedWith && (
             <div className="rounded-[18px] bg-[var(--warm-tint)] border border-[var(--warm-accent)]/35 p-3.5 flex items-center gap-2.5 text-[13px] font-semibold">
-              <Nfc className="w-4 h-4 text-[var(--warm-accent)] shrink-0" />
-              <span>
-                Connected with <strong>{pendingRecovery.connectedWith.displayName}</strong>!
-              </span>
+              <UserCheck className="w-4 h-4 text-[var(--warm-accent)] shrink-0" />
+              <span>{`You and ${pendingRecovery.connectedWith.displayName} are friends now.`}</span>
             </div>
           )}
 
@@ -235,7 +237,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
               className="tap-area h-9 px-3 rounded-full bg-[var(--bg-secondary)] text-[13px] font-semibold flex items-center gap-1 cursor-pointer"
             >
               <ArrowLeft className="w-4 h-4" />
-              <span>Install Guide</span>
+              <span>{inviteContext ? 'Back' : 'Install Guide'}</span>
             </button>
           ) : (
             <div />
@@ -245,20 +247,21 @@ export const AuthView: React.FC<AuthViewProps> = ({
         </div>
 
         {/* Invite or saved waitlist banner */}
-        {(inviteContext || (mode === 'register' && savedWaitlist?.inviterName)) && (
+        {invitedBy && (
           <div className="ios-card rounded-[22px] p-4 border-[var(--warm-accent)]/40 bg-[var(--warm-tint)] flex items-start gap-3">
             <span className="w-10 h-10 rounded-full bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] flex items-center justify-center shrink-0">
-              <Nfc className="w-5 h-5" />
+              <UserPlus className="w-5 h-5" />
             </span>
             <div className="min-w-0">
               <p className="text-[14px] font-bold">
-                {inviteContext
-                  ? `${inviteContext.inviterName} invited you`
-                  : `${savedWaitlist?.inviterName} tapped you in earlier`}
+                {invitedBy} invited you
               </p>
               <p className="text-[12.5px] text-[var(--label-secondary)] leading-snug mt-0.5">
-                Create your account and you&apos;ll automatically connect mutually with @
-                {inviteContext?.inviterHandle ?? savedWaitlist?.inviterHandle}.
+                {mode === 'register'
+                  ? `You and ${invitedBy} are friends as soon as your account is ready.`
+                  : mode === 'login'
+                    ? `Sign in, and you and ${invitedBy} are friends right away.`
+                    : `First the new password. Then you can add ${invitedBy}.`}
               </p>
             </div>
           </div>
@@ -295,10 +298,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="ios-card rounded-[24px] p-5 space-y-3.5">
-          <div>
-            <label className="text-[11.5px] font-semibold text-[var(--label-secondary)] block mb-1">
-              Handle
-            </label>
+          <label className="block">
+            <span className="text-[11.5px] font-semibold text-[var(--label-secondary)] block mb-1">Handle</span>
             <input
               type="text"
               required
@@ -310,14 +311,12 @@ export const AuthView: React.FC<AuthViewProps> = ({
               placeholder="yourname"
               className="w-full h-11 px-3.5 rounded-[14px] bg-[var(--bg-secondary)] text-[16px] text-[var(--label-primary)] outline-none"
             />
-          </div>
+          </label>
 
           {mode === 'register' && (
-            <>
-              <div>
-                <label className="text-[11.5px] font-semibold text-[var(--label-secondary)] block mb-1">
-                  Display Name
-                </label>
+            <div className="space-y-1">
+              <label className="block">
+                <span className="text-[11.5px] font-semibold text-[var(--label-secondary)] block mb-1">Display Name</span>
                 <input
                   type="text"
                   required
@@ -327,15 +326,14 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   placeholder="Your name"
                   className="w-full h-11 px-3.5 rounded-[14px] bg-[var(--bg-secondary)] text-[16px] text-[var(--label-primary)] outline-none"
                 />
-              </div>
-            </>
+              </label>
+              <CharactersLeft text={displayName} max={TEXT_LIMITS.name} />
+            </div>
           )}
 
           {mode !== 'recover' && (
-            <div>
-              <label className="text-[11.5px] font-semibold text-[var(--label-secondary)] block mb-1">
-                Password
-              </label>
+            <label className="block">
+              <span className="text-[11.5px] font-semibold text-[var(--label-secondary)] block mb-1">Password</span>
               <input
                 type="password"
                 required
@@ -346,7 +344,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 placeholder={mode === 'register' ? 'At least 8 characters' : 'Your password'}
                 className="w-full h-11 px-3.5 rounded-[14px] bg-[var(--bg-secondary)] text-[16px] text-[var(--label-primary)] outline-none"
               />
-            </div>
+            </label>
           )}
 
           {mode === 'recover' && (
@@ -355,10 +353,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 Your other devices are signed out, and invite links you have shared stop working. You get a new
                 recovery code.
               </p>
-              <div>
-                <label className="text-[11.5px] font-semibold text-[var(--label-secondary)] block mb-1">
-                  Saved Recovery Code (from Notes)
-                </label>
+              <label className="block">
+                <span className="text-[11.5px] font-semibold text-[var(--label-secondary)] block mb-1">Saved Recovery Code (from Notes)</span>
                 <input
                   type="text"
                   required
@@ -367,11 +363,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   placeholder="BITS-XXXX-XXXX-XXXX-XXXX"
                   className="w-full h-11 px-3.5 rounded-[14px] bg-[var(--bg-secondary)] font-mono text-[16px] text-[var(--label-primary)] outline-none"
                 />
-              </div>
-              <div>
-                <label className="text-[11.5px] font-semibold text-[var(--label-secondary)] block mb-1">
-                  New Password
-                </label>
+              </label>
+              <label className="block">
+                <span className="text-[11.5px] font-semibold text-[var(--label-secondary)] block mb-1">New Password</span>
                 <input
                   type="password"
                   required
@@ -382,7 +376,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   placeholder="New password (8+ chars)"
                   className="w-full h-11 px-3.5 rounded-[14px] bg-[var(--bg-secondary)] text-[16px] text-[var(--label-primary)] outline-none"
                 />
-              </div>
+              </label>
             </>
           )}
 
@@ -394,7 +388,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
           <motion.button
             type="submit"
-            disabled={busy}
+            disabled={busy || nameTooLong}
             whileTap={{ scale: 0.97 }}
             className="w-full h-11 rounded-full bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] text-[14.5px] font-bold flex items-center justify-center gap-2 cursor-pointer shadow-sm"
           >

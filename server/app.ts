@@ -632,6 +632,21 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   // =========================================================================
   // 3. AUTHENTICATION, NOTES RECOVERY CODE & FORGOT PASSWORD
   // =========================================================================
+  const INVITE_DOES_NOT_WORK = "This invite doesn't work. Check the link, or ask your friend for a new one.";
+
+  /** Why this invite lets nobody in, in words for the person who opened it. Null while it works. */
+  function whyInviteFails(code: string): string | null {
+    const invite = db.prepare('SELECT uses, max_uses, expires_at FROM nfc_invites WHERE code = ?').get(code) as
+      | { uses: number; max_uses: number; expires_at: number }
+      | undefined;
+    if (!invite) return INVITE_DOES_NOT_WORK;
+    if (invite.expires_at < Date.now()) return 'This invite has expired. Ask your friend for a new one.';
+    if (invite.uses >= invite.max_uses) {
+      return 'This invite has been used as often as it can be. Ask your friend for a new one.';
+    }
+    return null;
+  }
+
   function connectViaInviteCode(
     inviteCode: string,
     joiningUserId: string,
@@ -673,7 +688,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
         kind: 'nfc_connect',
         actorId: joiningUserId,
         title: 'bits',
-        body: `${joiningDisplayName} joined your circle via NFC`,
+        body: `${joiningDisplayName} is in your circle now`,
         url: '/',
       });
       bus.publish('circle.connected', { userA: a, userB: b });
@@ -734,7 +749,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
           kind: 'nfc_connect',
           actorId: joiningUserId,
           title: 'bits',
-          body: `${joiningDisplayName} joined bits from your earlier NFC tap!`,
+          body: `${joiningDisplayName} is in your circle now`,
           url: '/',
         });
         bus.publish('circle.connected', { userA: a, userB: b });
@@ -766,7 +781,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   app.post('/api/auth/register', async (req, res) => {
     const rl = limiter.check(`reg:${req.ip}`, 20, 60_000);
     if (!rl.allowed) {
-      res.status(429).setHeader('Retry-After', String(rl.retryAfterSec)).json({ error: 'Too many signup attempts' });
+      res.status(429).setHeader('Retry-After', String(rl.retryAfterSec)).json({ error: 'Too many attempts. Wait a minute and try again.' });
       return;
     }
 
@@ -791,7 +806,11 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       return;
     }
     if (!mayRegister(inviteCode, waitlistClaimToken)) {
-      res.status(403).json({ error: 'bits is invite-only. Tap phones with a friend who is already here to join.' });
+      res.status(403).json({
+        error:
+          (inviteCode && whyInviteFails(inviteCode)) ||
+          'bits is invite-only. Ask a friend who is already here for an invite.',
+      });
       return;
     }
 
@@ -847,7 +866,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   app.post('/api/auth/login', async (req, res) => {
     const rl = limiter.check(`login:${req.ip}`, 30, 60_000);
     if (!rl.allowed) {
-      res.status(429).setHeader('Retry-After', String(rl.retryAfterSec)).json({ error: 'Too many login attempts' });
+      res.status(429).setHeader('Retry-After', String(rl.retryAfterSec)).json({ error: 'Too many attempts. Wait a minute and try again.' });
       return;
     }
 
@@ -881,7 +900,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   app.post('/api/auth/recover', async (req, res) => {
     const rl = limiter.check(`recover:${req.ip}`, 10, 60_000);
     if (!rl.allowed) {
-      res.status(429).setHeader('Retry-After', String(rl.retryAfterSec)).json({ error: 'Too many recovery attempts' });
+      res.status(429).setHeader('Retry-After', String(rl.retryAfterSec)).json({ error: 'Too many attempts. Wait a minute and try again.' });
       return;
     }
 
@@ -1034,7 +1053,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     }
 
     const code = crypto.randomBytes(6).toString('base64url');
-    const label = String(req.body?.label ?? 'Connected in person via NFC').trim().slice(0, 60);
+    const label = String(req.body?.label ?? 'Invite link').trim().slice(0, 60);
     const expiresAt = now + 14 * 24 * 3600 * 1000;
     db.prepare(
       `INSERT INTO nfc_invites (code, creator_user_id, label, uses, max_uses, expires_at, created_at)
@@ -1066,8 +1085,9 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
         }
       | undefined;
 
-    if (!inv || inv.expires_at < Date.now() || inv.uses >= inv.max_uses) {
-      res.status(404).json({ error: 'Invite link expired or not found' });
+    const problem = whyInviteFails(String(req.params.code));
+    if (!inv || problem) {
+      res.status(404).json({ error: problem });
       return;
     }
 
@@ -1089,9 +1109,14 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   });
 
   app.post('/api/nfc/invites/:code/accept', requireAuth, (req: AuthedRequest, res) => {
-    const connected = connectViaInviteCode(String(req.params.code), req.user!.id, req.user!.display_name);
+    const code = String(req.params.code);
+    const connected = connectViaInviteCode(code, req.user!.id, req.user!.display_name);
     if (!connected) {
-      res.status(404).json({ error: 'Invite link invalid, expired, or belongs to you' });
+      const own = db.prepare('SELECT 1 FROM nfc_invites WHERE code = ? AND creator_user_id = ?').get(code, req.user!.id);
+      const error = own
+        ? 'This is your own invite. Let a friend open it.'
+        : INVITE_DOES_NOT_WORK; // the same as for a made-up one: nobody learns that they were removed
+      res.status(404).json({ error: whyInviteFails(code) ?? error });
       return;
     }
     res.json({ ok: true, connectedWith: connected });
@@ -1103,7 +1128,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   app.post('/api/waitlist', (req, res) => {
     const rl = limiter.check(`waitlist:${req.ip}`, 15, 60_000);
     if (!rl.allowed) {
-      res.status(429).setHeader('Retry-After', String(rl.retryAfterSec)).json({ error: 'Too many waitlist attempts' });
+      res.status(429).setHeader('Retry-After', String(rl.retryAfterSec)).json({ error: 'Too many attempts. Wait a minute and try again.' });
       return;
     }
 
@@ -1113,7 +1138,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     const inviteCode = typeof req.body?.inviteCode === 'string' ? req.body.inviteCode.trim() : '';
 
     if (!appleIdEmail || appleIdEmail.length > 160 || !EMAIL_RE.test(appleIdEmail)) {
-      res.status(400).json({ error: 'A valid Apple ID email address is required for TestFlight updates' });
+      res.status(400).json({ error: "That doesn't look like an email address." });
       return;
     }
 
@@ -1125,7 +1150,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
         | { code: string; creator_user_id: string; label: string; uses: number; max_uses: number; expires_at: number }
         | undefined;
       if (!inv || inv.expires_at < Date.now() || inv.uses >= inv.max_uses) {
-        res.status(404).json({ error: 'NFC invite link expired or not found' });
+        res.status(404).json({ error: whyInviteFails(inviteCode) });
         return;
       }
       const creator = db

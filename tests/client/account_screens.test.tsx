@@ -32,9 +32,12 @@ describe('signing up needs an invite', () => {
   });
 
   it('offers an account to an invited person, without asking for an email', () => {
-    const { container } = auth({ inviteContext: { code: 'c', inviterName: 'Maya', inviterHandle: 'maya' } });
+    const { container } = auth({
+      initialMode: 'register',
+      inviteContext: { code: 'c', inviterName: 'Maya', inviterHandle: 'maya' },
+    });
     expect(screen.getByRole('button', { name: 'Create' })).toBeInTheDocument();
-    expect(screen.getByText(/Display Name/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Display Name/i)).toBeInTheDocument();
     expect(container.querySelector('input[type="email"]')).toBeNull();
     expect(screen.queryByText(/invite-only/i)).toBeNull();
   });

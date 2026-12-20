@@ -1371,17 +1371,18 @@ export function App() {
         <NfcInviteView
           code={nfcInviteCode}
           accentColor={darkMode ? activePalette.accentDark : activePalette.accentLight}
-          isSignedIn={Boolean(currentUser)}
-          onProceedToSignup={(inv) => {
+          myId={currentUser?.id ?? null}
+          isFriend={(id) => Boolean(friendsMap[id])}
+          onProceedToSignup={(inv, mode) => {
             setPendingSignupInvite(inv);
             setUnauthedScreen('auth');
-            setAuthInitialMode('register');
+            setAuthInitialMode(mode);
           }}
           onConnected={async (friendName) => {
             window.history.replaceState({}, '', '/');
             setNfcInviteCode(null);
             if (currentUser) await hydrateUserData(currentUser);
-            showToast(`Added ${friendName} to your circle`);
+            showToast(`${friendName} is in your circle now`);
           }}
           onCancel={() => {
             window.history.replaceState({}, '', '/');
@@ -1424,13 +1425,11 @@ export function App() {
               await hydrateUserData(user);
               setCurrentUser(user);
               setPendingSignupInvite(null);
-              if (nfcInviteCode) {
+              if (connectedWith) {
                 window.history.replaceState({}, '', '/');
                 setNfcInviteCode(null);
-              }
-              if (connectedWith) {
-                showToast(`Welcome! Connected mutually with ${connectedWith.displayName}`);
-              }
+                showToast(`You and ${connectedWith.displayName} are friends now`);
+              } // otherwise an invite is still open, and says what is the matter with it
             }}
           />
         )}
