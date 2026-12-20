@@ -353,7 +353,7 @@ export const routes: Record<string, (asked: Asked) => Answer> = {
         return refuse(
           403,
           inviteCode
-            ? "This invite doesn't work. Check the link, or ask your friend for a new one."
+            ? "Check the link, or ask your friend for a new invite."
             : 'bits is invite-only. Ask a friend who is already here for an invite.'
         );
       }

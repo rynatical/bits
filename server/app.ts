@@ -670,7 +670,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   // =========================================================================
   const readerOf = (userId: string) => readerFor(db, circleWithSelf(db, userId));
 
-  const INVITE_DOES_NOT_WORK = "This invite doesn't work. Check the link, or ask your friend for a new one.";
+  const INVITE_DOES_NOT_WORK = 'Check the link, or ask your friend for a new invite.';
 
   /** Why this invite lets nobody in, in words for the person who opened it. Null while it works. */
   function whyInviteFails(code: string): string | null {

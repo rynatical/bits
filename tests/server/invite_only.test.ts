@@ -80,7 +80,7 @@ describe('Signup is invite-only', () => {
     const because = {
       [expired]: 'This invite has expired. Ask your friend for a new one.',
       [usedUp]: 'This invite has been used as often as it can be. Ask your friend for a new one.',
-      'made-up': "This invite doesn't work. Check the link, or ask your friend for a new one.",
+      'made-up': "Check the link, or ask your friend for a new invite.",
     };
     for (const [code, error] of Object.entries(because)) {
       const seen = await request(srv.app).get(`/api/nfc/invites/${code}`).expect(404);
@@ -104,7 +104,7 @@ describe('Signup is invite-only', () => {
     const [friend] = (await request(srv.app).get('/api/circle').set('Cookie', ryan).expect(200)).body.friends;
     await request(srv.app).delete(`/api/circle/${friend.id}`).set('Cookie', ryan).expect(200);
     const res = await request(srv.app).post(`/api/nfc/invites/${old}/accept`).set('Cookie', maya).expect(404);
-    expect(res.body.error).toBe("This invite doesn't work. Check the link, or ask your friend for a new one.");
+    expect(res.body.error).toBe("Check the link, or ask your friend for a new invite.");
   });
 
   it('tells the person who invited in plain words', async () => {
