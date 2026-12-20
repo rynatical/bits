@@ -37,7 +37,7 @@ export interface StudioPublishPayload {
   caption: string;
 }
 
-interface VideoStudioPageProps {
+export interface VideoStudioPageProps {
   /** The clip or photo to edit. */
   videoUrl: string;
   /** Shown while the clip opens. */
@@ -72,6 +72,8 @@ const TOOL_TABS = [
 /** The server takes nothing larger. */
 const MAX_POST_BYTES = 14 * 1024 * 1024;
 const NEW_LAYER_SEC = 5;
+/** A slim button that still takes a tap 44 px high. */
+const TALL_TAP = 'relative after:absolute after:inset-x-0 after:-inset-y-1.5';
 
 const MAKE_PROBLEMS: Record<'left' | 'sound' | 'failed', string> = {
   left: 'bits has to stay open on your screen while it makes the video. Your edit is still here.',
@@ -434,7 +436,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
           type="button"
           whileTap={{ scale: 0.92 }}
           onClick={leave}
-          className="h-8 px-2.5 rounded-full bg-white/10 text-white text-[13px] font-semibold flex items-center gap-0.5 cursor-pointer shrink-0"
+          className={`${TALL_TAP} h-8 px-2.5 rounded-full bg-white/10 text-white text-[13px] font-semibold flex items-center gap-0.5 cursor-pointer shrink-0`}
         >
           <ChevronLeft className="w-4 h-4 -ml-0.5" />
           <span>Back</span>
@@ -446,7 +448,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
             whileTap={{ scale: 0.92 }}
             disabled={!project || busy}
             onClick={() => void exportVideo()}
-            className="h-8 px-2.5 rounded-full bg-white/12 text-white text-[12px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-40"
+            className={`${TALL_TAP} h-8 px-2.5 rounded-full bg-white/12 text-white text-[12px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-40`}
           >
             <Download className="w-3.5 h-3.5" />
             <span>Export</span>
@@ -456,7 +458,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
             whileTap={{ scale: 0.92 }}
             disabled={!project || busy}
             onClick={() => void publish()}
-            className="h-8 px-3.5 rounded-full bg-white text-[#141413] text-[12.5px] font-bold cursor-pointer disabled:opacity-40"
+            className={`${TALL_TAP} h-8 px-3.5 rounded-full bg-white text-[#141413] text-[12.5px] font-bold cursor-pointer disabled:opacity-40`}
           >
             Publish
           </motion.button>
@@ -510,7 +512,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
                 else void engineRef.current?.play();
               }}
               aria-label={playing ? 'Pause preview' : 'Play preview'}
-              className="h-8 px-3 rounded-full bg-black/65 backdrop-blur-md text-white text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer"
+              className={`${TALL_TAP} h-9 px-3 rounded-full bg-black/65 backdrop-blur-md text-white text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer`}
             >
               {playing ? <Pause className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current" />}
               <span className="tabular-nums">
@@ -523,7 +525,8 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
               value={caption}
               onChange={(e) => setCaption(e.target.value)}
               placeholder="Caption (optional)..."
-              className="flex-1 max-w-[190px] h-8 px-3 rounded-full bg-black/55 backdrop-blur-md text-[16px] leading-none text-white placeholder:text-white/55 outline-none"
+              aria-label="Caption"
+              className="flex-1 max-w-[190px] h-9 px-3 rounded-full bg-black/65 backdrop-blur-md text-[16px] leading-none text-white placeholder:text-white/75 outline-none"
             />
           </div>
         )}
@@ -543,7 +546,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
                   playSoftTap();
                   setToolTab(id);
                 }}
-                className={`relative z-10 py-1.5 text-[12px] font-semibold rounded-[9px] flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                className={`${TALL_TAP} z-10 py-2 text-[12px] font-semibold rounded-[9px] flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
                   active ? 'text-[#141413]' : 'text-white/70'
                 }`}
               >
@@ -576,15 +579,15 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
                 disabled={busy}
                 aria-label="Position in the video"
                 onChange={(e) => engineRef.current?.seek(Number(e.target.value))}
-                className="flex-1 accent-[var(--warm-accent-dark)] h-1.5 cursor-pointer"
+                className="flex-1 accent-[var(--warm-accent-dark)] h-8 -my-1.5 cursor-pointer"
               />
-              <span className="text-[10.5px] font-mono text-white/45 tabular-nums">{finishedSec(project).toFixed(1)}s</span>
+              <span className="text-[10.5px] font-mono text-white/60 tabular-nums">{finishedSec(project).toFixed(1)}s</span>
             </div>
 
-            <p className="text-[10.5px] text-white/45 px-1 shrink-0">
+            <p className="text-[11px] text-white/60 px-1 shrink-0">
               {voice
                 ? 'The sound is off while you speak, so only your voice is recorded.'
-                : 'Drag the ends of a bar to trim it, the middle to move it.'}
+                : 'Drag the ends to trim, the middle to move. Tap a label for more.'}
             </p>
 
             <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar space-y-2 pr-0.5">
@@ -646,7 +649,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
                 whileTap={{ scale: 0.96 }}
                 disabled={adding || (voice !== null && !recording)}
                 onClick={() => (recording ? void finishVoice() : void startVoice())}
-                className={`flex-1 h-9 rounded-full text-[12px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${
+                className={`flex-1 h-11 rounded-full text-[12px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${
                   recording ? 'bg-[var(--warm-accent-dark)] text-[var(--warm-accent-dark-fg)]' : 'bg-white/14 text-white'
                 }`}
               >
@@ -667,7 +670,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
                 whileTap={{ scale: 0.96 }}
                 disabled={busy || overlayCount >= MAX_OVERLAYS}
                 onClick={() => fileInputRef.current?.click()}
-                className="h-9 px-3.5 rounded-full bg-white/14 text-white text-[12px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                className="h-11 px-3.5 rounded-full bg-white/14 text-white text-[12px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-40"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>{adding ? 'One moment…' : 'Photo or clip on top'}</span>
@@ -698,6 +701,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
               showText(track);
             }}
             onAdd={addText}
+            onRemove={(track) => edit((p) => removeTrack(p, track.id))}
           />
         )}
       </div>
@@ -743,7 +747,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
           <StudioPanel
             key="leaving"
             title="Leave the studio?"
-            detail="Your edit will be lost."
+            detail="Your clip is kept, but the changes you made here are not."
             buttons={[
               { label: 'Leave', onClick: onBack },
               { label: 'Keep editing', onClick: () => setPanel(null), primary: true },

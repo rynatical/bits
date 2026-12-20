@@ -12,7 +12,7 @@ const BAR_COLORS = {
   main: 'linear-gradient(90deg, #27272c 0%, #3d3d45 100%)',
   overlay: 'linear-gradient(90deg, #334d14 0%, #4e7a18 100%)',
   text: 'linear-gradient(90deg, #52525b 0%, #71717a 100%)',
-  sound: 'linear-gradient(90deg, #27684b 0%, #3d8e6a 100%)',
+  sound: 'linear-gradient(90deg, #27684b 0%, #337a5a 100%)',
 };
 const BADGE_COLORS = {
   main: 'bg-white/15 text-white',
@@ -84,7 +84,9 @@ export const TrimBar: React.FC<TrimBarProps> = ({ track, label, laneSec, playhea
     <div
       {...handlers(mode)}
       data-grip={mode}
-      className="h-full w-[19px] bg-black/32 flex items-center justify-center shrink-0 cursor-ew-resize touch-pan-y"
+      className={`relative h-full w-[19px] bg-black/32 flex items-center justify-center shrink-0 cursor-ew-resize touch-pan-y after:absolute after:-inset-y-1.5 after:w-[34px] ${
+        mode === 'start' ? 'rounded-l-[8px] after:right-0' : 'rounded-r-[8px] after:left-0'
+      }`}
     >
       <span className="w-[2.5px] h-4 rounded-full bg-white/85" />
     </div>
@@ -103,9 +105,9 @@ export const TrimBar: React.FC<TrimBarProps> = ({ track, label, laneSec, playhea
           width: `max(${SMALLEST_BAR}, ${pct(track.end - track.start)}%)`,
           background: track.hidden ? 'rgba(255,255,255,0.12)' : BAR_COLORS[track.kind],
           borderColor: live ? '#ff5733' : 'rgba(255,255,255,0.22)',
-          opacity: track.hidden ? 0.45 : 1,
+          opacity: track.hidden ? 0.6 : 1,
         }}
-        className="absolute top-0.5 bottom-0.5 rounded-[9px] border flex items-center justify-between overflow-hidden cursor-grab active:cursor-grabbing touch-pan-y"
+        className="absolute top-0.5 bottom-0.5 rounded-[9px] border flex items-center justify-between cursor-grab active:cursor-grabbing touch-pan-y"
       >
         {grip('start')}
         <span className="px-1 text-[10.5px] font-semibold text-white truncate pointer-events-none">
@@ -151,10 +153,10 @@ export const TrackRow: React.FC<TrackRowProps> = ({
 }) => {
   const { track } = bar;
   const isSound = track.kind === 'sound';
-  const badge = `h-9 min-w-[34px] px-2 rounded-[10px] text-[11px] font-bold flex items-center justify-center border ${
+  const badge = `relative after:absolute after:-inset-1 h-10 min-w-[36px] px-2 rounded-[10px] text-[11px] font-bold flex items-center justify-center border ${
     expanded ? 'border-white/45' : 'border-transparent'
   } ${BADGE_COLORS[track.kind]}`;
-  const action = 'w-8 h-9 rounded-[10px] flex items-center justify-center cursor-pointer shrink-0';
+  const action = 'w-10 h-10 rounded-[10px] flex items-center justify-center cursor-pointer shrink-0';
   const hideLabel = isSound ? (track.hidden ? 'Turn sound on' : 'Mute') : track.hidden ? 'Show' : 'Hide';
   const HideIcon = isSound ? (track.hidden ? Volume2 : VolumeX) : track.hidden ? Eye : EyeOff;
 
@@ -204,7 +206,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
         <TrimBar {...bar} />
       </div>
       {expanded && isSound && (
-        <label className="flex items-center gap-2.5 pl-1 pr-1 h-6 text-[11px] text-white/60">
+        <label className="flex items-center gap-2.5 pl-1 pr-1 h-9 text-[11.5px] text-white/75">
           Volume
           <input
             type="range"
@@ -213,7 +215,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
             step={1}
             value={Math.round((track.volume ?? 1) * 100)}
             onChange={(e) => onVolume(Number(e.target.value) / 100)}
-            className="flex-1 accent-white h-1.5 cursor-pointer"
+            className="flex-1 accent-white h-8 cursor-pointer"
           />
         </label>
       )}

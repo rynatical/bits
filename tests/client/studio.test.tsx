@@ -264,6 +264,21 @@ describe('VideoStudioPage', () => {
     expect(current().tracks[1]).toMatchObject({ kind: 'overlay', label: 'Photo', start: 4, end: 9 });
   });
 
+  it('removes a text where it was written, and goes on with the one that is left', async () => {
+    await openStudio();
+    click('Text');
+    expect(screen.queryByRole('button', { name: 'Remove text' })).toBeNull();
+    click('Add text');
+    fireEvent.change(screen.getByLabelText('Text over your video'), { target: { value: 'One' } });
+    click('Add more text');
+    fireEvent.change(screen.getByLabelText('Text over your video'), { target: { value: 'Two' } });
+    click('Remove text');
+    expect(current().tracks.filter((t) => t.kind === 'text').map((t) => t.text)).toEqual(['One']);
+    expect(screen.getByLabelText('Text over your video')).toHaveValue('One');
+    click('Remove text');
+    expect(current().tracks.some((t) => t.kind === 'text')).toBe(false);
+  });
+
   it('mutes, copies, turns down and removes a sound', async () => {
     await openStudio();
     click('A1 options');

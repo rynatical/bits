@@ -37,6 +37,8 @@ export interface CapturedVideo {
 
 interface ComposeSheetProps {
   context: ComposeContext;
+  /** The studio is open on top; the clip does not play underneath. */
+  covered?: boolean;
   onClose: () => void;
   /** The publish callbacks resolve to whether the post went out; the sheet stays open if it did not. */
   onPublishDiscussion: (text: string, voiceMemo?: VoiceRecording) => Promise<boolean>;
@@ -109,6 +111,7 @@ const SEGMENTS: { id: ComposeMode; label: string }[] = [
 
 export const ComposeSheet: React.FC<ComposeSheetProps> = ({
   context,
+  covered,
   onClose,
   onPublishDiscussion,
   onPublishPhoto,
@@ -508,16 +511,18 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
 
               {video ? (
                 <div className="relative rounded-[22px] overflow-hidden aspect-[4/3] bg-[#141413] border border-[var(--separator)]">
-                  <video
-                    key={video.videoUrl}
-                    src={video.videoUrl}
-                    poster={video.posterUrl || undefined}
-                    muted
-                    loop
-                    playsInline
-                    autoPlay
-                    className="w-full h-full object-cover"
-                  />
+                  {!covered && (
+                    <video
+                      key={video.videoUrl}
+                      src={video.videoUrl}
+                      poster={video.posterUrl || undefined}
+                      muted
+                      loop
+                      playsInline
+                      autoPlay
+                      className="w-full h-full object-cover"
+                    />
+                  )}
                   {video.durationSec !== undefined && (
                     <div className="absolute bottom-2.5 left-2.5 px-2.5 py-1 rounded-full bg-black/62 backdrop-blur-md text-white text-[11.5px] font-semibold tabular-nums">
                       {formatAudioTime(video.durationSec)} / {formatAudioTime(MAX_VIDEO_SEC)}

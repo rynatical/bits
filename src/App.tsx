@@ -707,11 +707,6 @@ export function App() {
     }
   };
 
-  const closeStudio = () => {
-    if (studioSession?.videoUrl.startsWith('blob:')) URL.revokeObjectURL(studioSession.videoUrl);
-    setStudioSession(null);
-  };
-
   // The edits are already in the finished video, so no videoEdit goes along for the feed to add again.
   const handleStudioPublish = async (finished: StudioPublishPayload): Promise<boolean> => {
     if (!studioSession) return false;
@@ -728,7 +723,9 @@ export function App() {
         caption: finished.caption || undefined,
         replyingToPostId: studioSession.replyingTo?.postId,
       });
-      closeStudio();
+      setStudioSession(null);
+      setComposeContext(null);
+      if (studioSession.videoUrl.startsWith('blob:')) URL.revokeObjectURL(studioSession.videoUrl);
       showOwnNewPost(res.post, 'Posted video');
       return true;
     } catch (err: unknown) {
@@ -1537,14 +1534,13 @@ export function App() {
           {composeContext && (
             <ComposeSheet
               context={composeContext}
+              covered={studioSession !== null}
               onClose={() => setComposeContext(null)}
               onPublishDiscussion={handlePublishDiscussion}
               onPublishPhoto={handlePublishPhoto}
               onPublishVideoQuick={handlePublishVideoQuick}
-              onOpenVideoStudio={(init) => {
-                setComposeContext(null);
-                setStudioSession({ ...init });
-              }}
+              // The sheet stays underneath, so going back still has the clip and caption.
+              onOpenVideoStudio={setStudioSession}
             />
           )}
         </AnimatePresence>
@@ -1556,7 +1552,7 @@ export function App() {
               videoUrl={studioSession.videoUrl}
               posterUrl={studioSession.posterUrl}
               initialCaption={studioSession.caption}
-              onBack={closeStudio}
+              onBack={() => setStudioSession(null)}
               onPublish={handleStudioPublish}
               onShowToast={showToast}
             />
