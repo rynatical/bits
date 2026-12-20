@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiUser } from '../../src/api/client.ts';
 import { EditAvatarSheet } from '../../src/components/EditAvatarSheet.tsx';
@@ -63,8 +64,12 @@ const HAS_OURS = async () => json({ user: SAVED, saveId: sent('PUT').at(-1)!.sav
 const HAS_ANOTHER = async () => json({ user: { id: 'maya', avatarUrl: '/media/other.jpg' }, saveId: 'the-other-phone' });
 
 /** jsdom has no image decoder, canvas or layout: these stand in for them. */
+/** Which element keeps getting a finger's moves once it has left that element. */
+let captured: Map<number, Element>;
 const CIRCLE = { left: 40, top: 200, width: 300, height: 300 };
 let drawImage: ReturnType<typeof vi.fn>;
+/** The colour that lay under the photo when it was drawn. */
+let underPhoto: string | null;
 let canvases: HTMLCanvasElement[];
 const JPEG = new Blob(['only pixels'], { type: 'image/jpeg' });
 
@@ -82,7 +87,10 @@ beforeEach(() => {
   let photos = 0;
   URL.createObjectURL = vi.fn(() => `blob:http://localhost/photo-${++photos}`);
   URL.revokeObjectURL = vi.fn();
-  Element.prototype.setPointerCapture = vi.fn();
+  captured = new Map();
+  Element.prototype.setPointerCapture = function (pointerId: number) {
+    captured.set(pointerId, this);
+  };
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({
     ...CIRCLE,
     x: CIRCLE.left,
@@ -90,11 +98,19 @@ beforeEach(() => {
     right: CIRCLE.left + CIRCLE.width,
     bottom: CIRCLE.top + CIRCLE.height,
   } as DOMRect);
-  drawImage = vi.fn();
+  let filled: string | null = null;
+  underPhoto = null;
+  drawImage = vi.fn(() => void (underPhoto = filled));
   canvases = [];
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement) {
     canvases.push(this);
-    return { fillRect: vi.fn(), drawImage } as unknown as CanvasRenderingContext2D;
+    return {
+      fillStyle: '#000000',
+      fillRect(x: number, y: number, width: number, height: number) {
+        if (x === 0 && y === 0 && width === 512 && height === 512) filled = this.fillStyle;
+      },
+      drawImage,
+    } as unknown as CanvasRenderingContext2D;
   } as never);
   vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((done, type) =>
     done(type === 'image/jpeg' ? JPEG : null)
@@ -186,6 +202,27 @@ describe('placing the photo', () => {
     expect(await savedSquare()).toEqual(square(0, 800, 3000)); // a tenth of the circle further down the photo
   });
 
+  it('keeps following a finger that slides off the photo', async () => {
+    finger(1).down(190, 350);
+    const over = captured.get(1) ?? document.body;
+    fireEvent.pointerMove(over, { pointerId: 1, clientX: 190, clientY: 150 }); // above the sheet
+    fireEvent.pointerMove(over, { pointerId: 1, clientX: 190, clientY: 165 }); // and a little back down
+    expect(await savedSquare()).toEqual(square(0, 850, 3000)); // from 1000, the lower edge of the photo
+  });
+
+  it('stays as it is while it is being saved, under any finger', async () => {
+    answers = [hangs];
+    const [one, two] = [finger(1), finger(2)];
+    one.down(190, 350); // before the save
+    const saved = await savedSquare();
+    one.move(190, 300);
+    one.up(190, 300);
+    two.down(190, 350);
+    two.move(190, 300);
+    expect(screen.getByRole('slider', { name: 'Zoom' })).toBeDisabled();
+    expect(shownSquare()).toEqual(saved);
+  });
+
   it('zooms with two fingers around the one that stays still', async () => {
     const [one, two] = [finger(1), finger(2)];
     one.down(115, 275);
@@ -244,6 +281,29 @@ describe('saving the picture', () => {
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith(SAVED));
     expect(sent('PUT').map((r) => [r.url, r.body])).toEqual([['/api/profile/avatar', JPEG]]);
     expect([canvases[0].width, canvases[0].height]).toEqual([512, 512]);
+  });
+
+  it('puts white under a see-through picture, on screen and in the file', async () => {
+    const { onSaved } = open();
+    choosePhoto();
+    expect(thePhoto()).toHaveClass('bg-white');
+    tap('Save');
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(underPhoto).toBe('#ffffff');
+  });
+
+  it.each(['camera', 'library'] as const)('takes the same photo a second time (%s)', async (from) => {
+    open();
+    const input = document.querySelector<HTMLInputElement>(`input${from === 'camera' ? '[capture]' : ':not([capture])'}`)!;
+    const photo = new File(['x'], 'IMG_1.jpg', { type: 'image/jpeg' });
+    const user = userEvent.setup(); // like a browser, says nothing when the choice is the same as before
+    for (const _ of [1, 2]) {
+      await user.upload(input, photo);
+      expect(thePhoto()).toBeInTheDocument();
+      tap('Cancel');
+      tap('Discard');
+      expect(screen.queryByAltText('The photo you chose')).toBeNull();
+    }
   });
 
   it('sends the picture once when Save is tapped twice', async () => {

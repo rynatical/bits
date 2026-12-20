@@ -284,6 +284,7 @@ const PlacePhoto: React.FC<PlacePhotoProps> = ({ photoUrl, saving, error, onCanc
     const to = { x: e.clientX, y: e.clientY };
     const still = [...fingers.current].find(([id]) => id !== e.pointerId)?.[1];
     fingers.current.set(e.pointerId, to);
+    if (saving) return; // also for a finger that was on the photo before
 
     if (!still) {
       setCrop((c) => moveCrop(size, c, (to.x - from.x) / circle.width, (to.y - from.y) / circle.height));
