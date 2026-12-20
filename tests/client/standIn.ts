@@ -1,4 +1,5 @@
 import { FeedPost } from '../../src/types.ts';
+import { isTooLong, TEXT_LIMITS } from '../../src/utils/textLimits.ts';
 import { timeAgo } from '../../src/utils/timeLabels.ts';
 
 /**
@@ -238,7 +239,13 @@ function fileOf(key: unknown, kind: 'photo' | 'video' | 'audio'): { url?: string
 }
 const wholeSeconds = (raw: unknown) =>
   typeof raw === 'number' ? Math.max(1, Math.min(30, Math.round(raw))) : undefined;
-const words = (raw: unknown, max: number) => (typeof raw === 'string' ? raw.trim().slice(0, max) : undefined);
+const words = (raw: unknown) => (typeof raw === 'string' ? raw.trim() : undefined);
+
+function tooLong(name: string, text: string | undefined, max: number): Answer | undefined {
+  if (!text || !isTooLong(text, max)) return undefined;
+  const over = text.length - max;
+  return refuse(400, `${name} is ${over} ${over === 1 ? 'character' : 'characters'} too long. The most is ${max}.`);
+}
 
 /** The same send again, because the phone never heard that the first one arrived. */
 const sentBefore = <T extends Seed>(list: T[], clientId: unknown) =>
@@ -253,7 +260,7 @@ interface Asked {
 
 export const routes: Record<string, (asked: Asked) => Answer> = {
   'GET /healthz': () =>
-    ok({ status: 'ok', version: '1', bootId: 'b', startedAt: 1, refreshedAt: 1, firstAccount: false, uptimeSec: 1 }),
+    ok({ status: 'ok', version: '1', bootId: 'b', startedAt: 1, refreshedAt: 1, firstAccount: false, writesCaptions: false, uptimeSec: 1 }),
   'GET /api/auth/me': () => ok({ user: { ...server.me, notifPrefs: server.prefs } }),
   'POST /api/auth/login': () => {
     server.signedIn = true;
@@ -264,13 +271,18 @@ export const routes: Record<string, (asked: Asked) => Answer> = {
     return ok({ ok: true });
   },
   'PATCH /api/profile': ({ body }) => {
-    const name = words(body.displayName, 40);
+    const name = words(body.displayName);
     if (name === '') return refuse(400, 'Your name cannot be empty');
     const { bio, currentVibe }: Seed = { ...server.me, ...body };
+    const refused =
+      tooLong('Your name', name, TEXT_LIMITS.name) ??
+      tooLong('Your text about you', words(bio), TEXT_LIMITS.bio) ??
+      tooLong('Your vibe', words(currentVibe), TEXT_LIMITS.vibe);
+    if (refused) return refused;
     server.me = {
       ...person(server.me.id, name ?? server.me.displayName),
-      bio: words(bio, 220) ?? '',
-      ...(words(currentVibe, 40) && { currentVibe: words(currentVibe, 40) }),
+      bio: words(bio) ?? '',
+      ...(words(currentVibe) && { currentVibe: words(currentVibe) }),
     };
     happens('profile.updated', { userId: server.me.id });
     return ok({ user: { ...server.me, notifPrefs: server.prefs } });
@@ -284,7 +296,7 @@ export const routes: Record<string, (asked: Asked) => Answer> = {
     ok({
       friends: server.circle.map((f) => ({
         ...f,
-        metContext: 'Connected in person via NFC',
+        metContext: 'Invite link',
         metViaNfcDate: 'May 1',
         mutualFriendIds: [],
       })),
@@ -301,7 +313,7 @@ export const routes: Record<string, (asked: Asked) => Answer> = {
     if (body.reuse === true && server.invites.length > 0) return ok({ invite: inviteAnswer(server.invites[0]) });
     const invite = {
       code: newId('code'),
-      label: words(body.label, 60) ?? 'Connected in person via NFC',
+      label: words(body.label)?.slice(0, 60) ?? 'Invite link',
       createdAt: Date.now(),
       expiresAt: Date.now() + 14 * 24 * HOUR,
     };
@@ -350,21 +362,27 @@ export const routes: Record<string, (asked: Asked) => Answer> = {
       if (!audio.url) return audio.refused ?? refuse(400, 'Voice memo has no recording');
       voiceMemo = { audioUrl: audio.url, durationSec: Math.round(durationSec), bars };
     }
-    const text = words(body.text, 1200);
+    const text = words(body.text);
+    const caption = words(body.caption);
+    const { brightness, contrast, overlayText, overlayTextY, secondLayerUrl } = body.videoEdit ?? {};
+    const long =
+      tooLong('Your Talk', text, TEXT_LIMITS.talk) ??
+      tooLong('The caption', caption, TEXT_LIMITS.caption) ??
+      tooLong('The text on your video', words(overlayText), 120);
+    if (long) return long;
     if (type === 'discussion' && !text && !voiceMemo) return refuse(400, 'Talk requires text, a voice memo, or both');
 
     const original = type === 'video-reply' ? findPost(body.replyingToPostId) : undefined;
     if (type === 'video-reply' && body.replyingToPostId && !(original && isKnown(original))) {
       return refuse(403, 'Cannot video-reply to a post outside your circle');
     }
-    const { brightness, contrast, overlayText, overlayTextY, secondLayerUrl } = body.videoEdit ?? {};
     const created = {
       id: newId('p'),
       authorId: server.me.id,
       type,
       createdAt: Date.now(),
       text,
-      caption: words(body.caption, 400),
+      caption,
       mediaUrl: picture.url,
       proxyDataUrl: String(body.proxyDataUrl).startsWith('data:image/') ? body.proxyDataUrl : undefined,
       videoUrl: video.url,
@@ -373,7 +391,7 @@ export const routes: Record<string, (asked: Asked) => Answer> = {
       videoEdit: body.videoEdit && {
         brightness,
         contrast,
-        overlayText: words(overlayText, 120) || undefined,
+        overlayText: words(overlayText) || undefined,
         overlayTextY,
         secondLayerUrl,
       },
@@ -390,8 +408,10 @@ export const routes: Record<string, (asked: Asked) => Answer> = {
     if (refused) return refused;
     const isTalk = found!.type === 'discussion';
     const field = isTalk ? 'text' : 'caption';
-    const next = words(body[field], isTalk ? 1200 : 400);
+    const next = words(body[field]);
     if (next === undefined) return refuse(400, isTalk ? 'Send the new text' : 'Send the new caption');
+    const long = isTalk ? tooLong('Your Talk', next, TEXT_LIMITS.talk) : tooLong('The caption', next, TEXT_LIMITS.caption);
+    if (long) return long;
     if (isTalk && !next && !found!.voiceMemo) return refuse(400, 'A Talk cannot be empty. You can delete it instead.');
     if (next !== (found![field] ?? '')) {
       changePost(id, (p) => [{ ...p, [field]: next || undefined, editedAt: Date.now() }]);
@@ -418,8 +438,10 @@ export const routes: Record<string, (asked: Asked) => Answer> = {
     if (before) return ok(asAnswer(before.id));
 
     const isVoice = body.type === 'audio';
-    const text = body.type === 'text' ? words(body.text, 600) : undefined;
+    const text = body.type === 'text' ? words(body.text) : undefined;
     if (body.type === 'text' && !text) return refuse(400, 'Comment text cannot be empty');
+    const long = tooLong('Your comment', text, TEXT_LIMITS.comment);
+    if (long) return long;
     if (isVoice && !(body.audioDurationSec >= 1 && body.audioDurationSec <= 60)) {
       return refuse(400, 'Audio comment must be 1 to 60 seconds');
     }

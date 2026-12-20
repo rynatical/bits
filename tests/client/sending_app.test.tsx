@@ -153,6 +153,27 @@ describe('sending', () => {
     expect(screen.getByText(/^Sending \d+%$/)).toBeInTheDocument();
   });
 
+  it.each(cases.filter((c) => /video/.test(c.name)))('$name: friends get the recording itself, its cover and its length', async ({ make, send }) => {
+    await start();
+    await make();
+    await tap(send);
+    expect(server.posts[0]).toMatchObject({
+      authorId: 'sam', videoUrl: '/media/key-video', mediaUrl: '/media/key-photo', durationSec: 3,
+    });
+  });
+
+  it('a video as an answer to the Daily Prompt: friends get the recording itself, its cover and its length', async () => {
+    await start();
+    await tap('Open Daily Prompt');
+    await tap(/Capture Now/);
+    await tap('Video');
+    await tap('take video');
+    await tap('Post');
+    expect((server.prompt as { responses: object[] }).responses[0]).toMatchObject({
+      authorId: 'sam', mediaType: 'video', videoUrl: '/media/key-video', mediaUrl: '/media/key-photo', durationSec: 3,
+    });
+  });
+
   it('changed words are something new', async () => {
     await start();
     await cases[0].make();
