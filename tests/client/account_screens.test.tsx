@@ -63,7 +63,7 @@ describe('signing up needs an invite', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
     fireEvent.submit(container.querySelector('form')!);
     await waitFor(() =>
-      expect(register).toHaveBeenCalledWith(expect.objectContaining({ waitlistClaimToken: 'tok' }))
+      expect(register).toHaveBeenCalledWith(expect.objectContaining({ waitlistClaimToken: 'tok' }), expect.any(AbortSignal))
     );
   });
 

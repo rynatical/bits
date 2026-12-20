@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, ChevronRight, Copy, KeyRound, Lock, MonitorSmartphone, Trash2, UserRound } from 'lucide-react';
-import { ApiUser, bitsApi, BitsApiError } from '../api/client';
+import { ApiUser, bitsApi, BitsApiError, holdOtherRequests } from '../api/client';
 import { OpenInvite, SignedInDevice } from '../types';
-import { isUnclear, pause, sendAgainIfUnclear, useAttemptId } from '../utils/attempt';
+import { inTime, isUnclear, pause, sendAgainIfUnclear, useAttemptId, useFindOut, useRequest } from '../utils/attempt';
 import { plainError } from '../utils/plainError';
 import { playSoftTap } from '../utils/sound';
 import { isTooLong, TEXT_LIMITS } from '../utils/textLimits';
@@ -91,32 +91,6 @@ export const AccountSheet: React.FC<AccountSheetProps> = (props) => {
 };
 
 type PageProps = AccountSheetProps & { onBack: () => void };
-
-/** Runs one request at a time and says in plain words why it failed. */
-function useRequest() {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  /** No answer came back, so it may be done or not */
-  const [unsure, setUnsure] = useState(false);
-  const running = useRef(false);
-  const run = async (request: () => Promise<void>) => {
-    if (running.current) return;
-    running.current = true;
-    setBusy(true);
-    setError(null);
-    try {
-      await request();
-      setUnsure(false);
-    } catch (err) {
-      setUnsure(isUnclear(err));
-      setError(plainError(err));
-    } finally {
-      running.current = false;
-      setBusy(false);
-    }
-  };
-  return { busy, error, unsure, run };
-}
 
 /** Remembered at once, in case the app is closed before it is known. */
 function useCodeMayBeDead(unsure: boolean, handle: string) {
@@ -251,6 +225,21 @@ const PasswordPage: React.FC<PageProps & { invites: OpenInvite[] | null }> = ({
   const attemptId = useAttemptId();
   useCodeMayBeDead(unsure, user.handle);
 
+  const change = (signal: AbortSignal) => bitsApi.changePassword(current, next, attemptId(current, next), signal);
+  const save = (quietly = false) =>
+    run(async () => {
+      const { signedOut: count, recoveryCode } = await (quietly ? inTime(change) : sendAgainIfUnclear(change));
+      const signedOut = count === 0 ? '' : `${count} other ${count === 1 ? 'device was' : 'devices were'} signed out`;
+      if (recoveryCode) return setMade({ code: recoveryCode, signedOut });
+      onShowToast(signedOut ? `Password changed. ${signedOut}.` : 'Password changed');
+      onBack();
+    }, { quietly });
+  useFindOut(unsure, () => void save(true));
+  useEffect(() => {
+    holdOtherRequests(busy || unsure);
+    return () => holdOtherRequests(false);
+  }, [busy, unsure]);
+
   if (made) {
     return (
       <NewCodeSheet code={made.code} handle={user.handle} onSaved={onBack}>
@@ -261,16 +250,6 @@ const PasswordPage: React.FC<PageProps & { invites: OpenInvite[] | null }> = ({
     );
   }
 
-  const save = () =>
-    void run(async () => {
-      const { signedOut: count, recoveryCode } = await sendAgainIfUnclear(() =>
-        bitsApi.changePassword(current, next, attemptId(current, next))
-      );
-      const signedOut = count === 0 ? '' : `${count} other ${count === 1 ? 'device was' : 'devices were'} signed out`;
-      if (recoveryCode) return setMade({ code: recoveryCode, signedOut });
-      onShowToast(signedOut ? `Password changed. ${signedOut}.` : 'Password changed');
-      onBack();
-    });
   return (
     <FormPage
       title="Password"
@@ -279,13 +258,13 @@ const PasswordPage: React.FC<PageProps & { invites: OpenInvite[] | null }> = ({
         unsure
           ? {
               title: 'Leave without knowing?',
-              text: 'Your password may already be the new one. If the old one does not work any more, use the new one.',
+              text: 'Your password may already be the new one. If bits asks you to sign in, try the new one first.',
               confirmLabel: 'Leave',
               cancelLabel: 'Stay here',
             }
           : Boolean(next) && notSaved('password')
       }
-      onSubmit={save}
+      onSubmit={() => void save()}
     >
       <Note>
         Your other devices are signed out{whatInvitesEnd(invites)}This device stays signed in. If you have a recovery
@@ -306,7 +285,7 @@ const PasswordPage: React.FC<PageProps & { invites: OpenInvite[] | null }> = ({
       {error && (
         <ErrorNote>
           {error}
-          {unsure && ' Your password may already be the new one: trying again finds out.'}
+          {unsure && ' Your password may already be the new one. bits keeps trying and tells you here.'}
         </ErrorNote>
       )}
       <PrimaryButton type="submit" busy={busy} disabled={!current || next.length < MIN_PASSWORD}>

@@ -16,7 +16,7 @@ import {
   User,
   Users,
 } from 'lucide-react';
-import { ApiUser, apiUserToFriend, bitsApi, BitsApiError } from './api/client';
+import { ApiUser, apiUserToFriend, bitsApi, BitsApiError, isPasswordChanged } from './api/client';
 import { UnreadDot } from './components/ActivitySheet';
 import type { AccountPage } from './components/AccountSheet';
 import { AuthView } from './components/AuthView';
@@ -260,6 +260,7 @@ export function App() {
   const [showInvites, setShowInvites] = useState(false);
   const [showActivity, setShowActivity] = useState(false);
   const [showAccount, setShowAccount] = useState<AccountPage | null>(null);
+  const [signInNote, setSignInNote] = useState<string | null>(null);
   const [codeTrouble, setCodeTrouble] = useState<CodeTrouble | null>(null);
   /** The menu of one of your posts, or of a friend */
   const [menu, setMenu] = useState<{ postId: string; friendId?: undefined } | { friendId: string; postId?: undefined } | null>(null);
@@ -478,63 +479,11 @@ export function App() {
     if (signedInId) void linkPushToSignIn(signedInId);
   }, [signedInId]);
 
-  // Restore the session. Only the server's own "not signed in" counts as signed out: without a connection
-  // the app waits and keeps trying, instead of showing the sign-in screen to someone who is signed in.
-  useEffect(() => {
-    if (!booting) return;
-    let active = true;
-    let timer = 0;
-    const attempt = async () => {
-      try {
-        const [health, user] = await Promise.all([
-          bitsApi.health().catch(() => null),
-          bitsApi
-            .me()
-            .then((me) => me.user)
-            .catch((err: unknown) => {
-              if (isSignedOut(err)) return null;
-              throw err;
-            }),
-        ]);
-        if (user) await hydrateUserData(user);
-        else clearDrafts(); // signed out while the app was closed
-        if (!active) return;
-        setFirstAccount(health?.firstAccount === true);
-        setWritesCaptions(health?.writesCaptions === true);
-        setCurrentUser(user);
-        setBooting(false);
-      } catch {
-        if (!active) return;
-        setUnreachable(true);
-        timer = window.setTimeout(() => void attempt(), 5000);
-      }
-    };
-    void attempt();
-    return () => {
-      active = false;
-      window.clearTimeout(timer);
-    };
-  }, [booting, startAttempt, hydrateUserData]);
-
-  // "Just now" stops being true while the app stays open
-  useEffect(() => {
-    const id = window.setInterval(() => {
-      setPosts(freshPosts);
-      setOpenedPosts((prev) => {
-        const opened = Object.values(prev).filter((p): p is FeedPost => p !== null);
-        const fresh = freshPosts(opened);
-        return fresh === opened ? prev : { ...prev, ...Object.fromEntries(fresh.map((p) => [p.id, p])) };
-      });
-      setDailyPrompt(freshPrompt);
-    }, 30_000);
-    return () => window.clearInterval(id);
-  }, []);
-
   // Fixes H-P2-5: completely clear all user-scoped in-memory state on logout so zero data flashes to next user!
-  const endSession = useCallback(() => {
+  const endSession = useCallback((keepWords = false) => {
     getMediaCache().clearAll();
     outbox.clear();
-    clearDrafts();
+    if (!keepWords) clearDrafts();
     setQuestion(null);
     liveCursorRef.current = null;
     prevSlideRef.current = 0;
@@ -569,6 +518,69 @@ export function App() {
     setUnauthedScreen('auth');
     setAuthInitialMode('login');
   }, [forget, outbox]);
+
+  /** It was changed here, the answer got lost and nobody sends it again: only the new password helps. */
+  const askForNewPassword = useCallback(() => {
+    endSession(true);
+    setSignInNote('Your password was changed. Sign in with the new one.');
+  }, [endSession]);
+
+  // Restore the session. Only the server's own "not signed in" counts as signed out: without a connection
+  // the app waits and keeps trying, instead of showing the sign-in screen to someone who is signed in.
+  useEffect(() => {
+    if (!booting) return;
+    let active = true;
+    let timer = 0;
+    const attempt = async () => {
+      try {
+        const [health, user] = await Promise.all([
+          bitsApi.health().catch(() => null),
+          bitsApi
+            .me()
+            .then((me) => me.user)
+            .catch((err: unknown) => {
+              if (isSignedOut(err)) return null;
+              throw err;
+            }),
+        ]);
+        if (user) await hydrateUserData(user);
+        else clearDrafts(); // signed out while the app was closed
+        if (!active) return;
+        setFirstAccount(health?.firstAccount === true);
+        setWritesCaptions(health?.writesCaptions === true);
+        setCurrentUser(user);
+        setBooting(false);
+      } catch (err) {
+        if (!active) return;
+        if (isPasswordChanged(err)) {
+          askForNewPassword();
+          setBooting(false);
+          return;
+        }
+        setUnreachable(true);
+        timer = window.setTimeout(() => void attempt(), 5000);
+      }
+    };
+    void attempt();
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [booting, startAttempt, hydrateUserData, askForNewPassword]);
+
+  // "Just now" stops being true while the app stays open
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setPosts(freshPosts);
+      setOpenedPosts((prev) => {
+        const opened = Object.values(prev).filter((p): p is FeedPost => p !== null);
+        const fresh = freshPosts(opened);
+        return fresh === opened ? prev : { ...prev, ...Object.fromEntries(fresh.map((p) => [p.id, p])) };
+      });
+      setDailyPrompt(freshPrompt);
+    }, 30_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   // GC Hub-style background /api/live poller for graceful update & version-change detection
   useEffect(() => {
@@ -636,6 +648,7 @@ export function App() {
           showToast('You were signed out');
           return;
         }
+        if (active && isPasswordChanged(err)) return askForNewPassword();
         // Otherwise no connection or a restart: try again quietly
       }
       if (active) {
@@ -657,7 +670,7 @@ export function App() {
       if (timer) window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [currentUser, loadCircle, loadPrompt, checkForNewBits, refreshAll, reloadPost, removePost, endSession, showToast, outbox]);
+  }, [currentUser, loadCircle, loadPrompt, checkForNewBits, refreshAll, reloadPost, removePost, endSession, askForNewPassword, showToast, outbox]);
 
   // Once the 10 minutes are up the answers open for everybody, also while the app stays open
   const lockedUntil = dailyPrompt?.locked ? promptExpiresAt : null;
@@ -1542,6 +1555,7 @@ export function App() {
             accentColor={darkMode ? activePalette.accentDark : activePalette.accentLight}
             firstAccount={firstAccount}
             inviteContext={pendingSignupInvite}
+            note={signInNote}
             onBackToLanding={() => {
               setPendingSignupInvite(null);
               setUnauthedScreen('landing');
@@ -1550,6 +1564,7 @@ export function App() {
               // Hydrate User B's data BEFORE rendering authenticated shell (zero cross-user flash! Fixes H-P2-5)
               await hydrateUserData(user);
               setCurrentUser(user);
+              setSignInNote(null);
               setPendingSignupInvite(null);
               if (connectedWith) {
                 window.history.replaceState({}, '', '/');

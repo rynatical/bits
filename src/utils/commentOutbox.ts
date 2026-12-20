@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
 import { bitsApi, BitsApiError } from '../api/client';
 import { CommentGif, Reply } from '../types';
-import { isUnclear, pause } from './attempt';
+import { inTime, isUnclear, pause } from './attempt';
 import { draftKeys, getDraft, setDraft } from './drafts';
 import { plainError } from './plainError';
 import { uploadLocalMediaIfNeeded } from './uploadMedia';
@@ -86,16 +86,12 @@ const NAMES = { text: 'comment', gif: 'GIF', audio: 'voice comment' } as const;
 const nameOf = (o: Outgoing) => NAMES[o.content.type];
 const ANSWERED_GONE = "The comment you're replying to isn't there any more.";
 const RECORDING_GONE = "Your voice comment wasn't posted. bits only keeps a recording while it is open.";
-const ANSWER_WITHIN_MS = 20_000;
 
 class AnsweredGone extends Error {}
 
 const isGone = (err: unknown) => err instanceof BitsApiError && (err.status === 403 || err.status === 404);
 
 /** On a dead line a request can hang for minutes. */
-const inTime = <T>(request: Promise<T>): Promise<T> =>
-  Promise.race([request, pause(ANSWER_WITHIN_MS).then(() => Promise.reject(new TypeError('No answer')))]);
-
 const sameContent = (a: CommentContent, b: Reply) =>
   a.type === b.type &&
   (a.type === 'text'
@@ -374,7 +370,7 @@ export class CommentOutbox {
       if (signal.aborted) throw new TypeError('Stopped');
       hasLeft = true;
       change({ uncertain: true });
-      const { comment } = await inTime(
+      const { comment } = await inTime(() =>
         bitsApi.addComment(postId, {
           type: content.type,
           text: content.type === 'text' ? content.text : undefined,
@@ -395,7 +391,7 @@ export class CommentOutbox {
   }
 
   private async load(postId: string): Promise<Reply[]> {
-    const { comments } = await inTime(bitsApi.getComments(postId));
+    const { comments } = await inTime(() => bitsApi.getComments(postId));
     this.saw(postId, comments);
     this.events?.listed(postId, comments);
     return comments;

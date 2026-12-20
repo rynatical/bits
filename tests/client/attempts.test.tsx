@@ -16,14 +16,24 @@ afterAll(() => {
   MotionGlobalConfig.skipAnimations = false;
 });
 let asked: { path: string; body: Record<string, string> }[];
+/** The password was changed and this phone has not heard of it: only sending that again ends this. */
+let between = false;
+const ONE_MOMENT = { error: 'One moment. Please try again.' };
+const STILL_OPEN = /^\/(healthz|api\/auth\/(me|password|login|register|recover|logout))/;
 beforeEach(() => {
   window.localStorage.clear();
   installServer();
   asked = [];
+  between = false;
   const app = globalThis.fetch;
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     if (init?.method === 'POST') asked.push({ path: url, body: init.body ? JSON.parse(String(init.body)) : {} });
-    return app(url, init);
+    if (between && !STILL_OPEN.test(url)) {
+      return new Response(JSON.stringify(ONE_MOMENT), { status: 409, headers: { 'x-bits-app': '1' } });
+    }
+    const answer = await app(url, init);
+    if (url === '/api/auth/password' && answer.ok) between = false;
+    return answer;
   });
   vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
 });
@@ -105,10 +115,35 @@ describe('creating an account', () => {
     loseAnswersOf(REGISTER);
     await create();
     await wait(5000);
-    expect(error()).toHaveTextContent("No connection. Check your internet and try again. Your account may already be there: trying again finds out.");
+    expect(error()).toHaveTextContent("No connection. Check your internet and try again. Your account may already be there. bits keeps trying and tells you here.");
     expect(screen.getByLabelText('Handle')).toHaveAttribute('readonly');
     connectionIsBack();
     await tap('Try again');
+    expect(screen.getByText(CODE)).toBeInTheDocument();
+    expect(new Set(ids(REGISTER)).size).toBe(1);
+  });
+
+  it('finds out by itself once the connection is back, and stops asking then', async () => {
+    loseAnswersOf(REGISTER);
+    await create();
+    await wait(5000);
+    const before = screen.getByRole('alert').textContent;
+    connectionIsBack();
+    fireEvent(window, new Event('online'));
+    expect(screen.getByRole('alert')).toHaveTextContent(before!); // nothing flickers while it tries
+    await wait(300);
+    expect(screen.getByText(CODE)).toBeInTheDocument();
+    const sent = ids(REGISTER).length;
+    await wait(30_000);
+    expect(ids(REGISTER)).toHaveLength(sent);
+    expect(new Set(ids(REGISTER)).size).toBe(1);
+  });
+
+  it('gives up waiting for an answer that never comes', async () => {
+    server.onTheWay = (call) => (call === `POST ${REGISTER}` ? { back: new Promise(() => {}) } : undefined);
+    await create();
+    connectionIsBack();
+    await wait(25_000);
     expect(screen.getByText(CODE)).toBeInTheDocument();
     expect(new Set(ids(REGISTER)).size).toBe(1);
   });
@@ -197,45 +232,38 @@ describe('a forgotten password', () => {
   });
   const reset = () => tap(/^Reset Password/);
 
-  it('that was changed without us hearing of it lets you in, and says that the code has to be made again', async () => {
+  it('is sent again by itself with the same id, and the code of the last answer is shown', async () => {
     loseAnswersOf(RECOVER);
     await reset();
+    server.instead[RECOVER] = { status: 200, body: { user: person('sam', 'Sam'), recoveryCode: 'BITS-LAST' } };
+    connectionIsBack();
     await wait(3000);
-    expect(bodies('/api/auth/login')).toEqual([expect.objectContaining({ handle: 'sam', password: 'Password123!' })]);
-    expect(inTheApp()).toBeInTheDocument();
-    expect(screen.getByText(/You have no saved recovery code/)).toBeInTheDocument();
+    expect(screen.getByText('BITS-LAST')).toBeInTheDocument();
+    expect(ids(RECOVER)).toHaveLength(2);
+    expect(ids(RECOVER)[0]).toMatch(/^[\w-]{16,64}$/);
+    expect(ids(RECOVER)[1]).toBe(ids(RECOVER)[0]);
   });
 
-  it('that was not changed can simply be changed again', async () => {
-    server.instead['/api/auth/login'] = { status: 401, body: { error: 'Handle or password is not right' } };
-    server.onTheWay = (call) => (call === `POST ${RECOVER}` ? { there: lost() } : undefined);
+  it('says what is not known, and finds out by itself once the connection is back', async () => {
+    loseAnswersOf(RECOVER);
     await reset();
-    await wait(3000);
-    expect(error()).toHaveTextContent('No connection. Check your internet and try again.');
-    expect(error()).not.toHaveTextContent('may already');
+    await wait(5000);
+    expect(error()).toHaveTextContent('Your password may already be the new one. bits keeps trying and tells you here.');
+    expect(screen.getByLabelText(/new password/i)).toHaveAttribute('readonly');
     connectionIsBack();
-    await reset();
+    await wait(5000);
     expect(screen.getByText(CODE)).toBeInTheDocument();
+    expect(new Set(ids(RECOVER)).size).toBe(1);
   });
 
-  it('is not taken for unchanged only because signing in is refused for now', async () => {
-    server.instead['/api/auth/login'] = { status: 429, body: { error: 'Too many attempts. Please wait a minute.' } };
-    loseAnswersOf(RECOVER);
+  it('is another attempt with another code', async () => {
+    server.instead[RECOVER] = { status: 401, body: { error: 'Invalid handle or recovery code' } };
     await reset();
-    await wait(3000);
-    expect(error()).toHaveTextContent('Too many attempts. Please wait a minute. Your password may already be the new one');
-  });
-
-  it('says what is not known, and finds out first on the next try', async () => {
-    server.onTheWay = (call) => (call.startsWith('POST') ? { back: lost() } : undefined);
+    expect(error()).toHaveTextContent('Invalid handle or recovery code');
+    fill(/recovery code/i, 'BITS-2');
     await reset();
-    await wait(3000);
-    expect(error()).toHaveTextContent('Your password may already be the new one: trying again finds out.');
-    connectionIsBack();
-    await tap('Try again');
-    await wait(1000);
-    expect(bodies(RECOVER)).toHaveLength(1); // the old code would not have worked any more
-    expect(inTheApp()).toBeInTheDocument();
+    expect(ids(RECOVER)).toHaveLength(2);
+    expect(ids(RECOVER)[1]).not.toBe(ids(RECOVER)[0]);
   });
 });
 
@@ -276,7 +304,7 @@ describe('your account', () => {
     loseAnswersOf(PASSWORD);
     await tap('Change password');
     await wait(5000);
-    expect(error()).toHaveTextContent('Your password may already be the new one: trying again finds out.');
+    expect(error()).toHaveTextContent('Your password may already be the new one. bits keeps trying and tells you here.');
     expect(screen.getByLabelText('New password')).toHaveAttribute('readonly'); // anything else would be another attempt
     await tap('Close');
     expect(screen.getByRole('alertdialog')).toHaveTextContent('Your password may already be the new one');
@@ -285,6 +313,25 @@ describe('your account', () => {
     await tap('Try again');
     expect(screen.getByText(CODE)).toBeInTheDocument();
     expect(new Set(ids(PASSWORD)).size).toBe(1);
+  });
+
+  it('lets everything else wait quietly until it was sent again', async () => {
+    server.instead[PASSWORD] = changed(CODE);
+    await newPassword();
+    between = true;
+    loseAnswersOf(PASSWORD);
+    await tap('Change password');
+    await wait(60_000);
+    expect(screen.getAllByRole('alert')).toHaveLength(1); // only what the page itself says
+    expect(document.body).not.toHaveTextContent(/You were signed out|Sign in|One moment/);
+    between = false;
+    connectionIsBack();
+    await wait(5000);
+    expect(screen.getByText(CODE)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('checkbox'));
+    await tap('Done');
+    await wait(10_000);
+    expect(screen.getByRole('dialog', { name: 'Account' })).toBeInTheDocument();
   });
 
   it('another password is another attempt', async () => {
@@ -356,5 +403,42 @@ describe('your account', () => {
     await wait(500);
     expect(screen.getByText('Your account was deleted')).toBeInTheDocument();
     expect(screen.getByPlaceholderText('yourname')).toBeInTheDocument();
+  });
+});
+
+describe('a password that was changed without this phone hearing of it', () => {
+  const NOTE = 'Your password was changed. Sign in with the new one.';
+  const DRAFT = 'bits.unsent:sam:comment:p1';
+
+  it('asks for the new one after the app was closed, and keeps what was not posted yet', async () => {
+    window.localStorage.setItem(DRAFT, '{"text":"Half a thought"}');
+    between = true;
+    render(<App />);
+    await wait(20_000);
+    expect(screen.getByText(NOTE)).toBeInTheDocument();
+    expect(window.localStorage.getItem(DRAFT)).not.toBeNull();
+    between = false;
+    fill('Handle', 'sam');
+    fill('Password', 'the new one');
+    await tap('Sign In');
+    expect(inTheApp()).toBeInTheDocument();
+    expect(screen.queryByText(NOTE)).toBeNull();
+  });
+
+  it('asks for the new one when nobody sends it again', async () => {
+    await start();
+    between = true;
+    await wait(30_000);
+    expect(screen.getByText(NOTE)).toBeInTheDocument();
+  });
+
+  it('goes on as if nothing was when it is sent again in time, on another page of the app', async () => {
+    await start();
+    between = true;
+    await wait(7000);
+    between = false;
+    await wait(10_000);
+    expect(inTheApp()).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(/One moment|signed out/);
   });
 });
