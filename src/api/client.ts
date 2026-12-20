@@ -80,7 +80,7 @@ async function apiFetch<T>(
 
 async function ask<T>(url: string, init: RequestInit, read: (res: Response) => Promise<T>): Promise<T> {
   const limit = new AbortController();
-  const timer = init.method ? 0 : window.setTimeout(() => limit.abort(), LONGEST_SILENCE_MS);
+  const timer = init.method ? undefined : setTimeout(() => limit.abort(), LONGEST_SILENCE_MS);
   try {
     const res = await fetch(url, { ...init, signal: limit.signal });
     if (isFromBits(res)) heardFromServer();
@@ -91,7 +91,7 @@ async function ask<T>(url: string, init: RequestInit, read: (res: Response) => P
     noAnswer();
     throw new BitsApiError(limit.signal.aborted ? NOT_REACHED : NO_CONNECTION, 0); // no answer ever came
   } finally {
-    window.clearTimeout(timer);
+    clearTimeout(timer);
   }
 }
 
