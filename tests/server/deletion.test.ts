@@ -97,6 +97,19 @@ describe('Deleting and editing what you shared', () => {
       await w.call(w.cleo, 'get', `/media/${bens}`).expect(200);
     });
 
+    it("never deletes someone else's file, even if a row names one in the place where its own would be", async () => {
+      const bens = await w.upload(w.ben, 'photo'); // nothing of his uses it yet, so only its owner protects it
+      const bensVoice = await w.upload(w.ben, 'audio');
+      const photo = await w.post(w.ana, { type: 'photo', mediaKey: await w.upload(w.ana, 'photo') });
+      const comment = await w.comment(w.ana, photo, { type: 'audio', audioKey: await w.upload(w.ana, 'audio'), audioDurationSec: 2 });
+      w.srv.db.prepare('UPDATE posts SET media_key = ?, media_url = ? WHERE id = ?').run(bens, `/media/${bens}`, photo);
+      w.srv.db.prepare('UPDATE comments SET audio_json = ? WHERE id = ?').run(JSON.stringify({ audioUrl: `/media/${bensVoice}` }), comment);
+      await w.call(w.ana, 'delete', `/api/posts/${photo}/comments/${comment}`).expect(200);
+      await w.call(w.ana, 'delete', `/api/posts/${photo}`).expect(200);
+      expect([w.onDisk(bens), w.onDisk(bensVoice)]).toEqual([true, true]);
+      await w.post(w.ben, { type: 'photo', mediaKey: bens });
+    });
+
     it('is refused to friends, and a stranger cannot tell the post exists', async () => {
       const photo = await w.upload(w.cleo, 'photo');
       const postId = await w.post(w.cleo, { type: 'photo', mediaKey: photo });
@@ -257,6 +270,7 @@ describe('Deleting and editing what you shared', () => {
       expect(left.body.comments.map((c: { id: string }) => c.id)).toEqual([reply]);
       const { notifications } = await w.activity(w.ana);
       expect(notifications.map((n) => n.targetCommentId)).toEqual([reply]);
+      expect(w.count('notifications', 'target_comment_id = ?', root)).toBe(0); // gone, and not only left out of the list
     });
 
     it('is refused to the author of the post: a comment belongs to whoever wrote it', async () => {
@@ -328,6 +342,16 @@ describe('Deleting and editing what you shared', () => {
       const event = { type: 'post.comments', payload: { postId, authorId: w.ana.id } };
       expect(cleo).toEqual([event, event]);
       expect(dan).toEqual([]);
+    });
+
+    it('tells nobody live who does not know the writer, although they see the post: no number changes for them', async () => {
+      const postId = await w.post(w.ben, { type: 'discussion', text: 'Hello' });
+      let id = '';
+      const added = await w.liveDuring([w.ben, w.ana, w.dan], async () => (id = await w.comment(w.cleo, postId, 'Hi')));
+      const event = { type: 'post.comments', payload: { postId, authorId: w.ben.id } };
+      expect(added).toEqual([[event], [event], []]);
+      const remove = () => w.call(w.cleo, 'delete', `/api/posts/${postId}/comments/${id}`).expect(200);
+      expect(await w.liveDuring([w.ben, w.ana, w.dan], remove)).toEqual([[event], [event], []]);
     });
   });
 
@@ -415,6 +439,18 @@ describe('Deleting and editing what you shared', () => {
       const event = { type: 'prompt.answers', payload: { promptId, authorId: w.ana.id } };
       expect(ben).toEqual([event, event, event, event]);
       expect(dan).toEqual([]);
+    });
+
+    it('tells nobody live about a reply of somebody they do not know, although they see the answer', async () => {
+      const promptId = await w.startPrompt();
+      const answer = await w.answer(w.ben, promptId);
+      w.closePrompt(promptId);
+      let id = '';
+      const added = await w.liveDuring([w.ben, w.ana, w.dan], async () => ({ id } = await w.replyToAnswer(w.cleo, answer.id)));
+      const event = { type: 'prompt.answers', payload: { promptId, authorId: w.ben.id } };
+      expect(added).toEqual([[event], [event], []]);
+      const remove = () => w.call(w.cleo, 'delete', `/api/prompt/replies/${id}`).expect(200);
+      expect(await w.liveDuring([w.ben, w.ana, w.dan], remove)).toEqual([[event], [event], []]);
     });
   });
 
