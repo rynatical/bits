@@ -658,6 +658,68 @@ describe('video sound', () => {
       vi.useRealTimers();
     }
   });
+
+  it('does not double-toggle mute on delayed mobile synthetic clicks, and hold-to-pause never mutes an unmuted track on release', async () => {
+    vi.useFakeTimers();
+    try {
+      const post = videoPost('clip');
+      const { container } = render(card(post));
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const el = videoOf(container, post.videoUrl!);
+      const surface = screen.getByTestId('video-gesture-surface');
+      expect(el.muted).toBe(true);
+
+      // 1. Short tap followed by a delayed mobile Safari click (120ms later) must unmute ONCE, not toggle back!
+      fireEvent.pointerDown(surface, { pointerId: 10, button: 0, clientX: 160, clientY: 300 });
+      fireEvent.pointerUp(surface, { pointerId: 10, clientX: 160, clientY: 300 });
+      expect(el.muted).toBe(false);
+      act(() => void vi.advanceTimersByTime(120));
+      fireEvent.click(surface);
+      expect(el.muted).toBe(false);
+
+      // 2. While unmuted and playing, hold to pause for 1s, release, and receive a delayed synthetic click (150ms later):
+      // video must resume playing AND remain unmuted!
+      fireEvent.pointerDown(surface, { pointerId: 11, button: 0, clientX: 160, clientY: 300 });
+      act(() => void vi.advanceTimersByTime(1000));
+      expect(playback.playing.has(el)).toBe(false);
+      fireEvent.pointerUp(surface, { pointerId: 11, clientX: 160, clientY: 300 });
+      act(() => void vi.advanceTimersByTime(150));
+      fireEvent.click(surface);
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(playback.playing.has(el)).toBe(true);
+      expect(el.muted).toBe(false);
+
+      // 3. Same when released via window pointerup (e.g. finger drifted while holding)
+      fireEvent.pointerDown(surface, { pointerId: 12, button: 0, clientX: 160, clientY: 300 });
+      act(() => void vi.advanceTimersByTime(500));
+      expect(playback.playing.has(el)).toBe(false);
+      fireEvent.pointerUp(window);
+      act(() => void vi.advanceTimersByTime(150));
+      fireEvent.click(surface);
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(playback.playing.has(el)).toBe(true);
+      expect(el.muted).toBe(false);
+
+      // 4. An intentional rapid follow-up tap (pointerDown -> pointerUp) still mutes immediately
+      fireEvent.pointerDown(surface, { pointerId: 13, button: 0, clientX: 160, clientY: 300 });
+      fireEvent.pointerUp(surface, { pointerId: 13, clientX: 160, clientY: 300 });
+      expect(el.muted).toBe(true);
+      act(() => void vi.advanceTimersByTime(120));
+      fireEvent.click(surface);
+      expect(el.muted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('other full-screen places', () => {

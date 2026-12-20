@@ -94,7 +94,11 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
     held: boolean;
     moved: boolean;
   } | null>(null);
-  const suppressClickRef = useRef(false);
+  const suppressClickUntilRef = useRef(0);
+
+  const suppressTrailingClick = () => {
+    suppressClickUntilRef.current = Date.now() + 800;
+  };
 
   const clearHoldTimer = () => {
     if (holdTimerRef.current !== null) {
@@ -108,6 +112,7 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
     const release = () => {
       clearHoldTimer();
       gestureRef.current = null;
+      suppressTrailingClick();
       video.setHolding(false);
     };
     window.addEventListener('pointerup', release);
@@ -157,9 +162,11 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
 
   const handleVideoPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!isVideo || video.failed || e.button !== 0) return;
+    if (gestureRef.current) return;
     const target = e.target as HTMLElement | null;
     if (target?.closest('button, a, input, [role="slider"]')) return;
     clearHoldTimer();
+    suppressTrailingClick();
     gestureRef.current = { id: e.pointerId, x: e.clientX, y: e.clientY, held: false, moved: false };
     holdTimerRef.current = window.setTimeout(() => {
       holdTimerRef.current = null;
@@ -184,19 +191,12 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
     if (!g || g.id !== e.pointerId) return;
     clearHoldTimer();
     gestureRef.current = null;
+    suppressTrailingClick();
     if (g.held) {
       video.setHolding(false);
-      suppressClickRef.current = true;
-      window.setTimeout(() => {
-        suppressClickRef.current = false;
-      }, 0);
       return;
     }
     if (!cancelled && !g.moved) {
-      suppressClickRef.current = true;
-      window.setTimeout(() => {
-        suppressClickRef.current = false;
-      }, 0);
       handleVideoTapMute();
     }
   };
@@ -261,16 +261,15 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
           {/* Media layer: shaped by the picture itself, over a blurred copy of it */}
           <div
             data-testid={isVideo ? 'video-gesture-surface' : undefined}
-            className={`absolute inset-0 ${isVideo ? 'cursor-pointer select-none [-webkit-touch-callout:none]' : ''}`}
+            className={`absolute inset-0 ${isVideo ? 'cursor-pointer select-none touch-manipulation [-webkit-touch-callout:none]' : ''}`}
             onPointerDown={handleVideoPointerDown}
             onPointerMove={handleVideoPointerMove}
             onPointerUp={(e) => finishVideoPointer(e, false)}
             onPointerCancel={(e) => finishVideoPointer(e, true)}
-            onClick={() => {
-              if (suppressClickRef.current) {
-                suppressClickRef.current = false;
-                return;
-              }
+            onClick={(e) => {
+              if (Date.now() < suppressClickUntilRef.current) return;
+              const target = e.target as HTMLElement | null;
+              if (target?.closest('button, a, input, [role="slider"]')) return;
               handleVideoTapMute();
             }}
           >
