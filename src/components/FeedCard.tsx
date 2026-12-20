@@ -1,27 +1,26 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { motion } from 'framer-motion';
 import {
   ChevronDown,
   CornerDownRight,
   Download,
-  Loader2,
   Lock,
   MessageCircle,
-  Pause,
-  Play,
   Video,
-  Volume2,
-  VolumeX,
 } from 'lucide-react';
 import { FeedPost, Friend } from '../types';
 import { formatAudioTime, HeroAudioPlayer } from './AudioBubble';
 import { Avatar } from './Avatar';
+import { FullScreenMedia, StoppedVideoButton, VideoControls } from './FullScreenMedia';
 import { playSoftTap } from '../utils/sound';
+import { useBitVideo } from '../utils/useBitVideo';
 
 interface FeedCardProps {
   post: FeedPost;
   friendsMap: Record<string, Friend>;
   isActive: boolean;
+  /** A sheet or another screen is on top of this card, so it must be silent and still. */
+  covered?: boolean;
   dockVisible: boolean;
   showSwipeHint?: boolean;
   onSelectFriend: (friendId: string) => void;
@@ -31,6 +30,22 @@ interface FeedCardProps {
   onShowToast: (message: string) => void;
 }
 
+/** The clip on top plays and pauses with the main one, always without sound. */
+const SecondLayerClip: React.FC<{ src: string; playing: boolean; filter?: string }> = ({
+  src,
+  playing,
+  filter,
+}) => {
+  const ref = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    if (playing) ref.current?.play().catch(() => {});
+    else ref.current?.pause();
+  }, [playing]);
+  return (
+    <video ref={ref} src={src} muted loop playsInline style={{ filter }} className="w-full h-full object-cover" />
+  );
+};
+
 /**
  * Full-screen edge-to-edge Bit card: a photo, a playable video, or a Talk.
  */
@@ -38,6 +53,7 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
   post,
   friendsMap,
   isActive,
+  covered = false,
   dockVisible,
   showSwipeHint = false,
   onSelectFriend,
@@ -51,74 +67,13 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
   const activeVideoSrc = post.type === 'video' || post.type === 'video-reply' ? post.videoUrl : undefined;
   const isVideo = Boolean(activeVideoSrc);
 
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const secondLayerRef = useRef<HTMLVideoElement>(null);
-  const imgRef = useRef<HTMLImageElement>(null);
-  const [videoPlaying, setVideoPlaying] = useState(false);
-  const [videoMuted, setVideoMuted] = useState(true);
-  const [videoProgress, setVideoProgress] = useState(0);
-  const [videoFailed, setVideoFailed] = useState(false);
-  const [mediaLoaded, setMediaLoaded] = useState(false);
-  const [showSlowSpinner, setShowSlowSpinner] = useState(false);
-
-  // Immediately clear proxy if image is already decoded in browser cache (zero flicker! Fixes F6)
-  useLayoutEffect(() => {
-    if (isDiscussion) return;
-    if (!isVideo && imgRef.current?.complete && imgRef.current.naturalWidth > 0) {
-      setMediaLoaded(true);
-      setShowSlowSpinner(false);
-      return;
-    }
-    if (isVideo && videoRef.current && videoRef.current.readyState >= 1) {
-      setMediaLoaded(true);
-      setShowSlowSpinner(false);
-      return;
-    }
-    setMediaLoaded(false);
-    setShowSlowSpinner(false);
-  }, [activeVideoSrc, post.mediaUrl, isDiscussion, isVideo]);
-
-  // Only arm slow-load spinner when this slide is actually active (Fixes F6)
-  useEffect(() => {
-    if (isDiscussion || mediaLoaded || !isActive) {
-      setShowSlowSpinner(false);
-      return;
-    }
-    const t = window.setTimeout(() => setShowSlowSpinner(true), 220);
-    return () => window.clearTimeout(t);
-  }, [isActive, mediaLoaded, isDiscussion]);
-
-  // Explicit hardware video decoder teardown on unmount (Fixes F5)
-  useEffect(() => {
-    return () => {
-      const vid = videoRef.current;
-      if (vid) {
-        vid.pause();
-        vid.removeAttribute('src');
-        vid.load();
-      }
-    };
-  }, []);
-
-  // Sync actual <video> playback with active detent card & play/pause state
-  useEffect(() => {
-    const vid = videoRef.current;
-    if (!isVideo || !vid) return;
-    if (isActive) {
-      vid.play().then(() => setVideoPlaying(true)).catch(() => setVideoPlaying(false));
-    } else {
-      vid.pause();
-      setVideoPlaying(false);
-    }
-  }, [isActive, isVideo, activeVideoSrc]);
-
-  // The picture-in-picture clip plays and pauses with the main one
-  useEffect(() => {
-    const layer = secondLayerRef.current;
-    if (!layer) return;
-    if (isActive && videoPlaying) layer.play().catch(() => {});
-    else layer.pause();
-  }, [isActive, videoPlaying]);
+  const video = useBitVideo({
+    src: activeVideoSrc,
+    posterUrl: post.mediaUrl,
+    active: isActive,
+    covered,
+    durationSec: post.durationSec,
+  });
 
   if (!author) return null;
 
@@ -138,23 +93,11 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
     }
   })();
 
-  const brightnessFactor = 1 + (post.videoEdit?.brightness ?? 0) / 100;
-  const contrastFactor = 1 + (post.videoEdit?.contrast ?? 0) / 100;
-  const mediaFilterStyle = post.videoEdit
-    ? { filter: `brightness(${brightnessFactor}) contrast(${contrastFactor})` }
-    : undefined;
-
-  const togglePlay = () => {
-    playSoftTap();
-    const vid = videoRef.current;
-    if (!vid) return;
-    if (vid.paused) {
-      vid.play().then(() => setVideoPlaying(true)).catch(() => {});
-    } else {
-      vid.pause();
-      setVideoPlaying(false);
-    }
-  };
+  const { brightness = 0, contrast = 0 } = post.videoEdit ?? {};
+  const mediaFilter =
+    brightness || contrast
+      ? `brightness(${1 + brightness / 100}) contrast(${1 + contrast / 100})`
+      : undefined;
 
   const saveOwnCopy = () => {
     const url = activeVideoSrc ?? activePhotoSrc;
@@ -212,7 +155,7 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
               durationSec={post.voiceMemo.durationSec}
               bars={post.voiceMemo.bars}
               autoCaption={post.voiceMemo.autoCaption}
-              isActive={isActive}
+              isActive={isActive && !covered}
             />
           ) : (
             <>
@@ -229,7 +172,7 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
                     audioUrl={post.voiceMemo.audioUrl}
                     durationSec={post.voiceMemo.durationSec}
                     bars={post.voiceMemo.bars}
-                    isActive={isActive}
+                    isActive={isActive && !covered}
                     variant="inline"
                   />
                 </div>
@@ -299,106 +242,63 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
       }}
       className="relative w-full h-full overflow-hidden bg-[#111110] protected-media flex flex-col justify-between pt-[calc(env(safe-area-inset-top,0px)+64px)] pb-[calc(env(safe-area-inset-bottom,0px)+22px)]"
     >
-      {/* Full-bleed Media Layer with instant Low-Res Proxy Blur-Up */}
-      <div className="absolute inset-0">
-        {post.proxyDataUrl && !mediaLoaded && (
-          <img
-            src={post.proxyDataUrl}
-            alt=""
-            aria-hidden="true"
-            className="absolute inset-0 w-full h-full object-cover scale-110 blur-xl opacity-90"
-          />
-        )}
+      {/* Media layer: shaped by the picture itself, over a blurred copy of it */}
+      <div
+        className={`absolute inset-0 ${isVideo ? 'cursor-pointer' : ''}`}
+        onClick={() => {
+          if (!isVideo || video.failed) return;
+          playSoftTap();
+          video.togglePlay();
+        }}
+      >
+        <FullScreenMedia
+          photoUrl={activePhotoSrc}
+          proxyUrl={post.proxyDataUrl}
+          alt={post.caption ?? 'Bit media'}
+          video={video}
+          filter={mediaFilter}
+          active={isActive}
+        >
+          {(fit) => (
+            <>
+              {/* Second layer: a photo or clip on top, below the name on a tall picture */}
+              {post.videoEdit?.secondLayerUrl && (
+                <div
+                  className={`absolute z-10 w-24 h-32 rounded-[16px] overflow-hidden border-2 border-white/85 shadow-lg bg-black ${
+                    fit === 'full-width' ? 'top-3 right-3' : 'top-32 right-4'
+                  }`}
+                >
+                  {/\.(?:mp4|mov|webm)(?:\?|$)/i.test(post.videoEdit.secondLayerUrl) ? (
+                    <SecondLayerClip
+                      src={post.videoEdit.secondLayerUrl}
+                      playing={video.playing}
+                      filter={mediaFilter}
+                    />
+                  ) : (
+                    <img
+                      src={post.videoEdit.secondLayerUrl}
+                      alt="Second layer"
+                      style={{ filter: mediaFilter }}
+                      className="w-full h-full object-cover"
+                    />
+                  )}
+                </div>
+              )}
 
-        {activeVideoSrc ? (
-          <video
-            key={activeVideoSrc}
-            ref={videoRef}
-            src={activeVideoSrc}
-            poster={activePhotoSrc ?? post.proxyDataUrl}
-            preload={isActive ? 'auto' : 'metadata'}
-            playsInline
-            loop
-            muted={videoMuted}
-            style={mediaFilterStyle}
-            onLoadedMetadata={() => setMediaLoaded(true)}
-            onLoadedData={() => setMediaLoaded(true)}
-            onError={() => {
-              setMediaLoaded(true);
-              setVideoFailed(true);
-            }}
-            onClick={togglePlay}
-            onTimeUpdate={(e) => {
-              const v = e.currentTarget;
-              if (v.duration) setVideoProgress(v.currentTime / v.duration);
-            }}
-            className={`w-full h-full object-cover cursor-pointer transition-opacity duration-200 ${
-              mediaLoaded ? 'opacity-100' : 'opacity-95'
-            }`}
-          />
-        ) : (
-          activePhotoSrc && (
-            <img
-              ref={imgRef}
-              src={activePhotoSrc}
-              alt={post.caption ?? 'Bit media'}
-              decoding="async"
-              draggable={false}
-              style={mediaFilterStyle}
-              onLoad={() => setMediaLoaded(true)}
-              onError={() => setMediaLoaded(true)}
-              className={`w-full h-full object-cover transition-opacity duration-200 ${
-                mediaLoaded ? 'opacity-100' : post.proxyDataUrl ? 'opacity-0' : 'opacity-100'
-              }`}
-            />
-          )
-        )}
-
-        {/* Graceful loading indicator (only appears if media takes >220ms to decode) */}
-        {!mediaLoaded && showSlowSpinner && (
-          <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
-            <span className="px-3 py-1.5 rounded-full bg-black/55 backdrop-blur-md text-white/90 text-[11.5px] font-medium inline-flex items-center gap-1.5">
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--warm-accent-dark)]" />
-              <span>Loading bit…</span>
-            </span>
-          </div>
-        )}
-
-        {/* Second Video Layer (V2 PiP — supports both photo & video overlays! Fixes H-P2-1) */}
-        {post.videoEdit?.secondLayerUrl && (
-          <div className="absolute top-32 right-4 z-10 w-24 h-32 rounded-[16px] overflow-hidden border-2 border-white/85 shadow-lg bg-black">
-            {/\.(?:mp4|mov|webm)(?:\?|$)/i.test(post.videoEdit.secondLayerUrl) ? (
-              <video
-                ref={secondLayerRef}
-                src={post.videoEdit.secondLayerUrl}
-                muted
-                loop
-                playsInline
-                style={mediaFilterStyle}
-                className="w-full h-full object-cover"
-              />
-            ) : (
-              <img
-                src={post.videoEdit.secondLayerUrl}
-                alt="Second layer"
-                style={mediaFilterStyle}
-                className="w-full h-full object-cover"
-              />
-            )}
-          </div>
-        )}
-
-        {/* Text Layer */}
-        {post.videoEdit?.overlayText && (
-          <div
-            className="pointer-events-none absolute inset-x-5 z-10 flex justify-center"
-            style={{ top: `${post.videoEdit.overlayTextY ?? 50}%`, transform: 'translateY(-50%)' }}
-          >
-            <span className="px-3.5 py-1.5 rounded-[14px] bg-black/52 backdrop-blur-md text-white font-display text-[17px] font-semibold text-center shadow-md">
-              {post.videoEdit.overlayText}
-            </span>
-          </div>
-        )}
+              {/* Text layer, placed by percentage of the picture */}
+              {post.videoEdit?.overlayText && (
+                <div
+                  className="pointer-events-none absolute inset-x-5 z-10 flex justify-center"
+                  style={{ top: `${post.videoEdit.overlayTextY ?? 50}%`, transform: 'translateY(-50%)' }}
+                >
+                  <span className="px-3.5 py-1.5 rounded-[14px] bg-black/52 backdrop-blur-md text-white font-display text-[17px] font-semibold text-center shadow-md">
+                    {post.videoEdit.overlayText}
+                  </span>
+                </div>
+              )}
+            </>
+          )}
+        </FullScreenMedia>
 
         <div className="pointer-events-none absolute inset-x-0 top-0 h-36 bg-gradient-to-b from-black/68 via-black/26 to-transparent" />
         <div className="pointer-events-none absolute inset-x-0 bottom-0 h-64 bg-gradient-to-t from-black/84 via-black/44 to-transparent" />
@@ -440,22 +340,7 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
         </div>
       </div>
 
-      {/* Center Play Button if paused */}
-      {videoFailed ? (
-        <p className="relative z-10 mx-auto px-4 py-2 rounded-full bg-black/55 backdrop-blur-md text-white text-[12.5px] font-medium">
-          This video can&apos;t play on this phone
-        </p>
-      ) : isVideo && !videoPlaying && (
-        <motion.button
-          type="button"
-          whileTap={{ scale: 0.9 }}
-          onClick={togglePlay}
-          aria-label="Play video"
-          className="relative z-10 mx-auto w-15 h-15 rounded-full bg-black/45 backdrop-blur-md border border-white/25 text-white flex items-center justify-center shadow-lg cursor-pointer"
-        >
-          <Play className="w-6 h-6 fill-current translate-x-[1.5px]" />
-        </motion.button>
-      )}
+      <StoppedVideoButton video={video} />
 
       {/* Bottom Overlay */}
       <div
@@ -515,39 +400,7 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
           <p className="text-[15.5px] leading-[1.38] text-white drop-shadow-xs">{post.caption}</p>
         )}
 
-        {isVideo && (
-          <div className="flex items-center gap-2 pt-0.5">
-            <button
-              type="button"
-              onClick={togglePlay}
-              aria-label={videoPlaying ? 'Pause' : 'Play'}
-              className="w-7 h-7 rounded-full bg-white/18 backdrop-blur-md text-white flex items-center justify-center shrink-0 cursor-pointer"
-            >
-              {videoPlaying ? (
-                <Pause className="w-3.5 h-3.5 fill-current" />
-              ) : (
-                <Play className="w-3.5 h-3.5 fill-current translate-x-[0.5px]" />
-              )}
-            </button>
-            <div className="flex-1 h-1 rounded-full bg-white/30 overflow-hidden">
-              <div
-                className="h-full bg-white rounded-full transition-all duration-100"
-                style={{ width: `${Math.max(4, videoProgress * 100)}%` }}
-              />
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                playSoftTap();
-                setVideoMuted((m) => !m);
-              }}
-              aria-label={videoMuted ? 'Turn sound on' : 'Turn sound off'}
-              className="w-7 h-7 rounded-full bg-white/18 backdrop-blur-md text-white flex items-center justify-center shrink-0 cursor-pointer"
-            >
-              {videoMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
-            </button>
-          </div>
-        )}
+        {isVideo && <VideoControls video={video} />}
 
         <div className="flex items-center justify-between gap-2 pt-1">
           <motion.button
