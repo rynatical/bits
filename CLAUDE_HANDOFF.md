@@ -23,7 +23,7 @@ This document is written specifically so **Claude** (or any future maintainer) c
    - **Only outside media allowed**: Official **GIPHY** (or **KLIPY**) inline autoplaying, non-pausable GIFs in **comments only** (direct mobile-to-CDN, strictly server-allowlisted).
    - **No post-share notifications**: Push notifications fire ONLY for direct interactions (**replies, `@` mentions, video replies, NFC connects**) and the **Daily 10-minute Prompt**.
    - **Daily Prompt**: Random 10-minute window; question NEVER leaked in advance or in push text (`"Time to share a bit of yourself — 10 minutes left"`); no late posting (`See answers` only after expiry); raw live camera photo/video only; ephemeral visual replies deleted on next prompt; never shown on profile.
-   - **Talk Posts**: Text-only, Voice Memo-only (giant morphing Play ↔ flattened waveform + hold-to-scrub + on-device auto-caption underneath), or Both (no duplicate auto-caption). Audio capped at **60s**. Audio **replies** are **NEVER** auto-captioned.
+   - **Talk Posts**: Text-only, Voice Memo-only (giant morphing Play ↔ flattened waveform + hold-to-scrub + caption underneath, added by the server after posting), or Both (no duplicate auto-caption). Audio capped at **60s**. Audio **replies** are **NEVER** auto-captioned.
    - **Video Replies Privacy**: If original poster is in viewer's circle → tappable `Video reply to Sam · View original →` (`< Back`). If NOT in viewer's circle → still shows friend's full video reply, redacts original poster as `Priya's video reply to someone`, and server returns `403` on `/api/posts/:id`.
 
 ---
@@ -60,7 +60,7 @@ bits/
 │   ├── crypto/pqcClient.ts      # Browser hybrid ML-KEM-768 + X25519 handshake client
 │   ├── utils/
 │   │   ├── mediaCache.ts        # `active ± 2` mount window + `active + 1` preload + LRU eviction + 1.2KB low-res blur proxy generator
-│   │   ├── mediaAuth.ts         # Client binary EXIF / QuickTime / BITS_VERIFIED_V1 verifier + 720p medium-light on-device downscaler
+│   │   ├── mediaAuth.ts         # Client binary EXIF / QuickTime / BITS_VERIFIED_V1 verifier + on-device photo resizing
 │   │   ├── gifClient.ts         # Direct mobile-to-GIPHY / KLIPY API search client (zero GIF traffic on server!)
 │   │   └── pushClient.ts        # iOS standalone PWA gate, Android Chrome push, SW ready sync, stale subscription recovery
 │   └── components/              # FeedCard, AudioBubble (HeroAudioPlayer), CommentsSheet, GifKeyboardDrawer, ComposeSheet,
@@ -68,7 +68,7 @@ bits/
 │                                # LandingPage, AuthView, ProfileView, CircleTab, SettingsSheet, AuthenticityModal, BitsLogos
 │
 ├── public/
-│   ├── sw.js                    # Zero-fetch-caching Service Worker: Web Push, notificationclick, pushsubscriptionchange
+│   ├── sw.js                    # Service Worker without any caching: Web Push, notificationclick, pushsubscriptionchange, "No connection" page
 │   ├── manifest.webmanifest     # Standalone PWA manifest (separate `any` and `maskable` icons)
 │   └── icons/                   # Opaque 180×180 Apple Touch Icon, 192/512 PWA icons, 96×96 white-on-transparent Android badge
 │

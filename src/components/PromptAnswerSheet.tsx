@@ -225,7 +225,7 @@ export const PromptAnswerSheet: React.FC<PromptAnswerSheetProps> = ({
           onLeave={() => leave(onClose)}
           disabled={submitting}
           below={
-            captured && !tooLate && <div className="text-center [text-shadow:0_1px_4px_rgb(0_0_0/0.6)]">{heading}</div>
+            captured && !tooLate && <div className="text-center">{heading}</div>
           }
         >
           {!captured && !tooLate && <Segments options={MEDIA_TYPES} value={mediaType} onChoose={setMediaType} overPicture />}

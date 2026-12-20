@@ -272,7 +272,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--bg-secondary)] text-[var(--label-primary)] text-[11.5px] font-semibold cursor-pointer"
               >
                 <Download className="w-3 h-3" />
-                Export
+                Download
               </motion.button>
             )}
           </div>
