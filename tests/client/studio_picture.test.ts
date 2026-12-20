@@ -63,6 +63,8 @@ const PHONES = [
 const NAME_ENDS = 112;
 const FOOT_BEGINS = 170 + 10 + 2 * 21.4;
 const REPLY_LINE = 42;
+/** The dots at the right that count today's bits. */
+const DOTS = 13;
 
 describe.each(PHONES)('in the feed of a phone with $width by $height', (phone) => {
   /** Where something in the picture ends up on that phone. */
@@ -75,12 +77,12 @@ describe.each(PHONES)('in the feed of a phone with $width by $height', (phone) =
   const expectClear = (frame: Size, box: Box, isReply: boolean) => {
     const seen = onPhone(frame, box);
     expect(seen.left).toBeGreaterThanOrEqual(0);
-    expect(seen.right).toBeLessThanOrEqual(phone.width);
+    expect(seen.right).toBeLessThan(phone.width - DOTS);
     expect(seen.top).toBeGreaterThanOrEqual(phone.top + NAME_ENDS);
     expect(seen.bottom).toBeLessThanOrEqual(phone.height - phone.bottom - FOOT_BEGINS - (isReply ? REPLY_LINE : 0));
   };
 
-  it.each([false, true])('a layer is whole, and clear of the name, caption and buttons (reply: %s)', (isReply) => {
+  it.each([false, true])('a layer is whole, and clear of the name, caption, buttons and dots (reply: %s)', (isReply) => {
     for (const frame of SHAPES) for (const layer of LAYERS) expectClear(frame, overlayBox(frame, layer, freePart(frame, isReply)), isReply);
   });
 

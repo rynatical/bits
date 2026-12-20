@@ -23,10 +23,13 @@ export const FEED = {
   /** The line that says whose bit a video replies to. */
   replyLine: 32,
   gap: 10,
+  /** The dots at the right that count today's bits; the same is left free at the left, so text stays centred. */
+  dots: 13,
 };
 /** Longer captions reach further up. */
 const CAPTION_LINES = 2;
 const AIR_PX = 8;
+const SIDE_PX = FEED.dots + 3;
 
 /** The part of the picture that is in view on all of them, in pixels of the picture. */
 export function freePart(frame: Size, isReply: boolean): Box {
@@ -38,8 +41,8 @@ export function freePart(frame: Size, isReply: boolean): Box {
     const scale = fills ? phone.height / frame.height : phone.width / frame.width;
     const x = (phone.width - frame.width * scale) / 2;
     const y = (phone.height - frame.height * scale) / 2;
-    left = Math.max(left, (AIR_PX - x) / scale);
-    right = Math.min(right, (phone.width - AIR_PX - x) / scale);
+    left = Math.max(left, (SIDE_PX - x) / scale);
+    right = Math.min(right, (phone.width - SIDE_PX - x) / scale);
     top = Math.max(top, (phone.top + FEED.head + AIR_PX - y) / scale);
     bottom = Math.min(bottom, (phone.height - phone.bottom - foot - AIR_PX - y) / scale);
   }
