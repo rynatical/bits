@@ -104,7 +104,7 @@ export const AudioBubble: React.FC<AudioBubbleProps> = ({
       aria-label={playing ? 'Pause voice recording' : 'Play voice recording'}
       whileTap={{ scale: 0.97 }}
       transition={{ type: 'spring', stiffness: 520, damping: 32 }}
-      className={`tap-area inline-flex items-center gap-2.5 rounded-full bg-[var(--accent-soft)] text-[var(--label-primary)] cursor-pointer select-none ${
+      className={`tap-area min-w-0 inline-flex items-center gap-2.5 rounded-full bg-[var(--accent-soft)] text-[var(--label-primary)] cursor-pointer select-none ${
         compact ? 'px-2.5 py-1.5' : 'px-3 py-2'
       }`}
     >
@@ -116,7 +116,7 @@ export const AudioBubble: React.FC<AudioBubbleProps> = ({
         )}
       </span>
 
-      <div className="flex items-center gap-[2.5px] h-4.5">
+      <div className="min-w-0 flex items-center gap-[2.5px] h-4.5">
         {bars.map((height, idx) => {
           const barProgress = idx / bars.length;
           const active = playing ? barProgress <= progress : false;
@@ -150,7 +150,7 @@ export const AudioBubble: React.FC<AudioBubbleProps> = ({
         })}
       </div>
 
-      <span className="text-[11.5px] font-semibold tabular-nums text-[var(--label-secondary)] pr-0.5">
+      <span className="shrink-0 text-[11.5px] font-semibold tabular-nums text-[var(--label-secondary)] pr-0.5">
         {formatted}
       </span>
     </motion.button>
