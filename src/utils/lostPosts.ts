@@ -88,7 +88,7 @@ export class LostPosts {
       name: isTalk ? 'Talk' : post.type === 'photo' ? 'photo' : 'video',
       create: async () => {
         try {
-          const { post: item, sentAs } = await bitsApi.createPost({ ...post, clientId: job.clientId });
+          const { post: item, sentAs } = await bitsApi.createPost({ ...post, clientId: job.clientId }, job.signal);
           this.latest = null;
           return { item, sentAs };
         } catch (err) {

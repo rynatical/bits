@@ -31,6 +31,20 @@ vi.mock('../../src/components/InlineCameraViewfinder.tsx', () => ({
   ),
 }));
 
+/** Making the finished video is tested in studio_engine.test.ts. Here it only has to hand one over. */
+vi.mock('../../src/studio/engine.ts', async () => {
+  const { createProject } = await import('../../src/studio/timeline.ts');
+  class StudioEngine {
+    soundLost = false;
+    open = async () => createProject({ sourceId: 'a', durationSec: 3, soundSec: 3 });
+    make = async () => ({ file: new Blob(['finished'], { type: 'video/mp4' }), posterUrl: PICTURE, durationSec: 3 });
+    setProject() {}
+    pause() {}
+    dispose() {}
+  }
+  return { StudioEngine, MakeError: class extends Error {}, RefusedFile: class extends Error {} };
+});
+
 beforeAll(() => {
   vi.useFakeTimers();
   MotionGlobalConfig.skipAnimations = true;
@@ -48,6 +62,8 @@ beforeEach(() => {
   window.localStorage.clear();
   clearDrafts();
   installServer();
+  URL.createObjectURL = vi.fn(() => 'blob:http://localhost/finished');
+  URL.revokeObjectURL = vi.fn();
   server.prompt = {
     id: 'q1', question: 'What is in front of you?', windowMinutes: 10, secondsRemaining: 500,
     locked: true, answeredBy: ['kim'], responses: [],
@@ -307,7 +323,8 @@ describe('sending', () => {
       await postedWithoutAnswer(cases[0]);
       write('Lunch?');
       await tap('Post');
-      fireEvent.click(question()!);
+      await wait(550); // sooner, Overlay ignores it as the rest of a double tap
+      fireEvent.click(question()!.parentElement!);
       await wait(400);
       expect(question()).toBeNull();
       expect(screen.queryByRole('alert')).toBeNull();

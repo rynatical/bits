@@ -25,10 +25,12 @@ interface CaptureStageProps {
   caption: string;
   onCaption: (caption: string) => void;
   posting: boolean;
+  /** True while the studio lies on top. */
+  covered?: boolean;
   sendStatus?: SendState;
   onPost: () => void;
   onCancel: () => void;
-  onOpenStudio: () => void;
+  onOpenStudio: (video: CapturedVideo) => void;
   replyingTo?: ComposeContext['replyingTo'];
   onShowToast: (message: string) => void;
   /** The Talk / Photo / Video switch, or the title of a video reply. */
@@ -48,6 +50,7 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
   caption,
   onCaption,
   posting,
+  covered = false,
   sendStatus,
   onPost,
   onCancel,
@@ -66,6 +69,7 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
   const phoneCameraRef = useRef<HTMLInputElement>(null);
   const uploadRef = useRef<HTMLInputElement>(null);
   const captured = kind === 'photo' ? photo !== null : video !== null;
+  const tooLong = kind === 'video' && video?.fit === 'choose';
   const captionTooLong = isTooLong(caption, TEXT_LIMITS.caption);
 
   /** Takes the file, or puts the reason it cannot be used on screen. */
@@ -76,7 +80,13 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
       if (kind === 'photo') onPhoto(result.photo);
       setAuthModal(kind === 'photo' ? null : { phase: 'failed', title: 'This is a photo', reason: 'Switch to Photo to share it.' });
     } else {
-      if (kind === 'video') onVideo(result.video);
+      if (kind === 'video') {
+        onVideo(result.video);
+        // Too long to post: the person chooses a part of it there.
+        if (result.video.fit === 'choose') onOpenStudio(result.video);
+      } else {
+        URL.revokeObjectURL(result.video.videoUrl);
+      }
       setAuthModal(kind === 'video' ? null : { phase: 'failed', title: 'This is a video', reason: 'Switch to Video to share it.' });
     }
   };
@@ -86,7 +96,7 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
     const file = input.files?.[0];
     if (!file) return;
     setPreparing(true);
-    takeFile(await prepareFromPhoneCamera(file, kind));
+    takeFile(await prepareFromPhoneCamera(file, kind, { canEdit: true }));
     setPreparing(false);
     input.value = '';
   };
@@ -98,7 +108,7 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
     setAuthModal({ phase: 'checking' });
     try {
       const check = await verifyMediaAuthenticity(file);
-      if (check.ok) takeFile(await prepareFile(file, kind));
+      if (check.ok) takeFile(await prepareFile(file, kind, { canEdit: true }));
       else setAuthModal({ phase: 'failed', reason: check.reason });
     } catch {
       setAuthModal({ phase: 'failed', ...cannotOpen(kind) });
@@ -148,9 +158,13 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
           durationSec={kind === 'video' ? video?.durationSec : undefined}
           silent={kind === 'video' && video?.silent}
           endedBecause={kind === 'video' ? video?.endedBecause : undefined}
-          covered={posting}
+          covered={posting || covered}
         >
-          <SendCard status={sendStatus} onRetry={onPost} made={made ? { url: made, kind, onShowToast } : undefined} />
+          <SendCard
+            status={tooLong ? undefined : sendStatus}
+            onRetry={onPost}
+            made={made ? { url: made, kind, onShowToast } : undefined}
+          />
           <input
             type="text"
             value={caption}
@@ -166,11 +180,11 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
               <RotateCcw className="w-4 h-4" />
               Retake
             </button>
-            {kind === 'video' && (
+            {video && kind === 'video' && !tooLong && (
               <button
                 type="button"
                 disabled={posting || captionTooLong}
-                onClick={onOpenStudio}
+                onClick={() => onOpenStudio(video)}
                 aria-label="Edit in Video Studio"
                 className={overPictureButton}
               >
@@ -178,13 +192,23 @@ export const CaptureStage: React.FC<CaptureStageProps> = ({
                 Studio
               </button>
             )}
-            <PostButton
-              busy={posting}
-              disabled={captionTooLong || (sendStatus?.kind === 'failed' && sendStatus.final)}
-              label="Post"
-              busyLabel="Posting…"
-              onClick={onPost}
-            />
+            {video && tooLong ? (
+              <PostButton
+                busy={false}
+                disabled={captionTooLong}
+                label="Choose up to 30 seconds"
+                busyLabel=""
+                onClick={() => onOpenStudio(video)}
+              />
+            ) : (
+              <PostButton
+                busy={posting}
+                disabled={captionTooLong || (sendStatus?.kind === 'failed' && sendStatus.final)}
+                label="Post"
+                busyLabel="Posting…"
+                onClick={onPost}
+              />
+            )}
           </div>
         </CapturePreview>
       ) : preparing ? (

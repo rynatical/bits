@@ -68,8 +68,8 @@ function openLevelMeter(stream: MediaStream): { audioCtx?: AudioContext; read: (
   }
 }
 
-/** A call or another app can take the microphone away, and a headset can be taken off. */
-function watchMicrophone(stream: MediaStream, onLost: () => void): () => void {
+/** A call or another app can take the microphone away, and a headset can be taken off. Returns how to stop watching. */
+export function watchMicrophone(stream: MediaStream, onLost: () => void): () => void {
   const [track] = stream.getAudioTracks();
   let timer = 0;
   const onMute = () => {

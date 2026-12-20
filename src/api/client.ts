@@ -388,8 +388,12 @@ export const bitsApi = {
     }>(`/api/feed?author=${encodeURIComponent(authorId)}&limit=${limit}${cursor ? `&cursor=${cursor}` : ''}`),
   getPost: (id: string) => apiFetch<{ post: SentPost }>(`/api/posts/${encodeURIComponent(id)}`),
   /** `sentAs` comes along when this, or an earlier version of it, was there already (see useSend). */
-  createPost: (body: Record<string, unknown>) =>
-    apiFetch<{ post: SentPost; sentAs?: string }>('/api/posts', { method: 'POST', body: JSON.stringify(body) }),
+  createPost: (body: Record<string, unknown>, signal?: AbortSignal) =>
+    apiFetch<{ post: SentPost; sentAs?: string }>('/api/posts', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
   /** Whether a send without an answer arrived, in any version, and as which post. */
   getSentPost: (clientId: string) =>
     apiFetch<{ post: SentPost | null; sentAs?: string }>(`/api/posts/sent/${encodeURIComponent(clientId)}`),
@@ -407,7 +411,7 @@ export const bitsApi = {
     const url = '/api/media/upload';
     return onProgress
       ? apiUpload<Uploaded>(url, JSON.stringify(body), onProgress, signal)
-      : apiFetch<Uploaded>(url, { method: 'POST', body: JSON.stringify(body) });
+      : apiFetch<Uploaded>(url, { method: 'POST', body: JSON.stringify(body), signal });
   },
   /** Whether the server still has a photo, video or recording for you. Rejects when it can't say. */
   checkMedia: (url: string) => ask(url, ONE_BYTE, readWhetherThere),

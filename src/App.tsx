@@ -48,7 +48,7 @@ import { NfcInviteView } from './components/NfcInviteView';
 import { NoticeBar } from './components/NoticeBar';
 import { PullArea, PullToRefresh, RefreshTitle } from './components/PullToRefresh';
 import { TryAgainButton } from './components/TryAgainButton';
-import { StudioEdits } from './components/VideoStudioPage';
+import { StudioPublishPayload } from './components/VideoStudioPage';
 import {
   applyBitsThemeToRoot,
   DEFAULT_PALETTE_ID,
@@ -93,6 +93,7 @@ import { VoiceRecording } from './utils/useVoiceRecorder';
 
 const noAccess = (err: unknown) => err instanceof BitsApiError && (err.status === 403 || err.status === 404);
 const GONE = 'That bit is gone, or not shared with you';
+
 const isSignedOut = (err: unknown) => err instanceof BitsApiError && err.status === 401;
 const notAvailable = (what: string) => `This ${what} isn't available any more.`;
 const messageOf = (err: unknown) => (err instanceof Error ? err.message : 'Something went wrong. Please try again.');
@@ -298,7 +299,7 @@ export function App() {
   const [outAfterAll, setOutAfterAll] = useState<SentPost | null>(null);
   const notice = useNotice(outbox, commentsPostId);
   // One for all: only one of the sheets that send something is open
-  const { status: sendStatus, send, forget } = useSend();
+  const { status: sendStatus, send, stop: stopSending, forget } = useSend();
 
   const toastTimerRef = useRef<number | null>(null);
   const feedRef = useRef<HTMLDivElement>(null);
@@ -861,7 +862,7 @@ export function App() {
       replyingTo: {
         postId: p.id,
         authorId: p.authorId,
-        authorName,
+        authorName: authorName === 'Your' ? 'yourself' : authorName,
         snippet: (p.text ?? p.caption ?? 'Bit').slice(0, 62),
       },
     });
@@ -1017,7 +1018,7 @@ export function App() {
     proxyDataUrl?: string;
     onProgress?: (fraction: number) => void;
   } = {}) =>
-    job.once(`${kind} ${url}`, () => uploadLocalMediaIfNeeded(url, kind, more.proxyDataUrl, more.onProgress));
+    job.once(`${kind} ${url}`, () => uploadLocalMediaIfNeeded(url, kind, more.proxyDataUrl, more.onProgress, job.signal));
 
   /** What was made is thrown away, also what could not be sent. */
   const discardSending = () => {
@@ -1082,41 +1083,36 @@ export function App() {
       }, replyingTo ? 'Posted video reply' : 'Posted video');
     });
 
-  const handleStudioPublish = async (edits: StudioEdits): Promise<boolean> => {
+  // The edits are already in the finished video, so no videoEdit goes along for the feed to add again.
+  const handleStudioPublish = async (finished: StudioPublishPayload): Promise<boolean> => {
     if (!studioSession) return false;
-    const { videoUrl, posterUrl, durationSec, replyingTo } = studioSession;
-    const layer = edits.secondLayer;
-    const { caption, ...made } = edits;
-    const posted = await send({ type: `video ${replyingTo?.postId}`, made: { video: videoUrl, ...made }, words: caption }, async (job) => {
-      const done = { video: 0, layer: 0 };
-      const report = (part: keyof typeof done) => (fraction: number) => {
-        done[part] = fraction;
-        job.onProgress(layer ? (done.video + done.layer) / 2 : done.video);
-      };
-      const [posterUp, videoUp, layerUp] = await Promise.all([
-        uploadOnce(job, posterUrl, 'photo'),
-        uploadOnce(job, videoUrl, 'video', { onProgress: report('video') }),
-        uploadOnce(job, layer?.url, layer?.kind ?? 'photo', { onProgress: report('layer') }),
-      ]);
-      await createPost(job, {
-        type: replyingTo ? 'video-reply' : 'video',
-        mediaKey: posterUp.mediaKey,
-        videoKey: videoUp.mediaKey,
-        durationSec,
-        caption: caption || undefined,
-        videoEdit: {
-          brightness: edits.brightness,
-          contrast: edits.contrast,
-          overlayText: edits.overlayText,
-          overlayTextY: edits.overlayTextY,
-          secondLayerUrl: layerUp.mediaUrl,
-        },
-        replyingToPostId: replyingTo?.postId,
-      }, 'Posted video');
-    });
+    const { videoUrl, posterUrl, durationSec, caption } = finished;
+    const { replyingTo } = studioSession;
+    const posted = await send(
+      { type: `video ${replyingTo?.postId}`, made: { video: videoUrl, poster: posterUrl, durationSec }, words: caption },
+      async (job) => {
+        const [posterUp, videoUp] = await Promise.all([
+          uploadOnce(job, posterUrl, 'photo'),
+          uploadOnce(job, videoUrl, 'video', job),
+        ]);
+        await createPost(
+          job,
+          {
+            type: replyingTo ? 'video-reply' : 'video',
+            mediaKey: posterUp.mediaKey,
+            videoKey: videoUp.mediaKey,
+            durationSec,
+            caption: caption || undefined,
+            replyingToPostId: replyingTo?.postId,
+          },
+          'Posted video'
+        );
+      }
+    );
     if (posted) {
       if (currentUser) void clearPostDraft(currentUser.id, postDraftSlot(replyingTo));
       setStudioSession(null);
+      setComposeContext(null);
     }
     return posted;
   };
@@ -2315,19 +2311,18 @@ export function App() {
             <ComposeSheet
               context={composeContext}
               userId={currentUser.id}
+              covered={studioSession !== null}
               onClose={() => {
                 setComposeContext(null);
                 discardSending();
               }}
-              sendStatus={sendStatus}
+              sendStatus={studioSession ? undefined : sendStatus}
               writesCaptions={writesCaptions}
               onPublishDiscussion={handlePublishDiscussion}
               onPublishPhoto={handlePublishPhoto}
               onPublishVideoQuick={handlePublishVideoQuick}
-              onOpenVideoStudio={(init) => {
-                setComposeContext(null); // not thrown away: what was sent already may be out, and the studio has to know
-                setStudioSession({ ...init });
-              }}
+              // The sheet stays underneath, so going back still has the clip and caption.
+              onOpenVideoStudio={setStudioSession}
               onShowToast={showToast}
             />
           )}
@@ -2354,9 +2349,10 @@ export function App() {
           {studioSession && (
             <VideoStudioPage
               videoUrl={studioSession.videoUrl}
+              file={studioSession.file}
               posterUrl={studioSession.posterUrl}
-              durationSec={studioSession.durationSec}
               initialCaption={studioSession.caption}
+              isReply={studioSession.replyingTo !== undefined}
               onBack={() => {
                 if (currentUser) void clearPostDraft(currentUser.id, postDraftSlot(studioSession.replyingTo));
                 setStudioSession(null);
@@ -2364,6 +2360,7 @@ export function App() {
               }}
               sendStatus={sendStatus}
               onPublish={handleStudioPublish}
+              onStopSending={stopSending}
               onShowToast={showToast}
             />
           )}

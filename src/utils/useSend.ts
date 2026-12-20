@@ -35,6 +35,8 @@ export interface SendJob {
   /** What is different now from the version that went out under this id. */
   changedSince: (clientId: string) => Changed;
   onProgress: (fraction: number) => void;
+  /** Aborted when the person does not want to wait any longer. */
+  signal: AbortSignal;
   /** Does a step (an upload) once, also when the send has to be tried again. `key` names the file. */
   once: <T>(key: string, step: () => Promise<T>) => Promise<T>;
 }
@@ -58,6 +60,7 @@ interface Attempt {
 export function useSend() {
   const [status, setStatus] = useState<SendState>({ kind: 'idle' });
   const sending = useRef(false);
+  const stopper = useRef<AbortController | null>(null);
   const attempt = useRef<Attempt | null>(null);
   const finished = useRef(new Map<string, unknown>());
 
@@ -68,6 +71,7 @@ export function useSend() {
 
     const { type, words = '' } = what;
     const made = JSON.stringify(what.made) ?? '';
+    const stopping = (stopper.current = new AbortController());
     if (attempt.current?.type !== type) attempt.current = { id: newClientId(), type, versions: [] };
     const { id, versions } = attempt.current;
     const isThis = (v: Attempt['versions'][number]) => v.made === made && v.words === words;
@@ -81,8 +85,9 @@ export function useSend() {
           if (then?.made !== made) return 'more';
           return then.words === words ? 'nothing' : 'words';
         },
+        signal: stopping.signal,
         onProgress: (progress) => {
-          if (sending.current) setStatus({ kind: 'sending', progress });
+          if (sending.current && !stopping.signal.aborted) setStatus({ kind: 'sending', progress });
         },
         once: async (name, step) => {
           if (!finished.current.has(name)) finished.current.set(name, await step());
@@ -106,6 +111,9 @@ export function useSend() {
     }
   }, []);
 
+  /** Gives up what is on its way. It can be sent again, and is still posted only once. */
+  const stop = useCallback(() => stopper.current?.abort(), []);
+
   /** What was being sent has been thrown away. */
   const forget = useCallback(() => {
     attempt.current = null;
@@ -113,7 +121,7 @@ export function useSend() {
     setStatus({ kind: 'idle' });
   }, []);
 
-  return { status, send, forget };
+  return { status, send, stop, forget };
 }
 
 export function newClientId(): string {

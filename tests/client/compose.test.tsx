@@ -140,9 +140,10 @@ describe('ComposeSheet only ever posts something the person captured', () => {
     vi.spyOn(mediaAuth, 'readCapturedVideo').mockResolvedValue({ posterUrl: 'data:image/jpeg;base64,/9j/p', durationSec: 11.6 });
     const { container, onOpenVideoStudio, onPublishVideoQuick } = renderCompose('video');
 
-    pickFile(container, 'video/*', new File(['x'], 'clip.mp4', { type: 'video/mp4' }));
+    const file = new File(['x'], 'clip.mp4', { type: 'video/mp4' });
+    pickFile(container, 'video/*', file);
     fireEvent.change(await screen.findByRole('textbox', { name: 'Caption' }), { target: { value: 'Waves' } });
-    const clip = { videoUrl: 'blob:http://localhost/fake', posterUrl: 'data:image/jpeg;base64,/9j/p', durationSec: 12 };
+    const clip = { videoUrl: 'blob:http://localhost/fake', posterUrl: 'data:image/jpeg;base64,/9j/p', durationSec: 12, file };
 
     fireEvent.click(screen.getByRole('button', { name: /Video Studio/i }));
     expect(onOpenVideoStudio).toHaveBeenCalledWith({ ...clip, caption: 'Waves', replyingTo: undefined });

@@ -9,6 +9,7 @@ import { clearDrafts } from '../../src/utils/drafts.ts';
 import { setSoundChoice } from '../../src/utils/videoStage.ts';
 import { installServer, post, server, wait } from './appServer.ts';
 import { installFakePlayback } from './fakeMedia.ts';
+import { FakeAudioContext } from './fakeStudio.ts';
 
 vi.mock('../../src/components/InlineCameraViewfinder.tsx', () => ({
   canUseInlineCamera: () => true,
@@ -37,6 +38,7 @@ beforeEach(async () => {
   window.localStorage.clear();
   clearDrafts();
   installServer();
+  vi.stubGlobal('AudioContext', FakeAudioContext); // the studio plays its sounds through one
   playback = installFakePlayback();
   setSoundChoice(true);
   server.posts = [post('p9', { type: 'video', authorId: 'kim', mediaUrl: '/media/sea.jpg', videoUrl: '/media/sea.mp4', durationSec: 8 }), ...server.posts];

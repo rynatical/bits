@@ -12,6 +12,7 @@ import { Overlay, useOverlayFocus } from './Sheet';
 import { useBackLayer } from '../utils/backStack';
 import { CapturedPhoto, CapturedVideo } from '../utils/captureFile';
 import { currentDraftAccount } from '../utils/drafts';
+import { useSmallerVideo } from '../studio/useSmallerVideo';
 import { listNames } from '../utils/listNames';
 import {
   clearPostDraft,
@@ -30,6 +31,8 @@ interface ComposeSheetProps {
   context: ComposeContext;
   /** Signed-in account id for per-account post draft persistence across app drops. */
   userId?: string;
+  /** The studio lies on top; the clip then stops. */
+  covered?: boolean;
   onClose: () => void;
   /** How far sending is, or why it failed. */
   sendStatus?: SendState;
@@ -58,6 +61,7 @@ const TABS: { id: ComposeMode; label: string }[] = [
 export const ComposeSheet: React.FC<ComposeSheetProps> = ({
   context,
   userId,
+  covered,
   onClose,
   sendStatus,
   writesCaptions = false,
@@ -85,7 +89,12 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
   // Captures start empty: only the camera, or a file that passes the authenticity check, fills them.
   const [photo, setPhoto] = useState<CapturedPhoto | null>(null);
   const [video, setVideo] = useState<CapturedVideo | null>(null);
+  // The phone keeps a clip in its memory for as long as it has an address.
+  const clipUrl = video?.videoUrl;
+  useEffect(() => () => void (clipUrl && URL.revokeObjectURL(clipUrl)), [clipUrl]);
   const [posting, setPosting] = useState(false);
+  const postingRef = useRef(false); // known at once, so two quick taps never post twice
+  const { getSmaller, progress } = useSmallerVideo();
   const [asked, setAsked] = useState<Question | null>(null);
   const [draftHydrated, setDraftHydrated] = useState(!draftAccount);
 
@@ -204,7 +213,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
       ? !recorder.recording && (text.trim().length > 0 || voiceMemo !== null)
       : mode === 'photo'
         ? photo !== null
-        : video !== null;
+        : video !== null && video.fit !== 'choose';
   const tooLong = mode === 'discussion' ? isTooLong(text, TEXT_LIMITS.talk) : isTooLong(caption, TEXT_LIMITS.caption);
   const canPost = hasSomethingToPost && !tooLong && !posting;
 
@@ -236,15 +245,19 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
     });
   };
 
-  const publish = (): Promise<boolean> => {
+  const publish = async (): Promise<boolean> => {
     if (mode === 'discussion') return onPublishDiscussion(text.trim(), voiceMemo ?? undefined);
     if (mode === 'photo') return onPublishPhoto(photo!.url, caption.trim(), photo!.proxyUrl);
-    return onPublishVideoQuick(video!, caption.trim(), context.replyingTo);
+    const toSend = video!.fit === 'smaller' ? await getSmaller(video!.file!) : video!;
+    return toSend !== null && onPublishVideoQuick(toSend, caption.trim(), context.replyingTo);
   };
 
   const post = async () => {
+    if (postingRef.current) return;
+    postingRef.current = true;
     setPosting(true);
     const posted = await publish();
+    postingRef.current = false;
     setPosting(false);
     if (posted) {
       clearDraftNow();
@@ -278,11 +291,10 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
     if (!box.current?.contains(document.activeElement)) box.current?.focus({ preventScroll: true });
   }, [box, isTalk]);
 
-  const handleEnterStudio = () => {
-    if (!video) return;
+  const handleEnterStudio = (clip: CapturedVideo) => {
     playSoftTap();
     withoutOtherTabs('Only this video goes on to the studio.', 'Discard and go on', () =>
-      onOpenVideoStudio({ ...video, caption: caption.trim(), replyingTo: context.replyingTo })
+      onOpenVideoStudio({ ...clip, caption: caption.trim(), replyingTo: context.replyingTo })
     );
   };
 
@@ -313,6 +325,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
+        inert={covered}
         className="absolute inset-0 z-50"
       >
         <CaptureStage
@@ -324,6 +337,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
           caption={caption}
           onCaption={updateCaption}
           posting={posting}
+          covered={covered}
           sendStatus={sendStatus}
           onPost={handlePost}
           onCancel={handleClose}
@@ -338,6 +352,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
             )
           }
         />
+        {progress}
         {questions}
       </motion.div>
     );

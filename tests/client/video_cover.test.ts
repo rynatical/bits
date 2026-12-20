@@ -8,12 +8,14 @@ import { readCapturedVideo } from '../../src/utils/mediaAuth.ts';
  */
 let video: HTMLVideoElement;
 let hasPicture: boolean;
+let width: number;
 let pictureAfterSeeking: boolean;
 let seeks: number[];
 let cover: HTMLCanvasElement;
 
 beforeEach(() => {
   hasPicture = false;
+  width = 720;
   pictureAfterSeeking = true;
   seeks = [];
   URL.createObjectURL = vi.fn(() => 'blob:clip');
@@ -27,7 +29,7 @@ beforeEach(() => {
       video = el as HTMLVideoElement;
       Object.defineProperties(video, {
         duration: { value: 8.2 },
-        videoWidth: { value: 720 },
+        videoWidth: { get: () => width },
         videoHeight: { value: 1280 },
         currentTime: {
           get: () => seeks.at(-1) ?? 0,
@@ -97,5 +99,31 @@ describe('the cover of an uploaded video', () => {
     const reading = readCapturedVideo(new File(['x'], 'clip.mp4', { type: 'video/mp4' }));
     await vi.advanceTimersByTimeAsync(4000);
     expect(await reading).toEqual({ posterUrl: undefined, durationSec: 8.2 });
+  });
+
+  it('waits longer for a large video that takes its time to open', async () => {
+    vi.useFakeTimers();
+    width = 0;
+    const reading = readCapturedVideo(new File(['x'], 'clip.mov', { type: 'video/quicktime' }));
+    await vi.advanceTimersByTimeAsync(8000);
+    width = 720;
+    hasPicture = true;
+    video.dispatchEvent(new Event('loadedmetadata'));
+    video.dispatchEvent(new Event('loadeddata'));
+    const { posterUrl, unreadable } = await reading;
+    expect(pictureIn(posterUrl)).toBe('a real picture');
+    expect(unreadable).toBeUndefined();
+  });
+
+  it('says so when this phone cannot show the video at all', async () => {
+    vi.useFakeTimers();
+    width = 0;
+    const never = readCapturedVideo(new File(['x'], 'clip.mov', { type: 'video/quicktime' }));
+    await vi.advanceTimersByTimeAsync(10_100);
+    expect((await never).unreadable).toBe(true);
+
+    const onlySound = readCapturedVideo(new File(['x'], 'clip.mov', { type: 'video/quicktime' }));
+    video.dispatchEvent(new Event('loadedmetadata'));
+    expect((await onlySound).unreadable).toBe(true);
   });
 });

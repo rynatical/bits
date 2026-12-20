@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import type { Request, Response } from 'express';
+import { boxesOf, isPhoneCamera, isScreenRecording } from '../src/utils/phoneLabel.ts';
 import { decryptAtRest, encryptAtRest, HybridKeyPair } from './crypto/pqc.ts';
 
 export const MAX_PHOTO_BYTES = 4 * 1024 * 1024;
@@ -112,7 +113,8 @@ export function verifyUploadedBufferAuthenticity(
       text.includes('com.apple.quicktime.model') ||
       (text.includes('Apple') && text.includes('iPhone')) ||
       text.includes('com.android.capture') ||
-      /\b(Google|Pixel|Samsung)\b/.test(text);
+      (isPhoneCamera(boxesOf(boxesOf(buf).find((box) => box.name === 'moov')?.content ?? Buffer.alloc(0))) &&
+        !isScreenRecording(text));
     if (hasCameraAtom) return { ok: true, source: 'phone-camera' };
     return {
       ok: false,
