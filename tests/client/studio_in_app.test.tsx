@@ -99,10 +99,13 @@ describe('the studio in the app', () => {
   });
 
   it('does not keep the clip playing underneath the studio', async () => {
-    await openStudioFromCompose();
+    const container = await openStudioFromCompose();
     expect(playing.size).toBe(0);
+    // Nor can its buttons be reached there, by a screen reader for one.
+    expect(container.querySelector('[inert]')).toContainElement(screen.getByRole('button', { name: 'Cancel' }));
     act(() => studio.onBack());
     await waitFor(() => expect(playing.size).toBe(1));
+    expect(container.querySelector('[inert]')).toBeNull();
   });
 
   it('posts the finished video without edits, and closes both', async () => {

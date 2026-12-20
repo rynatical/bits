@@ -110,6 +110,7 @@ export const ComposeSheet: React.FC<ComposeSheetProps> = ({
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
+        inert={covered}
         className="absolute inset-0 z-50"
       >
         <CaptureStage
