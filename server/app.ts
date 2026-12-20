@@ -48,6 +48,7 @@ import {
   parseNotifPrefs,
 } from './db.ts';
 import { mountDeletionRoutes, queueRemoval, removeQueuedFiles } from './deletion.ts';
+import { kindAndPlace, kindOf, routeOf } from './errorLog.ts';
 import { inviteIsFromBeforeRemoval, mountFriendRoutes } from './friends.ts';
 import { announcePost, mountNewPostRoutes, postsOffFor } from './newPosts.ts';
 import { validateOfficialGifPayload } from './gifValidator.ts';
@@ -250,7 +251,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   });
   const push = new WebPushManager(db, { offline: options.pushOffline });
 
-  const notSent = (err: unknown) => console.error('[push]', err instanceof Error ? err.message : err);
+  const notSent = (err: unknown) => console.error('[push]', kindAndPlace(err));
   /** Nobody waits for a notification, and whatever becomes of it, the thing it is about has happened. */
   const notify = (about: Parameters<WebPushManager['notifyUser']>[0]) => void push.notifyUser(about).catch(notSent);
 
@@ -265,7 +266,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       options.enablePromptScheduler ??
       (process.env.VITEST ? false : process.env.BITS_PROMPT_ENABLED !== '0'),
   });
-  const clearingEarlierAnswers = promptScheduler.deleteEarlierAnswers().catch((err) => console.error('[prompt]', err));
+  const clearingEarlierAnswers = promptScheduler.deleteEarlierAnswers().catch((err) => console.error('[prompt]', kindAndPlace(err)));
   promptScheduler.start();
 
   const captions = new CaptionWriter({
@@ -315,14 +316,14 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   endExpiredSessions(db);
   // What is left over when bits stopped in the middle of a deletion, or when the disk was busy
   const tidyUpFiles = () =>
-    removeQueuedFiles(db, storage).catch((err) => console.error('[bits] Could not remove deleted files:', err));
+    removeQueuedFiles(db, storage).catch((err) => console.error('[bits] Could not remove deleted files:', kindAndPlace(err)));
   let removingFiles = tidyUpFiles();
   const cleanupTimer = setInterval(() => {
     const now = Date.now();
     try {
       endExpiredSessions(db);
     } catch (err) {
-      console.error('[bits] Could not end old sign-ins:', err);
+      console.error('[bits] Could not end old sign-ins:', kindAndPlace(err));
     }
     removingFiles = removingFiles.then(tidyUpFiles);
     for (const [k, v] of pqcSessions) {
@@ -1083,7 +1084,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     }
 
     const code = crypto.randomBytes(6).toString('base64url');
-    const label = String(req.body?.label ?? 'Invite link').trim().slice(0, 60);
+    const label = startOf(String(req.body?.label ?? 'Invite link').trim(), 60);
     const expiresAt = now + 14 * 24 * 3600 * 1000;
     db.prepare(
       `INSERT INTO nfc_invites (code, creator_user_id, label, uses, max_uses, expires_at, created_at)
@@ -1166,7 +1167,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
     }
 
     const appleIdEmail = String(req.body?.appleIdEmail ?? '').trim().toLowerCase();
-    const displayName = String(req.body?.displayName ?? '').trim().slice(0, 60);
+    const displayName = startOf(String(req.body?.displayName ?? '').trim(), 60);
     const deviceType = req.body?.deviceType === 'android' ? 'android' : 'ios';
     const inviteCode = typeof req.body?.inviteCode === 'string' ? req.body.inviteCode.trim() : '';
 
@@ -1406,7 +1407,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       });
     } catch (err: unknown) {
       const { statusCode, message } = err as { statusCode?: number; message?: string };
-      if (!statusCode) console.error('[bits] Upload failed:', err);
+      if (!statusCode) console.error(`[bits] ${routeOf(req)}: 500 ${kindAndPlace(err)}`);
       res.status(statusCode ?? 500).json({ error: statusCode ? message : 'The upload did not work. Please try again.' });
     }
   });
@@ -1470,7 +1471,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
           authorId: origAuthorId,
           authorName:
             origAuthorId === viewerId ? 'Your' : origAuthor ? readerFrom(origAuthorId)(origAuthor.display_name).split(' ')[0] : 'Friend',
-          // Hide, then shorten: a handle that is cut in two is not recognised any more
+          // Hide, then shorten: what is cut off could be what a handle is recognised by
           snippet: origPost ? startOf(readerFrom(origAuthorId)(origPost.text ?? origPost.caption ?? 'Bit'), 62) : undefined,
           originalInCircle: true,
           originalDeleted: origPost ? undefined : true,
@@ -1898,7 +1899,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
 
     /** What was said, as this person may read it. */
     const quoteFor = (userId: string) =>
-      `: "${startOf(readerOf(userId)(text ?? ''), 60)}"`;
+      `: "${startOf(readerOf(userId)(text ?? ''), 60)}"`; // as with the quote above a video reply: hide, then shorten
 
     if (
       target?.authorId &&
@@ -2424,13 +2425,14 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   }
 
   // Without this, a mistake would answer with a page that shows the inside of the server
-  app.use((err: { status?: number }, req: Request, res: Response, next: NextFunction) => {
+  app.use((err: { status?: number }, req: Request, res: Response, _next: NextFunction) => {
     if (res.headersSent) {
-      next(err);
+      console.error(`[bits] ${routeOf(req)}: ${res.statusCode} ${kindAndPlace(err)}`);
+      res.destroy(); // too late for an answer; Express would end it too, but write the whole error down
       return;
     }
     const status = err.status && err.status >= 400 && err.status < 500 ? err.status : 500;
-    if (status === 500) console.error(`[bits] ${req.method} ${req.path}:`, err);
+    console.error(`[bits] ${routeOf(req)}: ${status} ${status === 500 ? kindAndPlace(err) : kindOf(err)}`);
     res.status(status).json({
       error:
         status === 500
