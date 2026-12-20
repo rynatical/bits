@@ -103,8 +103,8 @@ describe('one comment', () => {
     const classesOf = (id: string, name: string) =>
       within(row(id)).getByRole('button', { name }).className + screen.getByText(`Words of ${id}`).className;
     expect(classesOf('c2', 'Maya')).toBe(classesOf('c1', 'Maya'));
-    expect(within(row('c1')).getByRole('button', { name: 'View Maya' }).className).toContain('w-8');
-    expect(within(row('c2')).getByRole('button', { name: 'View Maya' }).className).toContain('w-6');
+    expect(within(row('c1')).getByRole('button', { name: 'View Maya' }).firstElementChild!.className).toContain('w-8');
+    expect(within(row('c2')).getByRole('button', { name: 'View Maya' }).firstElementChild!.className).toContain('w-6');
   });
 
   /** The parts of a comment that lead to a profile */
