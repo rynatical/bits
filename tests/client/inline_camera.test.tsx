@@ -491,6 +491,18 @@ describe('recording in the app', () => {
     expect(before(screen.getByText('What is in front of you?'), reason)).toBe(true);
   });
 
+  it('darkens the picture behind its own words, however long the heading is and wherever the notch ends', async () => {
+    getUserMedia.mockResolvedValue(stream(true));
+    const { container } = render(viewfinder({ heading: <h3>What is in front of you?</h3> }));
+    await pictureArrives(container);
+    const head = container.querySelector('.head-fade')!;
+    expect(head).toHaveClass('top-0', '-bottom-24', '-z-10');
+    expect(head.parentElement).toHaveClass('isolate', 'safe-top');
+    expect(head.parentElement).toContainElement(screen.getByText('What is in front of you?'));
+    // The note of the parent ends 106 px above the safe area and is two lines high
+    expect(container.querySelector('.foot-fade')).toHaveClass('bottom-0', 'h-[calc(env(safe-area-inset-bottom,0px)+150px+6rem)]');
+  });
+
   it('does not end a recording on the second half of a double tap', async () => {
     getUserMedia.mockResolvedValue(stream(true));
     const onCapture = vi.fn();
