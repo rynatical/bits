@@ -28,12 +28,15 @@ interface TrimBarProps {
   playhead: number;
   /** The part of the timeline the finished video keeps; the rest of the lane is dimmed. */
   kept: { start: number; end: number };
-  recording?: boolean;
+  /** Cannot be dragged right now. */
+  locked?: boolean;
+  /** Grows while the microphone records. */
+  live?: boolean;
   /** Where the dragged end, or the start of a dragged bar, should go. */
   onDrag: (mode: DragMode, toSec: number, isFirst: boolean) => void;
 }
 
-export const TrimBar: React.FC<TrimBarProps> = ({ track, label, laneSec, playhead, kept, recording, onDrag }) => {
+export const TrimBar: React.FC<TrimBarProps> = ({ track, label, laneSec, playhead, kept, locked, live, onDrag }) => {
   const laneRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{ mode: DragMode; startX: number; from: number; width: number; tick: number; moved: boolean } | null>(
     null
@@ -41,7 +44,7 @@ export const TrimBar: React.FC<TrimBarProps> = ({ track, label, laneSec, playhea
   const pct = (sec: number) => (sec / laneSec) * 100;
 
   const startDrag = (e: React.PointerEvent, mode: DragMode) => {
-    if (recording || !laneRef.current) return;
+    if (locked || !laneRef.current) return;
     e.stopPropagation();
     (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
     const from = mode === 'end' ? track.end : track.start;
@@ -99,14 +102,14 @@ export const TrimBar: React.FC<TrimBarProps> = ({ track, label, laneSec, playhea
           left: `min(${pct(track.start)}%, calc(100% - ${SMALLEST_BAR}))`,
           width: `max(${SMALLEST_BAR}, ${pct(track.end - track.start)}%)`,
           background: track.hidden ? 'rgba(255,255,255,0.12)' : BAR_COLORS[track.kind],
-          borderColor: recording ? '#ff5733' : 'rgba(255,255,255,0.22)',
+          borderColor: live ? '#ff5733' : 'rgba(255,255,255,0.22)',
           opacity: track.hidden ? 0.45 : 1,
         }}
         className="absolute top-0.5 bottom-0.5 rounded-[9px] border flex items-center justify-between overflow-hidden cursor-grab active:cursor-grabbing touch-pan-y"
       >
         {grip('start')}
         <span className="px-1 text-[10.5px] font-semibold text-white truncate pointer-events-none">
-          {recording ? '● Recording…' : `${label} · ${(track.end - track.start).toFixed(1)}s`}
+          {live ? `● ${label}` : `${label} · ${(track.end - track.start).toFixed(1)}s`}
         </span>
         {grip('end')}
       </div>
@@ -146,7 +149,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   onVolume,
   ...bar
 }) => {
-  const { track, recording } = bar;
+  const { track } = bar;
   const isSound = track.kind === 'sound';
   const badge = `h-9 min-w-[34px] px-2 rounded-[10px] text-[11px] font-bold flex items-center justify-center border ${
     expanded ? 'border-white/45' : 'border-transparent'
@@ -159,7 +162,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
     <div className="space-y-1.5">
       <div className="flex items-center gap-1.5">
         <div className="flex items-center gap-1 shrink-0">
-          {track.kind === 'main' || recording ? (
+          {track.kind === 'main' ? (
             <span className={badge}>{code}</span>
           ) : (
             <motion.button

@@ -1,138 +1,403 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
+import { ChevronLeft, Download, Layers, Mic, Pause, Play, Plus, Square, SunMedium, Type } from 'lucide-react';
+import { FinishedVideo, MakeError, StudioEngine } from '../studio/engine';
+import { LightPanel } from '../studio/LightPanel';
+import { saveVideo, usesShareSheet } from '../studio/saveVideo';
+import { StudioPanel } from '../studio/StudioPanel';
+import { TextPanel } from '../studio/TextPanel';
 import {
-  ChevronLeft,
-  Download,
-  Layers,
-  Pause,
-  Play,
-  RotateCcw,
-  Sliders,
-  SunMedium,
-  Trash2,
-  Type,
-  Upload,
-} from 'lucide-react';
-import {
-  downscaleImageTo720p,
-  readCapturedVideo,
-  verifyMediaAuthenticity,
-  videoLimitReason,
-} from '../utils/mediaAuth';
+  addTrack,
+  duplicateTrack,
+  finishedSec,
+  formatClock,
+  laneSec,
+  mainTrack,
+  MAX_OVERLAYS,
+  moveTrack,
+  newId,
+  removeTrack,
+  StudioProject,
+  StudioTrack,
+  trackCode,
+  trimTrack,
+  updateTrack,
+} from '../studio/timeline';
+import { DragMode, TrackRow, TrimBar } from '../studio/TrackRow';
+import { startVoiceover, VoiceError, VoiceTake } from '../studio/voiceover';
+import { verifyMediaAuthenticity } from '../utils/mediaAuth';
 import { playSoftTap } from '../utils/sound';
-import { formatAudioTime } from './AudioBubble';
 
-export interface StudioEdits {
+export interface StudioPublishPayload {
+  /** blob: URL of the finished video, with every edit in it. Valid until onPublish settles. */
+  videoUrl: string;
+  /** Its first frame. */
+  posterUrl: string;
+  durationSec: number;
   caption: string;
-  brightness: number;
-  contrast: number;
-  overlayText?: string;
-  overlayTextY: number;
-  secondLayer?: { url: string; kind: 'photo' | 'video' };
 }
 
 interface VideoStudioPageProps {
+  /** The clip or photo to edit. */
   videoUrl: string;
+  /** Shown while the clip opens. */
   posterUrl?: string;
-  durationSec?: number;
   initialCaption?: string;
   onBack: () => void;
   /** Resolves to whether the post went out; the studio stays open if it did not. */
-  onPublish: (edits: StudioEdits) => Promise<boolean>;
+  onPublish: (payload: StudioPublishPayload) => Promise<boolean>;
   onShowToast: (msg: string) => void;
 }
 
-const FILE_EXTENSION: Record<string, string> = {
-  'video/mp4': 'mp4',
-  'video/quicktime': 'mov',
-  'video/webm': 'webm',
+type Purpose = 'publish' | 'save';
+
+type Panel =
+  | { kind: 'making'; done: number }
+  | { kind: 'posting' }
+  | { kind: 'ready'; video: FinishedVideo }
+  | { kind: 'problem'; title: string; detail: string; action: string; next: Purpose }
+  | { kind: 'leaving' };
+
+interface VoiceState {
+  phase: 'starting' | 'recording' | 'keeping';
+  startSec: number;
+}
+
+const TOOL_TABS = [
+  { id: 'tracks', label: 'Tracks', icon: Layers },
+  { id: 'light', label: 'Light', icon: SunMedium },
+  { id: 'text', label: 'Text', icon: Type },
+] as const;
+
+/** The server takes nothing larger. */
+const MAX_POST_BYTES = 14 * 1024 * 1024;
+const NEW_LAYER_SEC = 5;
+
+const MAKE_PROBLEMS: Record<'left' | 'sound' | 'failed', string> = {
+  left: 'bits has to stay open on your screen while it makes the video. Your edit is still here.',
+  sound: 'Another app is using the sound. Close it and try again. Your edit is still here.',
+  failed: 'Something went wrong on this phone. Your edit is still here, so you can try again.',
+};
+
+const VOICE_PROBLEMS: Record<VoiceError['problem'], string> = {
+  refused: 'Allow the microphone for bits in your browser settings, then try again.',
+  missing: 'bits found no microphone on this device.',
+  failed: 'Your voice could not be recorded. Try again.',
 };
 
 /**
- * Full-page Video Studio. Every control here is something the published bit really carries:
- * a second photo or clip on top, brightness and contrast, and one line of text.
+ * Full-page Video Studio. The preview is the finished video: the same engine plays it, publishes it
+ * and saves it. Everything happens on the phone; nothing is uploaded before Publish.
  */
 export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
   videoUrl,
   posterUrl,
-  durationSec,
   initialCaption = '',
   onBack,
   onPublish,
   onShowToast,
 }) => {
-  const [toolTab, setToolTab] = useState<'layers' | 'light' | 'text'>('layers');
+  const [project, setProject] = useState<StudioProject | null>(null);
+  const [cannotOpen, setCannotOpen] = useState(false);
+  const [toolTab, setToolTab] = useState<(typeof TOOL_TABS)[number]['id']>('tracks');
   const [playing, setPlaying] = useState(false);
-  const [positionSec, setPositionSec] = useState(0);
-  const [clipSec, setClipSec] = useState(durationSec ?? 0);
+  const [playhead, setPlayhead] = useState(0);
   const [caption, setCaption] = useState(initialCaption);
-  const [brightness, setBrightness] = useState(0);
-  const [contrast, setContrast] = useState(0);
-  const [overlayText, setOverlayText] = useState('');
-  const [overlayTextY, setOverlayTextY] = useState(50);
-  const [secondLayer, setSecondLayer] = useState<StudioEdits['secondLayer']>(undefined);
-  const [publishing, setPublishing] = useState(false);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [textId, setTextId] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [voice, setVoice] = useState<VoiceState | null>(null);
+  const [panel, setPanel] = useState<Panel | null>(null);
 
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const mainVideoRef = useRef<HTMLVideoElement>(null);
-  const layerVideoRef = useRef<HTMLVideoElement>(null);
+  const engineRef = useRef<StudioEngine | null>(null);
+  const projectRef = useRef<StudioProject | null>(null);
+  const untouchedRef = useRef<StudioProject | null>(null);
+  const dragBaseRef = useRef<StudioProject | null>(null);
+  const takeRef = useRef<VoiceTake | null>(null);
+  const finishTakeRef = useRef<() => void>(() => {});
+  const makingRef = useRef<AbortController | null>(null);
+  const finishedRef = useRef<{ project: StudioProject; video: FinishedVideo } | null>(null);
+
+  const apply = (next: StudioProject) => {
+    projectRef.current = next;
+    engineRef.current?.setProject(next);
+    setProject(next);
+  };
+  const edit = (change: (p: StudioProject) => StudioProject) => {
+    if (projectRef.current) apply(change(projectRef.current));
+  };
 
   useEffect(() => {
-    for (const v of [mainVideoRef.current, layerVideoRef.current]) {
-      if (!v) continue;
-      if (playing) v.play().catch(() => {});
-      else v.pause();
-    }
-  }, [playing, secondLayer]);
+    const engine = new StudioEngine(canvasRef.current!, stageRef.current!, {
+      onTime: setPlayhead,
+      onPlaying: (isPlaying) => {
+        setPlaying(isPlaying);
+        // A take ends with the clip, or when a call or another app interrupts it.
+        if (!isPlaying) finishTakeRef.current();
+      },
+    });
+    engineRef.current = engine;
+    let open = true;
+    (async () => {
+      try {
+        const opened = await engine.open(await (await fetch(videoUrl)).blob());
+        if (!open) return;
+        projectRef.current = opened;
+        untouchedRef.current = opened;
+        setProject(opened);
+      } catch {
+        if (open) setCannotOpen(true);
+      }
+    })();
+    return () => {
+      open = false;
+      takeRef.current?.discard();
+      takeRef.current = null;
+      makingRef.current?.abort();
+      engine.dispose();
+      engineRef.current = null;
+    };
+  }, [videoUrl]);
 
-  const handleAddLayer = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  // --- voiceover ---------------------------------------------------------------------------------
+
+  const startVoice = async () => {
+    const engine = engineRef.current;
+    if (!engine || !projectRef.current || voice) return;
+    playSoftTap();
+    engine.pause();
+    setExpandedId(null);
+    setVoice({ phase: 'starting', startSec: playhead });
+    const gone = () => engineRef.current !== engine;
+    try {
+      const take = await startVoiceover(engine, gone);
+      if (!take) return;
+      takeRef.current = take;
+      setVoice({ phase: 'recording', startSec: take.startSec });
+    } catch (err) {
+      if (gone()) return;
+      setVoice(null);
+      onShowToast(VOICE_PROBLEMS[err instanceof VoiceError ? err.problem : 'failed']);
+    }
+  };
+
+  const finishVoice = async () => {
+    const take = takeRef.current;
+    const engine = engineRef.current;
+    if (!take || !engine) return;
+    takeRef.current = null;
+    engine.pause();
+    setVoice({ phase: 'keeping', startSec: take.startSec });
+    try {
+      const { sourceId, sourceSec, skipSec } = await take.finish();
+      if (engineRef.current !== engine) return;
+      edit((p) =>
+        addTrack(p, {
+          id: newId('sound'),
+          kind: 'sound',
+          label: 'Voiceover',
+          sourceId,
+          sourceSec,
+          offset: skipSec,
+          start: take.startSec,
+          end: Math.min(mainTrack(p).end, take.startSec + sourceSec - skipSec),
+          hidden: false,
+          volume: 1,
+        })
+      );
+      engine.seek(take.startSec);
+    } catch {
+      if (engineRef.current !== engine) return;
+      onShowToast(VOICE_PROBLEMS.failed);
+    }
+    setVoice(null);
+  };
+  finishTakeRef.current = () => void finishVoice();
+
+  // --- tracks ------------------------------------------------------------------------------------
+
+  const addPicture = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const input = e.target;
     const file = input.files?.[0];
-    if (!file) return;
-    const check = await verifyMediaAuthenticity(file);
-    if (!check.ok) {
-      onShowToast(check.reason ?? "This file can't be shared.");
-    } else if (file.type.startsWith('video/')) {
-      const { durationSec: layerSec } = await readCapturedVideo(file);
-      const reason = videoLimitReason(file, layerSec);
-      if (reason) onShowToast(reason);
-      else setSecondLayer({ url: URL.createObjectURL(file), kind: 'video' });
-    } else {
-      setSecondLayer({ url: await downscaleImageTo720p(file), kind: 'photo' });
-    }
-    input.value = '';
-  };
-
-  const handleSaveClip = async () => {
-    playSoftTap();
+    const engine = engineRef.current;
+    if (!file || !engine) return;
+    engine.pause();
+    setAdding(true);
     try {
-      const blob = await (await fetch(videoUrl)).blob();
-      const a = document.createElement('a');
-      a.href = videoUrl;
-      a.download = `bits-${Date.now()}.${FILE_EXTENSION[blob.type.split(';')[0]] ?? 'mp4'}`;
-      a.click();
-      onShowToast('Saving your clip, without the edits');
+      const check = await verifyMediaAuthenticity(file);
+      if (!check.ok) {
+        onShowToast(check.reason ?? "This file can't be shared here.");
+        return;
+      }
+      const { sourceId, sourceSec } = await engine.addPicture(file);
+      const isPhoto = !Number.isFinite(sourceSec);
+      edit((p) => {
+        const main = mainTrack(p);
+        // At the playhead, unless that leaves hardly any room before the end.
+        const start = main.end - playhead < 1 ? main.start : playhead;
+        return addTrack(p, {
+          id: newId('overlay'),
+          kind: 'overlay',
+          label: isPhoto ? 'Photo' : 'Clip',
+          sourceId,
+          sourceSec,
+          offset: 0,
+          start,
+          end: Math.min(main.end, start + Math.min(sourceSec, NEW_LAYER_SEC)),
+          hidden: false,
+        });
+      });
+      if (!isPhoto) onShowToast('Added on top. It plays without its own sound.');
     } catch {
-      onShowToast('Could not save the clip');
+      if (engineRef.current === engine) onShowToast("This phone can't open that file.");
+    } finally {
+      setAdding(false);
+      input.value = '';
     }
   };
 
-  const handlePublishClick = async () => {
-    if (publishing) return;
-    playSoftTap();
-    setPublishing(true);
-    await onPublish({
-      caption: caption.trim(),
-      brightness,
-      contrast,
-      overlayText: overlayText.trim() || undefined,
-      overlayTextY,
-      secondLayer,
+  const addText = () => {
+    const id = newId('text');
+    edit((p) => {
+      const { start, end } = mainTrack(p);
+      const always = { hidden: false, sourceSec: Infinity, offset: 0 };
+      return addTrack(p, { ...always, id, kind: 'text', label: 'Text', start, end, text: '', textY: 50 });
     });
-    setPublishing(false);
+    setTextId(id);
   };
 
-  const filterCss = `brightness(${1 + brightness / 100}) contrast(${1 + contrast / 100})`;
+  /** Moves the preview to the text being changed, if it is not on screen there. */
+  const showText = (track: StudioTrack) => {
+    if (playhead < track.start || playhead >= track.end) engineRef.current?.seek(track.start);
+  };
+
+  const dragTrack = (id: string) => (mode: DragMode, toSec: number, isFirst: boolean) => {
+    const engine = engineRef.current;
+    if (!engine || !projectRef.current) return;
+    if (isFirst) {
+      engine.pause();
+      dragBaseRef.current = projectRef.current;
+    }
+    const base = dragBaseRef.current ?? projectRef.current;
+    const next = mode === 'move' ? moveTrack(base, id, toSec) : trimTrack(base, id, mode, toSec);
+    apply(next);
+    const track = next.tracks.find((t) => t.id === id)!;
+    engine.seek(mode === 'end' ? track.end - 0.001 : track.start);
+  };
+
+  const barFor = (p: StudioProject, track: StudioTrack) => ({
+    track,
+    label: track.kind === 'text' && track.text?.trim() ? `"${track.text.trim()}"` : track.label,
+    laneSec: laneSec(p),
+    playhead,
+    kept: mainTrack(p),
+    onDrag: dragTrack(track.id),
+  });
+
+  // --- the finished video ------------------------------------------------------------------------
+
+  /** Makes the video, or takes the one already made from exactly this edit. */
+  const makeVideo = async (purpose: Purpose): Promise<FinishedVideo | null> => {
+    const engine = engineRef.current;
+    const current = projectRef.current;
+    if (!engine || !current || makingRef.current) return null;
+    if (finishedRef.current?.project === current) return finishedRef.current.video;
+    const abort = new AbortController();
+    makingRef.current = abort;
+    setPanel({ kind: 'making', done: 0 });
+    try {
+      const video = await engine.make({
+        signal: abort.signal,
+        onProgress: (done) => setPanel((p) => (p?.kind === 'making' ? { kind: 'making', done } : p)),
+      });
+      finishedRef.current = { project: current, video };
+      return video;
+    } catch (err) {
+      const problem = err instanceof MakeError ? err.problem : 'failed';
+      setPanel(
+        problem === 'cancelled'
+          ? null
+          : {
+              kind: 'problem',
+              title: 'The video was not finished',
+              detail: MAKE_PROBLEMS[problem],
+              action: 'Try again',
+              next: purpose,
+            }
+      );
+      return null;
+    } finally {
+      makingRef.current = null;
+    }
+  };
+
+  const publish = async () => {
+    playSoftTap();
+    const video = await makeVideo('publish');
+    if (!video) return;
+    if (video.file.size > MAX_POST_BYTES) {
+      setPanel({
+        kind: 'problem',
+        title: 'This video is too long to post',
+        detail: 'Trim it a little and try again. You can also save it to your phone as it is.',
+        action: 'Save it',
+        next: 'save',
+      });
+      return;
+    }
+    setPanel({ kind: 'posting' });
+    const url = URL.createObjectURL(video.file);
+    const posted = await onPublish({
+      videoUrl: url,
+      posterUrl: video.posterUrl,
+      durationSec: video.durationSec,
+      caption: caption.trim(),
+    }).catch(() => false);
+    URL.revokeObjectURL(url);
+    if (!posted) {
+      setPanel({
+        kind: 'problem',
+        title: 'Your video was not posted',
+        detail: 'It is finished and still here, so trying again is quick.',
+        action: 'Try again',
+        next: 'publish',
+      });
+    }
+  };
+
+  const exportVideo = async () => {
+    playSoftTap();
+    const video = await makeVideo('save');
+    if (video) setPanel({ kind: 'ready', video });
+  };
+
+  const saveToPhone = async (video: FinishedVideo) => {
+    const result = await saveVideo(video.file);
+    if (result === 'cancelled') return;
+    setPanel(null);
+    if (result === 'saved') onShowToast('Saved to your phone');
+  };
+
+  const leave = () => {
+    playSoftTap();
+    const touched = project !== untouchedRef.current || caption !== initialCaption || voice !== null;
+    if (!project || !touched) {
+      onBack();
+      return;
+    }
+    engineRef.current?.pause();
+    setPanel({ kind: 'leaving' });
+  };
+
+  const main = project && mainTrack(project);
+  const recording = voice?.phase === 'recording';
+  const busy = voice !== null || adding;
+  const overlayCount = project?.tracks.filter((t) => t.kind === 'overlay').length ?? 0;
+  const texts = project?.tracks.filter((t) => t.kind === 'text') ?? [];
+  const activeText = texts.find((t) => t.id === textId) ?? texts[0];
 
   return (
     <motion.div
@@ -146,20 +411,16 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
         ref={fileInputRef}
         type="file"
         accept="video/*,image/*"
-        onChange={(e) => void handleAddLayer(e)}
+        aria-label="Photo or clip to put on top"
+        onChange={(e) => void addPicture(e)}
         className="hidden"
       />
 
-      {/* Top Studio Bar: Back | Save Clip | Publish */}
       <header className="shrink-0 px-3 pt-2.5 pb-2 flex items-center justify-between gap-1.5 safe-top border-b border-white/10">
         <motion.button
           type="button"
           whileTap={{ scale: 0.92 }}
-          disabled={publishing}
-          onClick={() => {
-            playSoftTap();
-            onBack();
-          }}
+          onClick={leave}
           className="h-8 px-2.5 rounded-full bg-white/10 text-white text-[13px] font-semibold flex items-center gap-0.5 cursor-pointer shrink-0"
         >
           <ChevronLeft className="w-4 h-4 -ml-0.5" />
@@ -170,128 +431,101 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
           <motion.button
             type="button"
             whileTap={{ scale: 0.92 }}
-            onClick={() => void handleSaveClip()}
-            className="h-8 px-2.5 rounded-full bg-white/12 text-white text-[12px] font-semibold flex items-center gap-1 cursor-pointer"
+            disabled={!project || busy}
+            onClick={() => void exportVideo()}
+            className="h-8 px-2.5 rounded-full bg-white/12 text-white text-[12px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-40"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>Save Clip</span>
+            <span>Export</span>
           </motion.button>
-
           <motion.button
             type="button"
             whileTap={{ scale: 0.92 }}
-            disabled={publishing}
-            onClick={() => void handlePublishClick()}
-            className="h-8 px-3.5 rounded-full bg-white text-[#141413] text-[12.5px] font-bold cursor-pointer"
+            disabled={!project || busy}
+            onClick={() => void publish()}
+            className="h-8 px-3.5 rounded-full bg-white text-[#141413] text-[12.5px] font-bold cursor-pointer disabled:opacity-40"
           >
-            {publishing ? 'Publishing…' : 'Publish'}
+            Publish
           </motion.button>
         </div>
       </header>
 
-      {/* Full-Page Live Video Preview */}
+      {/* Preview: the finished video, live */}
       <div className="relative flex-1 min-h-[210px] mx-3 mt-2.5 rounded-[22px] overflow-hidden bg-black border border-white/10">
-        <video
-          ref={mainVideoRef}
-          src={videoUrl}
-          poster={posterUrl || undefined}
-          muted
-          loop
-          playsInline
-          onLoadedMetadata={(e) => {
-            const d = e.currentTarget.duration;
-            if (Number.isFinite(d) && d > 0) setClipSec(d);
-          }}
-          onTimeUpdate={(e) => setPositionSec(e.currentTarget.currentTime)}
-          style={{ filter: filterCss }}
-          className="w-full h-full object-cover"
+        {/* The videos the picture is drawn from; they have to be on the page to keep running. */}
+        <div
+          ref={stageRef}
+          aria-hidden="true"
+          className="absolute inset-0 [&>video]:absolute [&>video]:inset-0 [&>video]:w-full [&>video]:h-full"
+        />
+        <canvas
+          ref={canvasRef}
+          width={2}
+          height={2}
+          role="img"
+          aria-label="Preview of your video"
+          className="absolute inset-0 w-full h-full object-contain bg-black"
         />
 
-        {/* Second layer (picture in picture) */}
-        <AnimatePresence>
-          {secondLayer && (
-            <motion.div
-              initial={{ opacity: 0, scale: 0.88 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.88 }}
-              className="absolute top-3 right-3 w-22 h-28 rounded-[14px] overflow-hidden border-2 border-white/85 shadow-lg bg-black"
-            >
-              {secondLayer.kind === 'video' ? (
-                <video
-                  ref={layerVideoRef}
-                  src={secondLayer.url}
-                  muted
-                  loop
-                  playsInline
-                  style={{ filter: filterCss }}
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <img
-                  src={secondLayer.url}
-                  alt="Second layer"
-                  style={{ filter: filterCss }}
-                  className="w-full h-full object-cover"
-                />
-              )}
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        {overlayText.trim() && (
-          <div
-            className="pointer-events-none absolute inset-x-4 flex justify-center"
-            style={{ top: `${overlayTextY}%`, transform: 'translateY(-50%)' }}
-          >
-            <span className="px-3 py-1 rounded-[12px] bg-black/58 backdrop-blur-md text-white font-display text-[16px] font-semibold text-center">
-              {overlayText.trim()}
-            </span>
+        {!project && (
+          <div className="absolute inset-0 bg-black flex items-center justify-center">
+            {posterUrl && (
+              <img src={posterUrl} alt="" className="absolute inset-0 w-full h-full object-contain opacity-50" />
+            )}
+            <p className="relative px-8 text-center text-[13px] text-white/80">
+              {cannotOpen ? "This phone can't open that clip. Go back and choose another one." : 'Opening your clip…'}
+            </p>
           </div>
         )}
 
-        {/* Preview transport */}
-        <div className="absolute bottom-2.5 inset-x-3 flex items-center justify-between gap-2">
-          <motion.button
-            type="button"
-            whileTap={{ scale: 0.9 }}
-            onClick={() => {
-              playSoftTap();
-              setPlaying((p) => !p);
-            }}
-            aria-label={playing ? 'Pause preview' : 'Play preview'}
-            className="h-8 px-3 rounded-full bg-black/65 backdrop-blur-md text-white text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer"
-          >
-            {playing ? <Pause className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current" />}
-            <span className="tabular-nums">
-              {formatAudioTime(Math.floor(positionSec))} / {formatAudioTime(clipSec)}
-            </span>
-          </motion.button>
+        {voice && (
+          <div className="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-[var(--warm-accent-dark)] text-[var(--warm-accent-dark-fg)] text-[11px] font-bold flex items-center gap-1.5 shadow-md">
+            <span className="w-2 h-2 rounded-full bg-current animate-pulse" />
+            {recording ? 'Recording your voice' : 'One moment…'}
+          </div>
+        )}
 
-          <input
-            type="text"
-            value={caption}
-            onChange={(e) => setCaption(e.target.value)}
-            placeholder="Caption (optional)..."
-            className="flex-1 max-w-[190px] h-8 px-3 rounded-full bg-black/55 backdrop-blur-md text-[16px] leading-none text-white placeholder:text-white/55 outline-none"
-          />
-        </div>
+        {project && main && (
+          <div className="absolute bottom-2.5 inset-x-3 flex items-center justify-between gap-2">
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.9 }}
+              disabled={busy}
+              onClick={() => {
+                playSoftTap();
+                if (playing) engineRef.current?.pause();
+                else void engineRef.current?.play();
+              }}
+              aria-label={playing ? 'Pause preview' : 'Play preview'}
+              className="h-8 px-3 rounded-full bg-black/65 backdrop-blur-md text-white text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer"
+            >
+              {playing ? <Pause className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current" />}
+              <span className="tabular-nums">
+                {formatClock(playhead - main.start)} / {formatClock(Math.round(finishedSec(project)))}
+              </span>
+            </motion.button>
+
+            <input
+              type="text"
+              value={caption}
+              onChange={(e) => setCaption(e.target.value)}
+              placeholder="Caption (optional)..."
+              className="flex-1 max-w-[190px] h-8 px-3 rounded-full bg-black/55 backdrop-blur-md text-[16px] leading-none text-white placeholder:text-white/55 outline-none"
+            />
+          </div>
+        )}
       </div>
 
-      {/* Bottom Studio Deck: Tool Tabs + Active Panel */}
+      {/* Deck: tool tabs and the active panel */}
       <div className="shrink-0 px-3 pt-2.5 pb-4 safe-bottom space-y-2.5 max-h-[54%] flex flex-col">
         <div className="grid grid-cols-3 p-1 rounded-[13px] bg-white/10 shrink-0">
-          {(
-            [
-              { id: 'layers', label: 'Layers', icon: Layers },
-              { id: 'light', label: 'Light', icon: SunMedium },
-              { id: 'text', label: 'Text', icon: Type },
-            ] as const
-          ).map(({ id, label, icon: Icon }) => {
+          {TOOL_TABS.map(({ id, label, icon: Icon }) => {
             const active = toolTab === id;
             return (
               <button
                 key={id}
                 type="button"
+                disabled={voice !== null}
                 onClick={() => {
                   playSoftTap();
                   setToolTab(id);
@@ -314,145 +548,196 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
           })}
         </div>
 
-        {/* PANEL 1: CLIP + ONE LAYER ON TOP */}
-        {toolTab === 'layers' && (
-          <div className="rounded-[20px] bg-white/[0.07] border border-white/10 p-4 space-y-3">
-            <div className="flex items-center gap-2">
-              <span className="w-8 text-[11px] text-white/60 tabular-nums">
-                {formatAudioTime(Math.floor(positionSec))}
+        {toolTab === 'tracks' && project && main && (
+          <div className="flex-1 min-h-0 flex flex-col gap-2 overflow-hidden">
+            <div className="flex items-center gap-2 px-1 shrink-0">
+              <span className="w-8 text-[10.5px] font-mono text-white/60 tabular-nums">
+                {Math.max(0, playhead - main.start).toFixed(1)}s
               </span>
               <input
                 type="range"
-                min={0}
-                max={Math.max(0.1, clipSec)}
-                step={0.1}
-                value={Math.min(positionSec, clipSec)}
-                aria-label="Position in the clip"
-                onChange={(e) => {
-                  const next = Number(e.target.value);
-                  setPositionSec(next);
-                  if (mainVideoRef.current) mainVideoRef.current.currentTime = next;
-                }}
+                min={main.start}
+                max={main.end}
+                step={0.05}
+                value={Math.min(Math.max(playhead, main.start), main.end)}
+                disabled={busy}
+                aria-label="Position in the video"
+                onChange={(e) => engineRef.current?.seek(Number(e.target.value))}
                 className="flex-1 accent-[var(--warm-accent-dark)] h-1.5 cursor-pointer"
               />
-              <span className="w-8 text-right text-[11px] text-white/60 tabular-nums">{formatAudioTime(clipSec)}</span>
+              <span className="text-[10.5px] font-mono text-white/45 tabular-nums">{finishedSec(project).toFixed(1)}s</span>
             </div>
 
-            <div className="flex items-center gap-2">
+            <p className="text-[10.5px] text-white/45 px-1 shrink-0">
+              {voice
+                ? 'The sound is off while you speak, so only your voice is recorded.'
+                : 'Drag the ends of a bar to trim, or the middle to move it. Tap a label like A1 for more.'}
+            </p>
+
+            <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar space-y-2 pr-0.5">
+              {project.tracks.map((track) => (
+                <TrackRow
+                  key={track.id}
+                  {...barFor(project, track)}
+                  locked={busy}
+                  code={trackCode(project, track)}
+                  expanded={expandedId === track.id}
+                  onToggleExpanded={() => {
+                    playSoftTap();
+                    setExpandedId(expandedId === track.id ? null : track.id);
+                  }}
+                  onToggleHidden={() => {
+                    playSoftTap();
+                    edit((p) => updateTrack(p, track.id, { hidden: !track.hidden }));
+                  }}
+                  onDuplicate={
+                    track.kind === 'overlay' && overlayCount >= MAX_OVERLAYS
+                      ? undefined
+                      : () => {
+                          playSoftTap();
+                          setExpandedId(null);
+                          edit((p) => duplicateTrack(p, track.id));
+                        }
+                  }
+                  onRemove={() => {
+                    playSoftTap();
+                    setExpandedId(null);
+                    edit((p) => removeTrack(p, track.id));
+                  }}
+                  onVolume={(volume) => edit((p) => updateTrack(p, track.id, { volume }))}
+                />
+              ))}
+              {recording && (
+                <div className="flex">
+                  <TrimBar
+                    {...barFor(project, {
+                      id: 'recording',
+                      kind: 'sound',
+                      label: 'Recording…',
+                      start: voice.startSec,
+                      end: Math.max(playhead, voice.startSec),
+                      hidden: false,
+                      sourceSec: Infinity,
+                      offset: 0,
+                    })}
+                    locked
+                    live
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 pt-1 shrink-0">
               <motion.button
                 type="button"
                 whileTap={{ scale: 0.96 }}
-                onClick={() => fileInputRef.current?.click()}
-                className="flex-1 h-10 rounded-full bg-white/14 text-white text-[12.5px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                disabled={adding || (voice !== null && !recording)}
+                onClick={() => (recording ? void finishVoice() : void startVoice())}
+                className={`flex-1 h-9 rounded-full text-[12px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${
+                  recording ? 'bg-[var(--warm-accent-dark)] text-[var(--warm-accent-dark-fg)]' : 'bg-white/14 text-white'
+                }`}
               >
-                <Upload className="w-3.5 h-3.5" />
-                <span>{secondLayer ? 'Replace the layer on top' : 'Add a photo or clip on top'}</span>
+                {recording ? (
+                  <>
+                    <Square className="w-3 h-3 fill-current" />
+                    Stop Voiceover ({Math.max(0, playhead - voice.startSec).toFixed(1)}s)
+                  </>
+                ) : (
+                  <>
+                    <Mic className="w-3.5 h-3.5" />
+                    Record Voiceover
+                  </>
+                )}
               </motion.button>
-              {secondLayer && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    playSoftTap();
-                    setSecondLayer(undefined);
-                  }}
-                  aria-label="Remove the layer on top"
-                  className="w-10 h-10 rounded-full bg-red-500/25 text-red-300 flex items-center justify-center cursor-pointer"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              )}
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.96 }}
+                disabled={busy || overlayCount >= MAX_OVERLAYS}
+                onClick={() => fileInputRef.current?.click()}
+                className="h-9 px-3.5 rounded-full bg-white/14 text-white text-[12px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-40"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{adding ? 'One moment…' : 'Photo or clip on top'}</span>
+              </motion.button>
             </div>
           </div>
         )}
 
-        {/* PANEL 2: BRIGHTNESS & CONTRAST */}
-        {toolTab === 'light' && (
-          <div className="rounded-[20px] bg-white/[0.07] border border-white/10 p-4 space-y-4">
-            <div className="flex items-center justify-between">
-              <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-white">
-                <Sliders className="w-3.5 h-3.5 text-[var(--warm-accent-dark)]" />
-                Brightness &amp; Contrast
-              </span>
-              {(brightness !== 0 || contrast !== 0) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    playSoftTap();
-                    setBrightness(0);
-                    setContrast(0);
-                  }}
-                  className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-[var(--warm-accent-dark)] cursor-pointer"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                  Reset
-                </button>
-              )}
-            </div>
-
-            {(
-              [
-                { label: 'Brightness', value: brightness, set: setBrightness },
-                { label: 'Contrast', value: contrast, set: setContrast },
-              ] as const
-            ).map(({ label, value, set }) => (
-              <div key={label} className="space-y-1.5">
-                <div className="flex justify-between text-[13px]">
-                  <span>{label}</span>
-                  <span className="font-mono text-white/65 tabular-nums">{value > 0 ? `+${value}` : value}</span>
-                </div>
-                <input
-                  type="range"
-                  min={-40}
-                  max={40}
-                  step={1}
-                  value={value}
-                  aria-label={label}
-                  onChange={(e) => set(Number(e.target.value))}
-                  className="w-full accent-white h-2 cursor-pointer"
-                />
-              </div>
-            ))}
-
-            <p className="text-[11px] text-white/45 pt-1 border-t border-white/10">
-              Nothing is uploaded until you publish.
-            </p>
-          </div>
+        {toolTab === 'light' && project && (
+          <LightPanel
+            brightness={project.brightness}
+            contrast={project.contrast}
+            onChange={(light) => edit((p) => ({ ...p, ...light }))}
+          />
         )}
 
-        {/* PANEL 3: TEXT */}
-        {toolTab === 'text' && (
-          <div className="rounded-[20px] bg-white/[0.07] border border-white/10 p-4 space-y-3">
-            <input
-              type="text"
-              value={overlayText}
-              aria-label="Text over your video"
-              onChange={(e) => setOverlayText(e.target.value)}
-              placeholder="Type text to appear over your video..."
-              maxLength={60}
-              className="w-full rounded-[14px] bg-white/10 px-3.5 py-2.5 text-[16px] text-white placeholder:text-white/40 outline-none"
-            />
-
-            <div className="space-y-1.5">
-              <div className="flex justify-between text-[12.5px]">
-                <span>Vertical position</span>
-                <span className="text-white/60">
-                  {overlayTextY < 36 ? 'Top' : overlayTextY > 64 ? 'Bottom' : 'Center'}
-                </span>
-              </div>
-              <input
-                type="range"
-                min={18}
-                max={82}
-                step={1}
-                value={overlayTextY}
-                aria-label="Vertical position"
-                onChange={(e) => setOverlayTextY(Number(e.target.value))}
-                className="w-full accent-white h-2 cursor-pointer"
-              />
-            </div>
-          </div>
+        {toolTab === 'text' && project && (
+          <TextPanel
+            texts={texts.map((track) => ({ track, code: trackCode(project, track) }))}
+            active={activeText}
+            timing={activeText && <TrimBar {...barFor(project, activeText)} />}
+            onSelect={(track) => {
+              setTextId(track.id);
+              showText(track);
+            }}
+            onChange={(track, patch) => {
+              edit((p) => updateTrack(p, track.id, patch));
+              showText(track);
+            }}
+            onAdd={addText}
+          />
         )}
       </div>
+
+      <AnimatePresence>
+        {panel?.kind === 'making' && project && (
+          <StudioPanel
+            key="making"
+            title="Making your video"
+            detail={`This takes as long as the video plays: about ${Math.ceil(finishedSec(project))} seconds. Keep bits open until it is done.`}
+            progress={panel.done}
+            buttons={[{ label: 'Cancel', onClick: () => makingRef.current?.abort() }]}
+          />
+        )}
+        {panel?.kind === 'posting' && <StudioPanel key="posting" title="Posting your video…" buttons={[]} />}
+        {panel?.kind === 'ready' && (
+          <StudioPanel
+            key="ready"
+            title="Your video is ready"
+            detail={usesShareSheet() ? 'Tap Save, then choose "Save Video" to keep it in Photos.' : undefined}
+            buttons={[
+              { label: 'Not now', onClick: () => setPanel(null) },
+              { label: 'Save', onClick: () => void saveToPhone(panel.video), primary: true },
+            ]}
+          />
+        )}
+        {panel?.kind === 'problem' && (
+          <StudioPanel
+            key="problem"
+            title={panel.title}
+            detail={panel.detail}
+            buttons={[
+              { label: 'Keep editing', onClick: () => setPanel(null) },
+              {
+                label: panel.action,
+                onClick: () => void (panel.next === 'publish' ? publish() : exportVideo()),
+                primary: true,
+              },
+            ]}
+          />
+        )}
+        {panel?.kind === 'leaving' && (
+          <StudioPanel
+            key="leaving"
+            title="Leave the studio?"
+            detail="Your edit will be lost."
+            buttons={[
+              { label: 'Leave', onClick: onBack },
+              { label: 'Keep editing', onClick: () => setPanel(null), primary: true },
+            ]}
+          />
+        )}
+      </AnimatePresence>
     </motion.div>
   );
 };

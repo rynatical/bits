@@ -31,7 +31,7 @@ import { NfcInviteView } from './components/NfcInviteView';
 import { ProfileView } from './components/ProfileView';
 import { PromptAnswerSheet } from './components/PromptAnswerSheet';
 import { SettingsSheet } from './components/SettingsSheet';
-import { StudioEdits, VideoStudioPage } from './components/VideoStudioPage';
+import { StudioPublishPayload, VideoStudioPage } from './components/VideoStudioPage';
 import { establishPqcSession } from './crypto/pqcClient';
 import {
   applyBitsThemeToRoot,
@@ -670,30 +670,28 @@ export function App() {
     }
   };
 
-  const handleStudioPublish = async (edits: StudioEdits): Promise<boolean> => {
+  const closeStudio = () => {
+    if (studioSession?.videoUrl.startsWith('blob:')) URL.revokeObjectURL(studioSession.videoUrl);
+    setStudioSession(null);
+  };
+
+  // The edits are already in the finished video, so no videoEdit goes along for the feed to add again.
+  const handleStudioPublish = async (finished: StudioPublishPayload): Promise<boolean> => {
     if (!studioSession) return false;
     try {
-      const [posterUp, videoUp, layerUp] = await Promise.all([
-        uploadLocalMediaIfNeeded(studioSession.posterUrl, 'photo'),
-        uploadLocalMediaIfNeeded(studioSession.videoUrl, 'video'),
-        uploadLocalMediaIfNeeded(edits.secondLayer?.url, edits.secondLayer?.kind ?? 'photo'),
+      const [posterUp, videoUp] = await Promise.all([
+        uploadLocalMediaIfNeeded(finished.posterUrl, 'photo'),
+        uploadLocalMediaIfNeeded(finished.videoUrl, 'video'),
       ]);
       const res = await bitsApi.createPost({
         type: studioSession.replyingTo ? 'video-reply' : 'video',
         mediaKey: posterUp.mediaKey,
         videoKey: videoUp.mediaKey,
-        durationSec: studioSession.durationSec,
-        caption: edits.caption || undefined,
-        videoEdit: {
-          brightness: edits.brightness,
-          contrast: edits.contrast,
-          overlayText: edits.overlayText,
-          overlayTextY: edits.overlayTextY,
-          secondLayerUrl: layerUp.mediaUrl,
-        },
+        durationSec: finished.durationSec,
+        caption: finished.caption || undefined,
         replyingToPostId: studioSession.replyingTo?.postId,
       });
-      setStudioSession(null);
+      closeStudio();
       showOwnNewPost(res.post, 'Posted video');
       return true;
     } catch (err: unknown) {
@@ -1568,9 +1566,8 @@ export function App() {
             <VideoStudioPage
               videoUrl={studioSession.videoUrl}
               posterUrl={studioSession.posterUrl}
-              durationSec={studioSession.durationSec}
               initialCaption={studioSession.caption}
-              onBack={() => setStudioSession(null)}
+              onBack={closeStudio}
               onPublish={handleStudioPublish}
               onShowToast={showToast}
             />
