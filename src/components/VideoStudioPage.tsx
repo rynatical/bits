@@ -922,8 +922,8 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
                 : [
                     failure?.message,
                     failure?.final
-                      ? 'It is finished, so you can save it to your phone.'
-                      : 'It is finished and still here, so trying again is quick.',
+                      ? 'Your video is finished, so you can save it to your phone.'
+                      : 'Your video is finished and still here, so trying again is quick.',
                   ]
                     .filter(Boolean)
                     .join(' ')

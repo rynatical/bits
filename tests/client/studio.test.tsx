@@ -555,7 +555,7 @@ describe('VideoStudioPage', () => {
     click('Publish');
     await screen.findByText('Your video was not posted');
     sending({ kind: 'failed', message: 'This post is gone.', final: true });
-    expect(screen.getByRole('alert')).toHaveTextContent('This post is gone.');
+    expect(screen.getByRole('alert')).toHaveTextContent('This post is gone. Your video is finished, so you can save it to your phone.');
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
     click('Save your video');
     expect(await screen.findByText('Your video is ready')).toBeInTheDocument();
