@@ -31,7 +31,7 @@ export const PictureTile: React.FC<TileProps> = ({ post: p, onOpen }) => {
         className="absolute inset-0 w-full h-full rounded-[20px] overflow-hidden bg-[var(--bg-secondary)] border border-[var(--separator)] cursor-pointer protected-media text-left"
       >
         {picture}
-        <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent" />
+        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/55 via-45% to-transparent to-75%" />
         {isVid && (
           <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-black/55 backdrop-blur-md text-white text-[10px] font-semibold inline-flex items-center gap-0.5">
             <Play className="w-2.5 h-2.5 fill-current" />
@@ -39,13 +39,14 @@ export const PictureTile: React.FC<TileProps> = ({ post: p, onOpen }) => {
           </span>
         )}
         <div className="absolute bottom-2 left-2.5 right-2.5">
-          <p className="text-[11px] font-medium text-white/80">{p.timestamp}</p>
+          <p className="text-[11px] font-medium text-white">{p.timestamp}</p>
           {p.caption && (
             <p className="text-[12px] text-white line-clamp-2 leading-snug mt-0.5">{p.caption}</p>
           )}
         </div>
       </motion.button>
-      {notice}
+      {/* Between the length of a video and the words */}
+      {notice && <div className="pointer-events-none absolute inset-x-0 top-7 bottom-14">{notice}</div>}
     </div>
   );
 };

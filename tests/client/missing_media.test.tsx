@@ -129,6 +129,18 @@ describe.each([
     expect([questions(), files.loads.length]).toEqual(before);
   });
 
+  it('of your own can only be saved once it is there', async () => {
+    const save = () => screen.queryByRole('button', { name: /Save/ });
+    server.offline = true;
+    render(card(post, { friendsMap: { kim: { ...KIM, isYou: true } } }));
+    await wait(500);
+    expect(save()).toBeNull();
+    worksAgain();
+    await online();
+    await wait(300);
+    expect(save()).toBeInTheDocument();
+  });
+
   it('only blames the phone when the file is there and still does not work', async () => {
     files.unusable.add(post.videoUrl ?? post.mediaUrl!);
     render(card(post));
