@@ -5,6 +5,7 @@ import type { CaptionWriter } from './captions.ts';
 import { circleWithSelf, countVisibleComments } from './comments.ts';
 import { areConnected, inTransaction } from './db.ts';
 import type { MediaStorageManager } from './storage.ts';
+import { refuseTooLong } from './textLimits.ts';
 import type { LiveEventBus } from './updates.ts';
 
 type MediaTable = 'posts' | 'comments' | 'prompt_responses' | 'prompt_visual_replies';
@@ -118,7 +119,8 @@ export function mountDeletionRoutes(app: Express, { db, storage, bus, captions, 
       res.status(400).json({ error: isTalk ? 'Send the new text' : 'Send the new caption' });
       return;
     }
-    const words: string | null = req.body[field].trim().slice(0, isTalk ? 1200 : 400) || null;
+    if (refuseTooLong(res, { [isTalk ? 'talk' : 'caption']: req.body[field] })) return;
+    const words: string | null = req.body[field].trim() || null;
     if (isTalk && !words && !post!.voice_memo_json) {
       res.status(400).json({ error: 'A Talk cannot be empty. You can delete it instead.' });
       return;

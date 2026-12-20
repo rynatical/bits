@@ -167,12 +167,10 @@ describe('Deleting and editing what you shared', () => {
       expect(cleared.body.post.mediaUrl).toBe(fixed.body.post.mediaUrl);
     });
 
-    it('does not mark a post as edited when nothing changed, and keeps the length limits', async () => {
+    it('does not mark a post as edited when nothing changed', async () => {
       const postId = await w.post(w.ana, { type: 'discussion', text: 'Same' });
       const same = await w.call(w.ana, 'patch', `/api/posts/${postId}`).send({ text: 'Same' }).expect(200);
       expect(same.body.post).not.toHaveProperty('editedAt');
-      const long = await w.call(w.ana, 'patch', `/api/posts/${postId}`).send({ text: 'x'.repeat(2000) }).expect(200);
-      expect(long.body.post.text).toHaveLength(1200);
     });
 
     it('does not let a Talk end up empty, unless a recording is left', async () => {

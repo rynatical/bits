@@ -1,0 +1,94 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readCapturedVideo } from '../../src/utils/mediaAuth.ts';
+
+/**
+ * A browser's video element as far as a cover needs it. Chrome says "loadeddata" before there is a
+ * picture to draw: until then a canvas stays see-through, and as a JPEG that is black.
+ */
+let video: HTMLVideoElement;
+let hasPicture: boolean;
+let pictureAfterSeeking: boolean;
+let seeks: number[];
+
+beforeEach(() => {
+  hasPicture = false;
+  pictureAfterSeeking = true;
+  seeks = [];
+  URL.createObjectURL = vi.fn(() => 'blob:clip');
+  URL.revokeObjectURL = vi.fn();
+  vi.spyOn(HTMLMediaElement.prototype, 'pause').mockReturnValue(undefined);
+  vi.spyOn(HTMLMediaElement.prototype, 'load').mockReturnValue(undefined);
+  const create = document.createElement.bind(document);
+  vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
+    const el = create(tag);
+    if (tag === 'video') {
+      video = el as HTMLVideoElement;
+      Object.defineProperties(video, {
+        duration: { value: 8.2 },
+        videoWidth: { value: 720 },
+        videoHeight: { value: 1280 },
+        currentTime: {
+          get: () => seeks.at(-1) ?? 0,
+          set: (at: number) => {
+            seeks.push(at);
+            queueMicrotask(() => {
+              hasPicture = pictureAfterSeeking;
+              video.dispatchEvent(new Event('seeked'));
+            });
+          },
+        },
+      });
+    }
+    if (tag === 'canvas') {
+      let drawn = false;
+      Object.assign(el, {
+        getContext: () => ({
+          drawImage: () => (drawn = hasPicture),
+          getImageData: () => ({ data: [90, 90, 90, drawn ? 255 : 0] }),
+        }),
+        toDataURL: () => `data:image/jpeg;base64,${btoa(`\xff\xd8${drawn ? 'a real picture' : 'all black'}\xff\xd9`)}`,
+      });
+    }
+    return el;
+  }) as never);
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+const read = () => {
+  const result = readCapturedVideo(new File(['x'], 'clip.mp4', { type: 'video/mp4' }));
+  video.dispatchEvent(new Event('loadeddata'));
+  return result;
+};
+const pictureIn = (url: string | undefined) => url && atob(url.split(',')[1]).match(/a real picture|all black/)?.[0];
+
+describe('the cover of an uploaded video', () => {
+  it('is a frame that was really there, never the black of an empty canvas', async () => {
+    const { posterUrl, durationSec } = await read();
+    expect(pictureIn(posterUrl)).toBe('a real picture');
+    expect(durationSec).toBe(8.2);
+  });
+
+  it('is the very first frame where the browser has it at once', async () => {
+    hasPicture = true;
+    expect(pictureIn((await read()).posterUrl)).toBe('a real picture');
+    expect(seeks).toEqual([]);
+  });
+
+  it('is left out when there is no frame at all', async () => {
+    pictureAfterSeeking = false;
+    const { posterUrl, durationSec } = await read();
+    expect(posterUrl).toBeUndefined();
+    expect(durationSec).toBe(8.2);
+  });
+
+  it('never keeps anybody waiting', async () => {
+    vi.useFakeTimers();
+    const reading = readCapturedVideo(new File(['x'], 'clip.mp4', { type: 'video/mp4' }));
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(await reading).toEqual({ posterUrl: undefined, durationSec: 8.2 });
+  });
+});

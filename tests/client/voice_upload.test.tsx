@@ -55,6 +55,21 @@ const until = (path: string) =>
   });
 const myVoice = { kind: 'audio', mimeType: 'audio/mp4', dataBase64: btoa('my voice') };
 
+describe('the promise of a caption under a voice post', () => {
+  it.each([true, false])('is only made where the server can write one (it can: %s)', async (writesCaptions) => {
+    cleanup();
+    server.instead['/healthz'] = { status: 200, body: { version: '1', firstAccount: false, writesCaptions } };
+    render(<App />);
+    await wait(3000);
+    await tap('Share a new Bit');
+    await tap(/Record Voice Memo/);
+    mic.advance(4000);
+    await tap(/Tap to stop/);
+    expect(screen.getByRole('button', { name: 'Remove voice memo' })).toBeInTheDocument();
+    expect(screen.queryAllByText('A caption is added after you post.')).toHaveLength(writesCaptions ? 1 : 0);
+  });
+});
+
 describe('the sound itself goes to the server', () => {
   it('with a voice post', async () => {
     await tap('Share a new Bit');

@@ -64,6 +64,52 @@ describe('Signup is invite-only', () => {
     expect(srv.db.prepare('SELECT COUNT(*) AS c FROM users').get()).toEqual({ c: 2 });
   });
 
+  it('says in plain words why an invite does not work, wherever it is used', async () => {
+    const expired = await inviteFrom(ryan);
+    srv.db.prepare('UPDATE nfc_invites SET expires_at = 1 WHERE code = ?').run(expired);
+    const usedUp = await inviteFrom(ryan);
+    srv.db.prepare('UPDATE nfc_invites SET uses = max_uses WHERE code = ?').run(usedUp);
+    const because = {
+      [expired]: 'This invite has expired. Ask your friend for a new one.',
+      [usedUp]: 'This invite has been used as often as it can be. Ask your friend for a new one.',
+      'made-up': "This invite doesn't work. Check the link, or ask your friend for a new one.",
+    };
+    for (const [code, error] of Object.entries(because)) {
+      const seen = await request(srv.app).get(`/api/nfc/invites/${code}`).expect(404);
+      const accepted = await request(srv.app).post(`/api/nfc/invites/${code}/accept`).set('Cookie', maya).expect(404);
+      const joined = await signup('stranger', { inviteCode: code }).expect(403);
+      const told = await request(srv.app).post('/api/waitlist').send({ appleIdEmail: 'a@example.com', inviteCode: code }).expect(404);
+      expect([seen, accepted, joined, told].map((res) => res.body)).toEqual(Array(4).fill({ error }));
+    }
+    const own = await request(srv.app).post(`/api/nfc/invites/${await inviteFrom(ryan)}/accept`).set('Cookie', ryan).expect(404);
+    expect(own.body.error).toBe('This is your own invite. Let a friend open it.');
+    expect((await signup('stranger').expect(403)).body.error).toBe(
+      'bits is invite-only. Ask a friend who is already here for an invite.'
+    );
+    const email = await request(srv.app).post('/api/waitlist').send({ appleIdEmail: 'nobody' }).expect(400);
+    expect(email.body.error).toBe("That doesn't look like an email address.");
+  });
+
+  it('brings nobody back with an invite from before the friendship ended, and does not say why', async () => {
+    const old = await inviteFrom(ryan);
+    await request(srv.app).post(`/api/nfc/invites/${old}/accept`).set('Cookie', maya).expect(200);
+    const [friend] = (await request(srv.app).get('/api/circle').set('Cookie', ryan).expect(200)).body.friends;
+    await request(srv.app).delete(`/api/circle/${friend.id}`).set('Cookie', ryan).expect(200);
+    const res = await request(srv.app).post(`/api/nfc/invites/${old}/accept`).set('Cookie', maya).expect(404);
+    expect(res.body.error).toBe("This invite doesn't work. Check the link, or ask your friend for a new one.");
+  });
+
+  it('tells the person who invited in plain words', async () => {
+    await signup('eve', { displayName: 'Eve', inviteCode: await inviteFrom(ryan) }).expect(201);
+    const claim = await joinWaitlist({ inviteCode: await inviteFrom(ryan) });
+    await signup('alex', { displayName: 'Alex', waitlistClaimToken: claim }).expect(201);
+    const { notifications } = (await request(srv.app).get('/api/notifications').set('Cookie', ryan).expect(200)).body;
+    expect(notifications.map((n: { body: string }) => n.body).sort()).toEqual([
+      'Alex is in your circle now',
+      'Eve is in your circle now',
+    ]);
+  });
+
   it('tells the app when a new server still waits for its first account, and only then', async () => {
     const fresh = createBitsServer({ dataDir: path.join(tmpDir, 'fresh'), pushOffline: true });
     try {

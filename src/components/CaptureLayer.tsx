@@ -45,18 +45,27 @@ export const CaptureNote: React.FC<{ children: React.ReactNode }> = ({ children 
 export const overPictureButton =
   'h-12 px-4 rounded-full bg-black/45 backdrop-blur-md border border-white/18 text-white text-[13.5px] font-semibold flex items-center justify-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50';
 
-export const PostButton: React.FC<{ busy: boolean; label: string; busyLabel: string; onClick: () => void }> = ({
+export const PostButton: React.FC<{
+  busy: boolean;
+  disabled?: boolean;
+  label: string;
+  busyLabel: string;
+  onClick: () => void;
+}> = ({
   busy,
+  disabled = false,
   label,
   busyLabel,
   onClick,
 }) => (
   <motion.button
     type="button"
-    disabled={busy}
+    disabled={busy || disabled}
     whileTap={{ scale: 0.96 }}
     onClick={onClick}
-    className="flex-1 h-12 rounded-full bg-[var(--warm-accent-dark)] text-[var(--warm-accent-dark-fg)] text-[15px] font-bold cursor-pointer disabled:opacity-80"
+    className={`flex-1 h-12 rounded-full bg-[var(--warm-accent-dark)] text-[var(--warm-accent-dark-fg)] text-[15px] font-bold cursor-pointer ${
+      disabled ? 'opacity-50' : 'disabled:opacity-80'
+    }`}
   >
     {busy ? busyLabel : label}
   </motion.button>

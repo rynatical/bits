@@ -19,6 +19,10 @@ interface AutoplayGifProps {
 export const AutoplayGif: React.FC<AutoplayGifProps> = ({ gif, className = '' }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
+  // The address that did not load, so another GIF in the same place starts afresh
+  const [failed, setFailed] = useState<string[]>([]);
+  const source = [gif.mp4Url, gif.webpUrl].find((url) => url && !failed.includes(url));
+  const giveUpOn = (url: string) => setFailed((urls) => [...urls, url]);
 
   useEffect(() => {
     const vid = videoRef.current;
@@ -64,7 +68,11 @@ export const AutoplayGif: React.FC<AutoplayGifProps> = ({ gif, className = '' })
       style={{ aspectRatio }}
       className={`relative overflow-hidden rounded-[16px] bg-[var(--bg-secondary)] border border-[var(--separator)] select-none ${className}`}
     >
-      {gif.mp4Url ? (
+      {!source ? (
+        <p className="absolute inset-0 flex items-center justify-center p-2 text-center text-[12.5px] leading-snug text-[var(--label-secondary)]">
+          This GIF doesn&apos;t load
+        </p>
+      ) : source === gif.mp4Url ? (
         <video
           ref={videoRef}
           src={gif.mp4Url}
@@ -76,15 +84,17 @@ export const AutoplayGif: React.FC<AutoplayGifProps> = ({ gif, className = '' })
           disablePictureInPicture
           controls={false}
           aria-label={gif.title}
+          onError={() => giveUpOn(source)}
           className="w-full h-full object-cover pointer-events-none"
         />
       ) : (
         <img
-          src={gif.webpUrl}
+          src={source}
           alt={gif.title}
           loading="lazy"
           decoding="async"
           draggable={false}
+          onError={() => giveUpOn(source)}
           className="w-full h-full object-cover pointer-events-none"
         />
       )}
@@ -113,6 +123,7 @@ export const GifKeyboardDrawer: React.FC<GifKeyboardDrawerProps> = ({ onSelectGi
   const [items, setItems] = useState<CommentGif[]>([]);
   const [loading, setLoading] = useState(true);
   const [problem, setProblem] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const provider = gifProvider();
   // Answers are kept only while this drawer is open
   const answersRef = useRef(new Map<string, Promise<CommentGif[]>>());
@@ -140,7 +151,7 @@ export const GifKeyboardDrawer: React.FC<GifKeyboardDrawerProps> = ({ onSelectGi
           setProblem(
             err instanceof GifBusyError
               ? 'GIFs are busy right now. Try again later.'
-              : "Couldn't load GIFs. Try again in a moment."
+              : "Couldn't load GIFs."
           );
         }
       } finally {
@@ -152,7 +163,7 @@ export const GifKeyboardDrawer: React.FC<GifKeyboardDrawerProps> = ({ onSelectGi
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [search]);
+  }, [search, attempt]);
 
   return (
     <motion.div
@@ -223,8 +234,20 @@ export const GifKeyboardDrawer: React.FC<GifKeyboardDrawerProps> = ({ onSelectGi
             <span>Loading GIFs…</span>
           </div>
         ) : problem || items.length === 0 ? (
-          <div className="h-full flex items-center justify-center text-[var(--label-tertiary)] text-[12px]">
+          <div className="h-full flex flex-col items-center justify-center gap-2.5 text-[var(--label-secondary)] text-[13px]">
             {problem ?? 'No GIFs found.'}
+            {problem && (
+              <button
+                type="button"
+                onClick={() => {
+                  playSoftTap();
+                  setAttempt((n) => n + 1);
+                }}
+                className="tap-area h-9 px-5 rounded-full bg-[var(--bg-secondary)] text-[13px] font-semibold text-[var(--label-primary)] cursor-pointer"
+              >
+                Try again
+              </button>
+            )}
           </div>
         ) : (
           <div className="grid grid-cols-2 gap-2">

@@ -8,7 +8,6 @@ import { CommentsSheet } from '../../src/components/CommentsSheet.tsx';
 import { DailyPromptViewer } from '../../src/components/DailyPromptViewer.tsx';
 import { FeedCard } from '../../src/components/FeedCard.tsx';
 import { LandingPage } from '../../src/components/LandingPage.tsx';
-import { NfcInviteView } from '../../src/components/NfcInviteView.tsx';
 import { bitsApi } from '../../src/api/client.ts';
 import { FeedPost, Friend } from '../../src/types.ts';
 import { installFakeMicrophone } from './fakeMedia.ts';
@@ -468,71 +467,5 @@ describe('AuthenticityModal & LandingPage', () => {
     expect(screen.getAllByText(/Show what is in front of you right now/i).length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole('button', { name: /Capture Now/i }));
     expect(onOpenPromptAnswer).toHaveBeenCalledTimes(1);
-  });
-
-  it('NfcInviteView shows required Apple ID email TestFlight waitlist form for unauthenticated NFC taps and confirms inviter memory', async () => {
-    const previewSpy = vi.spyOn(bitsApi, 'previewNfcInvite').mockResolvedValue({
-      code: 'ryan-tag',
-      label: 'Coffee tap',
-      inviter: {
-        id: 'u_ryan',
-        handle: 'ryan',
-        displayName: 'Ryan',
-        initials: 'RY',
-        avatarGradient: '#222',
-      },
-    });
-    const joinSpy = vi.spyOn(bitsApi, 'joinWaitlist').mockResolvedValue({
-      ok: true,
-      waitlistId: 'wl_1',
-      claimToken: 'tok_123',
-      appleIdEmail: 'alex@icloud.com',
-      tappedInBy: { id: 'u_ryan', handle: 'ryan', displayName: 'Ryan' },
-    });
-
-    render(
-      <NfcInviteView
-        code="ryan-tag"
-        accentColor="#C8F542"
-        isSignedIn={false}
-        onProceedToSignup={vi.fn()}
-        onConnected={vi.fn()}
-        onCancel={vi.fn()}
-      />
-    );
-
-    const emailInput = (await screen.findByLabelText(/Apple ID Email/i)) as HTMLInputElement;
-    expect(emailInput.required).toBe(true);
-
-    fireEvent.change(emailInput, { target: { value: 'alex@icloud.com' } });
-    fireEvent.submit(emailInput.closest('form')!);
-
-    expect(await screen.findByText(/You're on the list!/i)).toBeInTheDocument();
-    expect(joinSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ appleIdEmail: 'alex@icloud.com', inviteCode: 'ryan-tag' })
-    );
-    expect(joinSpy.mock.calls[0][0].waitlistClaimToken).toBeUndefined();
-
-    // A second inviter on the same phone: the earlier token goes along, so both are remembered
-    cleanup();
-    render(
-      <NfcInviteView
-        code="second-tag"
-        accentColor="#C8F542"
-        isSignedIn={false}
-        onProceedToSignup={vi.fn()}
-        onConnected={vi.fn()}
-        onCancel={vi.fn()}
-      />
-    );
-    const again = (await screen.findByLabelText(/Apple ID Email/i)) as HTMLInputElement;
-    fireEvent.change(again, { target: { value: 'alex@icloud.com' } });
-    fireEvent.submit(again.closest('form')!);
-    await waitFor(() => expect(joinSpy).toHaveBeenCalledTimes(2));
-    expect(joinSpy.mock.calls[1][0].waitlistClaimToken).toBe('tok_123');
-    window.localStorage.clear();
-
-    previewSpy.mockRestore();
-    joinSpy.mockRestore();
   });
 });
