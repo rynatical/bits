@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Download, Pencil, Trash2 } from 'lucide-react';
 import { bitsApi } from '../api/client';
-import { FeedPost } from '../types';
+import { FeedPost, SentPost } from '../types';
 import { useSaveToPhone } from '../utils/useSaveToPhone';
 import { EditPostSheet } from './EditPostSheet';
 import { alreadyGoneIsFine, ItemMenu, MenuAction } from './ItemMenu';
@@ -10,7 +10,7 @@ interface PostMenuProps {
   post: FeedPost;
   onClose: () => void;
   /** The post as the server has it now. It comes without loaded comments: keep the ones on screen. */
-  onEdited: (post: FeedPost) => void;
+  onEdited: (post: SentPost) => void;
   onDeleted: (postId: string) => void;
   onShowToast: (message: string) => void;
 }

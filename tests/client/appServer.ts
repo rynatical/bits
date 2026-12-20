@@ -14,7 +14,7 @@ export const person = (id: string, name: string) => ({
   role: 'member',
 });
 
-export const talk = (id: string, text: string, over: Partial<FeedPost> = {}): FeedPost => ({
+export const talk = (id: string, text: string, over: Partial<FeedPost> = {}) => ({
   id,
   authorId: 'kim',
   type: 'discussion',
@@ -22,9 +22,8 @@ export const talk = (id: string, text: string, over: Partial<FeedPost> = {}): Fe
   timestamp: 'now',
   createdAt: Number(id.slice(1)),
   commentCount: 0,
-  replies: [],
   ...over,
-});
+}) as FeedPost;
 
 interface Answer {
   status: number;

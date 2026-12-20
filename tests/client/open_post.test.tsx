@@ -7,16 +7,9 @@ import { App } from '../../src/App.tsx';
 import { FeedPost } from '../../src/types.ts';
 import { happens, installServer, server, talk, wait as waitFor } from './appServer.ts';
 
-const post = (id: string, over: Partial<FeedPost>): FeedPost => ({
-  id,
-  authorId: 'kim',
-  type: 'photo',
-  timestamp: 'now',
-  createdAt: 1000,
-  commentCount: 0,
-  replies: [],
-  ...over,
-});
+/** As the server sends it: without `replies`, because comments load when they are opened. */
+const post = (id: string, over: Partial<FeedPost>) =>
+  ({ id, authorId: 'kim', type: 'photo', timestamp: 'now', createdAt: 1000, commentCount: 0, ...over }) as FeedPost;
 
 const PHOTO = post('photo', { mediaUrl: '/media/photo.jpg', caption: 'Lighthouse at dusk', commentCount: 1 });
 const CLIP = post('clip', { type: 'video', mediaUrl: '/media/clip.jpg', videoUrl: '/media/clip.mp4', caption: 'Waves' });
@@ -107,6 +100,32 @@ describe('tapping a picture in a profile', () => {
 
     await tap(button('1 comment', top()));
     expect(screen.getByText('Taken from the pier')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['photo', /Lighthouse at dusk/, 'bits'],
+    ['video', /Waves/, 'bits'],
+    ['Talk', /Open: Who is in for Friday/, 'talk'],
+    ['voice message', /Open: Voice memo/, 'talk'],
+  ])('stays open, with its comments, for longer than the labels need to change (%s)', async (_kind, name, tab) => {
+    await openKim();
+    if (tab === 'talk') await tap(button(/^Talk/, top()));
+    await tap(button(name, top()));
+    await wait(35_000);
+    expect(pushed()).toHaveLength(2);
+    await tap(button(/comment/i, top()));
+    expect(screen.getByPlaceholderText(/Add a comment/i)).toBeInTheDocument();
+    await wait(35_000);
+    expect(screen.getByPlaceholderText(/Add a comment/i)).toBeInTheDocument();
+  });
+
+  it('opens the comments of a post that could only be shown from the phone', async () => {
+    await openKim();
+    server.offline = true;
+    await tap(button(/Lighthouse at dusk/, top()));
+    await tap(button('1 comment', top()));
+    expect(screen.getByText(/No connection/)).toBeInTheDocument();
+    expect(pushed()).toHaveLength(2);
   });
 
   it('goes back to the same place in the profile', async () => {

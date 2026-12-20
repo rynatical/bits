@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { bitsApi } from '../api/client';
 import { FeedPost } from '../types';
+import { withoutComments } from './sentPost';
 
 /** One person's posts for their profile, newest first, with the real totals. */
 export function useAuthorPosts(authorId: string) {
@@ -17,7 +18,8 @@ export function useAuthorPosts(authorId: string) {
       try {
         const page = await bitsApi.getPostsBy(authorId, from);
         if (latest.current !== authorId) return;
-        setPosts((prev) => (from === null ? page.posts : [...prev, ...page.posts]));
+        const loaded = page.posts.map(withoutComments);
+        setPosts((prev) => (from === null ? loaded : [...prev, ...loaded]));
         setCounts(page.counts);
         setCursor(page.hasMore ? page.nextCursor : null);
         setStatus('ready');
@@ -44,7 +46,7 @@ export function useAuthorPosts(authorId: string) {
     if (latest.current !== authorId) return;
     const oldest = Math.min(...page.posts.map((p) => p.createdAt ?? 0));
     const older = page.hasMore ? posts.filter((p) => (p.createdAt ?? 0) < oldest) : [];
-    setPosts([...page.posts, ...older]);
+    setPosts([...page.posts.map(withoutComments), ...older]);
     setCounts(page.counts);
     if (older.length === 0) setCursor(page.hasMore ? page.nextCursor : null);
     setStatus('ready');
