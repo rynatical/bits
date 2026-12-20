@@ -227,7 +227,7 @@ export const NfcInviteView: React.FC<NfcInviteViewProps> = ({
             </div>
 
             <p className="text-[12.5px] leading-relaxed text-[var(--label-secondary)]">
-              Mutual close friends only — once connected, you can see each other&apos;s daily bits.
+              Mutual close friends only. Once connected, you can see each other&apos;s daily bits.
             </p>
 
             <motion.button
@@ -326,7 +326,7 @@ export const NfcInviteView: React.FC<NfcInviteViewProps> = ({
                       playSoftTap();
                       setDeviceType(d.id);
                     }}
-                    className={`py-1.5 rounded-[10px] text-[12px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                    className={`tap-area py-1.5 rounded-[10px] text-[12px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
                       deviceType === d.id
                         ? 'bg-[var(--bg-card)] text-[var(--label-primary)] shadow-2xs'
                         : 'text-[var(--label-secondary)]'
@@ -366,7 +366,7 @@ export const NfcInviteView: React.FC<NfcInviteViewProps> = ({
                     inviterHandle: inviter.handle,
                   });
                 }}
-                className="text-[12.5px] font-semibold text-[var(--label-secondary)] hover:text-[var(--label-primary)] cursor-pointer"
+                className="tap-area text-[12.5px] font-semibold text-[var(--label-secondary)] hover:text-[var(--label-primary)] cursor-pointer"
               >
                 Already in the beta? Create Account or Sign In →
               </button>
@@ -378,7 +378,7 @@ export const NfcInviteView: React.FC<NfcInviteViewProps> = ({
       <button
         type="button"
         onClick={onCancel}
-        className="text-[13px] font-semibold text-[var(--label-secondary)] cursor-pointer"
+        className="tap-area text-[13px] font-semibold text-[var(--label-secondary)] cursor-pointer"
       >
         Not now
       </button>

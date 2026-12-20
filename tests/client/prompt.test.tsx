@@ -65,6 +65,11 @@ describe('Daily Prompt: ten minutes to answer, no late answers', () => {
     expect(onOpenPromptAnswer).toHaveBeenCalledTimes(1);
   });
 
+  it('shows the whole question above an answer', () => {
+    renderViewer({ minutesLeft: -1 });
+    expect(screen.getByText('What is in front of you?').className).not.toMatch(/truncate|line-clamp|nowrap/);
+  });
+
   it('lets someone who missed it look and reply, but not answer', () => {
     const { onOpenVisualReply } = renderViewer({ minutesLeft: -1 });
 

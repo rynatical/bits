@@ -94,7 +94,7 @@ const PromptCountdownPill: React.FC<{
       whileTap={{ scale: 0.93 }}
       onClick={onOpen}
       aria-label="Open Daily Prompt"
-      className={`pointer-events-auto h-9 px-3 rounded-full backdrop-blur-xl border flex items-center gap-1.5 text-[12px] font-bold cursor-pointer transition-colors shadow-2xs ${
+      className={`tap-area pointer-events-auto h-9 px-3 rounded-full backdrop-blur-xl border flex items-center gap-1.5 text-[12px] font-bold cursor-pointer transition-colors shadow-2xs ${
         hasUserAnswered
           ? currentSlideIsDarkMedia
             ? 'bg-black/48 border-white/20 text-[#4ade80]'
@@ -466,7 +466,7 @@ export function App() {
           if (happened.has('prompt.triggered')) {
             await loadPrompt();
             showToast('Daily Prompt · 10 minutes to answer');
-          }
+          } else if (happened.has('prompt.answers')) await loadPrompt();
         }
         // Only now: after a failed request the same events are handled again
         liveCursorRef.current = { bootId: res.bootId, seq: res.seq, version: res.version };
@@ -871,7 +871,7 @@ export function App() {
           videoKey: videoUp.mediaKey,
           durationSec: payload.durationSec && Math.max(1, Math.round(payload.durationSec)),
         });
-        setDailyPrompt((prev) => prev && { ...prev, responses: [res.response, ...prev.responses] });
+        setDailyPrompt((prev) => prev && { ...prev, responses: [res.response, ...prev.responses.filter((r) => r.id !== res.response.id)] });
         setPromptViewerIndex(0);
         showToast('Moment posted · Not added to your profile');
       } else {
@@ -886,7 +886,7 @@ export function App() {
             prev && {
               ...prev,
               responses: prev.responses.map((r) =>
-                r.id === targetId ? { ...r, visualReplies: [...r.visualReplies, res.reply] } : r
+                r.id === targetId ? { ...r, visualReplies: [...r.visualReplies.filter((v) => v.id !== res.reply.id), res.reply] } : r
               ),
             }
         );
@@ -1125,8 +1125,8 @@ export function App() {
                     playSoftTap();
                     snapToSlide(0);
                   }}
-                  aria-label="bits — scroll to top"
-                  className={`pointer-events-auto h-9 pl-3.5 pr-3 rounded-full backdrop-blur-xl border flex items-center gap-2 cursor-pointer transition-colors ${
+                  aria-label="bits, scroll to top"
+                  className={`tap-area pointer-events-auto h-9 pl-3.5 pr-3 rounded-full backdrop-blur-xl border flex items-center gap-2 cursor-pointer transition-colors ${
                     currentSlideIsDarkMedia
                       ? 'bg-black/42 border-white/15 text-white'
                       : 'bg-[var(--bg-card)]/84 border-[var(--separator)] text-[var(--label-primary)] shadow-2xs'
@@ -1167,7 +1167,7 @@ export function App() {
                       setComposeContext({ mode: 'discussion' });
                     }}
                     aria-label="Share a new Bit"
-                    className={`w-9 h-9 rounded-full flex items-center justify-center shadow-sm cursor-pointer ${
+                    className={`tap-area w-9 h-9 rounded-full flex items-center justify-center shadow-sm cursor-pointer ${
                       currentSlideIsDarkMedia
                         ? 'bg-white text-[#0a0a0a]'
                         : 'bg-[var(--accent)] text-[var(--accent-fg)]'

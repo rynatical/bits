@@ -180,7 +180,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
               {copiedCode ? (
                 <>
                   <Check className="w-4 h-4 text-[var(--warm-accent)]" />
-                  <span>Copied — paste into your Notes app</span>
+                  <span>Copied. Paste it into your Notes app</span>
                 </>
               ) : (
                 <>
@@ -232,7 +232,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             <button
               type="button"
               onClick={onBackToLanding}
-              className="h-9 px-3 rounded-full bg-[var(--bg-secondary)] text-[13px] font-semibold flex items-center gap-1 cursor-pointer"
+              className="tap-area h-9 px-3 rounded-full bg-[var(--bg-secondary)] text-[13px] font-semibold flex items-center gap-1 cursor-pointer"
             >
               <ArrowLeft className="w-4 h-4" />
               <span>Install Guide</span>
@@ -283,7 +283,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 setMode(tab.id);
                 setError(null);
               }}
-              className={`py-1.5 rounded-[10px] text-[12.5px] font-semibold cursor-pointer transition-colors ${
+              className={`tap-area py-1.5 rounded-[10px] text-[12.5px] font-semibold cursor-pointer transition-colors ${
                 mode === tab.id
                   ? 'bg-[var(--bg-card)] text-[var(--label-primary)] shadow-2xs'
                   : 'text-[var(--label-secondary)]'

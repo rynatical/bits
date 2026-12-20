@@ -121,8 +121,8 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
   onOpenVisualReply,
   onShowToast,
 }) => {
-  const [index, setIndex] = useState(
-    Math.min(Math.max(initialIndex, 0), Math.max(prompt.responses.length - 1, 0))
+  const [shownId, setShownId] = useState(
+    hasUserAnswered || expiresAt <= Date.now() ? prompt.responses[initialIndex]?.id : undefined
   );
   const [direction, setDirection] = useState(0);
   const [videoProgress, setVideoProgress] = useState(0);
@@ -145,11 +145,14 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
   const windowOpen = secondsRemaining > 0;
   const isLocked = windowOpen && !hasUserAnswered;
   const missedIt = !windowOpen && !hasUserAnswered;
+  // By id, not by place: a friend's new answer comes in front of the one being looked at
+  const index = Math.max(prompt.responses.findIndex((r) => r.id === shownId), 0);
   const current = prompt.responses[index];
   const author = current ? friendsMap[current.authorId] : undefined;
 
   useEffect(() => {
     setInspectingVisualReply(null);
+    if (!isLocked) setShownId(current?.id);
   }, [current?.id, isLocked]);
 
   // Fixes C-P2-2: NEVER deadlock returning null when responses is empty (fresh server / newly triggered prompt!)
@@ -159,7 +162,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
     if (isLocked) return;
     if (nextIndex < 0 || nextIndex >= prompt.responses.length) return;
     setDirection(nextIndex > index ? 1 : -1);
-    setIndex(nextIndex);
+    setShownId(prompt.responses[nextIndex].id);
     playSoftTap();
   };
 
@@ -195,7 +198,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
                 type="button"
                 onClick={() => goTo(i)}
                 aria-label={`View answer ${i + 1}`}
-                className="h-[3px] flex-1 rounded-full bg-white/25 overflow-hidden cursor-pointer"
+                className="relative after:absolute after:-inset-y-3 after:inset-x-0 h-[3px] flex-1 rounded-full bg-white/25 cursor-pointer"
               >
                 <motion.div
                   className="h-full bg-white rounded-full"
@@ -255,7 +258,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
                   <span className="text-[12.5px] font-semibold text-white/80">Daily Prompt</span>
                 )}
               </div>
-              <p className="text-[12px] text-white/85 truncate mt-0.5">{prompt.question}</p>
+              <p className="text-[12px] text-white/85 mt-0.5">{prompt.question}</p>
             </div>
           </div>
 
@@ -266,7 +269,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
                 whileTap={{ scale: 0.9 }}
                 onClick={handleSaveTap}
                 aria-label="Save a copy"
-                className="w-8 h-8 rounded-full bg-white/15 backdrop-blur-md text-white flex items-center justify-center cursor-pointer"
+                className="tap-area w-8 h-8 rounded-full bg-white/15 backdrop-blur-md text-white flex items-center justify-center cursor-pointer"
               >
                 <Download className="w-4 h-4" />
               </motion.button>
@@ -276,7 +279,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
               whileTap={{ scale: 0.9 }}
               onClick={onClose}
               aria-label="Close prompt viewer"
-              className="w-8 h-8 rounded-full bg-white/15 backdrop-blur-md text-white flex items-center justify-center cursor-pointer"
+              className="tap-area w-8 h-8 rounded-full bg-white/15 backdrop-blur-md text-white flex items-center justify-center cursor-pointer"
             >
               <X className="w-4 h-4" />
             </motion.button>
@@ -359,7 +362,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
             </h3>
 
             <p className="text-[13px] text-white/75 leading-relaxed mt-2.5">
-              Snap a live photo or video right now — no notes, no edits, no late posts. Won&apos;t
+              Snap a live photo or video right now. No notes, no edits, no late posts. Won&apos;t
               show up on your profile.
             </p>
 
@@ -385,7 +388,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
             type="button"
             onClick={() => goTo(index - 1)}
             aria-label="Previous answer"
-            className="absolute left-2 top-1/2 -translate-y-1/2 z-10 w-9 h-9 rounded-full bg-black/32 backdrop-blur-md text-white/90 flex items-center justify-center cursor-pointer"
+            className="tap-area absolute left-2 top-1/2 -translate-y-1/2 z-10 w-9 h-9 rounded-full bg-black/32 backdrop-blur-md text-white/90 flex items-center justify-center cursor-pointer"
           >
             <ChevronLeft className="w-5 h-5" />
           </button>
@@ -395,7 +398,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
             type="button"
             onClick={() => goTo(index + 1)}
             aria-label="Next answer"
-            className="absolute right-2 top-1/2 -translate-y-1/2 z-10 w-9 h-9 rounded-full bg-black/32 backdrop-blur-md text-white/90 flex items-center justify-center cursor-pointer"
+            className="tap-area absolute right-2 top-1/2 -translate-y-1/2 z-10 w-9 h-9 rounded-full bg-black/32 backdrop-blur-md text-white/90 flex items-center justify-center cursor-pointer"
           >
             <ChevronRight className="w-5 h-5" />
           </button>

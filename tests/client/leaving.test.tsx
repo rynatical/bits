@@ -114,6 +114,16 @@ describe('making a new bit', () => {
     expect(onPublishPhoto).toHaveBeenCalledTimes(1);
   });
 
+  it('posts words once, however often Post is tapped', async () => {
+    const { onPublishDiscussion, onClose } = compose('discussion');
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Dinner?' } });
+    const post = screen.getByRole('button', { name: 'Post' });
+    fireEvent.click(post);
+    fireEvent.click(post);
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(onPublishDiscussion).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     ['cannot be read', () => vi.spyOn(mediaAuth, 'verifyMediaAuthenticity').mockRejectedValue(new Error('NotReadableError'))],
     ['cannot be shown on this phone', () => vi.spyOn(mediaAuth, 'downscaleImageTo720p').mockResolvedValue('blob:http://localhost/raw')],
@@ -215,6 +225,17 @@ describe('comments', () => {
     again.unmount();
     comments('p1');
     expect(box()).toHaveValue('');
+  });
+
+  it('sends a comment once, however often the button is tapped', async () => {
+    const onAddReply = vi.fn().mockResolvedValue(true);
+    comments('p3', onAddReply);
+    fireEvent.change(box(), { target: { value: 'Yes!' } });
+    const send = screen.getByRole('button', { name: 'Post comment' });
+    fireEvent.click(send);
+    fireEvent.click(send);
+    await waitFor(() => expect(box()).toHaveValue(''));
+    expect(onAddReply).toHaveBeenCalledTimes(1);
   });
 
   it('asks before a running recording is lost', async () => {

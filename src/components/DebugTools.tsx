@@ -39,7 +39,7 @@ const ToolRow: React.FC<{
         playSoftTap();
         onAction();
       }}
-      className="px-3 py-1 rounded-full bg-[var(--bg-secondary)] text-[11.5px] font-semibold text-[var(--label-primary)] cursor-pointer shrink-0 flex items-center gap-1"
+      className="tap-area px-3 py-1 rounded-full bg-[var(--bg-secondary)] text-[11.5px] font-semibold text-[var(--label-primary)] cursor-pointer shrink-0 flex items-center gap-1"
     >
       {busy && <Loader2 className="w-3 h-3 animate-spin" />}
       {action}
@@ -137,14 +137,14 @@ export const DebugTools: React.FC<{ onShowToast: (msg: string) => void }> = ({ o
             <button
               type="button"
               onClick={() => setConfirmingPrompt(false)}
-              className="h-9 rounded-full bg-[var(--bg-secondary)] text-[var(--label-primary)] text-[12.5px] font-semibold cursor-pointer"
+              className="tap-area h-9 rounded-full bg-[var(--bg-secondary)] text-[var(--label-primary)] text-[12.5px] font-semibold cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="button"
               onClick={() => void sendPrompt()}
-              className="h-9 rounded-full bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] text-[12.5px] font-bold cursor-pointer"
+              className="tap-area h-9 rounded-full bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] text-[12.5px] font-bold cursor-pointer"
             >
               Send to everyone
             </button>
@@ -184,7 +184,7 @@ export const DebugTools: React.FC<{ onShowToast: (msg: string) => void }> = ({ o
               type="button"
               disabled={busy === 'update'}
               onClick={() => void applyUpdate()}
-              className="w-full h-9 rounded-full bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] text-[12.5px] font-bold cursor-pointer"
+              className="tap-area w-full h-9 rounded-full bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] text-[12.5px] font-bold cursor-pointer"
             >
               Install Update &amp; Restart ({updateStatus.commitsBehind} behind)
             </button>
