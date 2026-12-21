@@ -570,7 +570,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
               className="h-10 px-4 rounded-full bg-white text-[#141413] text-[13px] font-bold flex items-center gap-1.5 cursor-pointer"
             >
               <Camera className="w-4 h-4" />
-              <span>Reply with Photo / Video</span>
+              <span>Reply</span>
             </motion.button>
 
             <span className="text-[11.5px] text-white/55 tabular-nums">

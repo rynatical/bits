@@ -63,6 +63,7 @@ describe('when one thing cannot be drawn', () => {
   it('leaves the way back from an opened post', async () => {
     server.elsewhere = [talk('p9', 'An older thought')];
     await start();
+    await tap('Profile');
     await tap('Circle');
     await tap(/Kim/);
     await tap(/^Talk/, pushed()[0]);
@@ -81,6 +82,7 @@ describe('when one thing cannot be drawn', () => {
       talk('p8', '', { type: 'photo', text: undefined, mediaUrl: '/media/p8.jpg', caption: 'Low tide' }),
     ];
     await start();
+    await tap('Profile');
     await tap('Circle');
     await tap(/Kim/);
     expect(within(pushed()[0]).getByRole('button', { name: /Low tide/ })).toBeInTheDocument();
@@ -90,12 +92,13 @@ describe('when one thing cannot be drawn', () => {
   it('leaves the way back from a profile', async () => {
     server.circle = server.circle.map((f) => ({ ...f, bio: {} as never }));
     await start();
+    await tap('Profile');
     await tap('Circle');
     await tap(/Kim/);
     expect(within(pushed()[0]).getByText("This page can't be shown right now.")).toBeInTheDocument();
     await tap('Back', pushed()[0]);
     expect(pushed()).toHaveLength(0);
-    expect(screen.getByRole('heading', { name: 'Circle, refresh' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Circle' })).toBeInTheDocument();
   });
 
   it('leaves the feed under a sheet, and opens the sheet again with what was typed in it', async () => {

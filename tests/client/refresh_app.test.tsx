@@ -70,9 +70,9 @@ const pages: Page[] = [
     without: 'bits, refresh',
   },
   {
-    page: 'the circle', open: () => tap('Circle'), grab: () => screen.getByText('Add a Friend'),
+    page: 'the circle', open: async () => (await tap('Profile'), await tap('Circle')), grab: () => screen.getByText('Add a Friend'),
     change: () => (server.circle = [...server.circle, person('lea', 'Lea Park')]), shows: 'Lea Park', stays: 'Kim',
-    without: 'Circle, refresh',
+    without: 'Sam, refresh',
   },
   {
     page: 'your own profile', open: async () => (await tap('Profile'), await tap(/^Talk/)), grab: () => screen.getByText('Sam'),
@@ -80,7 +80,7 @@ const pages: Page[] = [
     shows: 'From my other phone', stays: 'Sam', without: 'Sam, refresh',
   },
   {
-    page: "a friend's profile", open: async () => (await tap('Circle'), await tap(/Kim/), await tap(/^Talk/)),
+    page: "a friend's profile", open: async () => (await tap('Profile'), await tap('Circle'), await tap(/Kim/), await tap(/^Talk/)),
     grab: () => screen.getByText('Mutual Friends'),
     change: () => (server.posts = [talk('p8', 'Just now from Kim'), ...server.posts]),
     shows: 'Just now from Kim', stays: 'Second thought', without: 'Kim, refresh',

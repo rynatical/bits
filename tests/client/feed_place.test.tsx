@@ -166,7 +166,7 @@ describe('moving around', () => {
 
   it('gives every button of the dock a touch area of 44 px', async () => {
     await start();
-    for (const name of ['Feed', 'Circle', 'Profile']) expect(screen.getByRole('button', { name })).toHaveClass('tap-area');
+    for (const name of ['Activity', 'Feed', 'Profile']) expect(screen.getByRole('button', { name })).toHaveClass('tap-area');
   });
 });
 
@@ -231,9 +231,11 @@ describe('a new friend', () => {
     await wait(6000);
 
     expect(screen.getByText('Hello from Lea')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Profile' }));
+    await wait(500);
     fireEvent.click(screen.getByRole('button', { name: 'Circle' }));
     await wait(500);
-    expect(screen.getByText('1 friend')).toBeInTheDocument();
+    expect(screen.getByText(/Your Circle · 1/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Lea/ })).toBeInTheDocument();
   });
 });

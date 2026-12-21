@@ -84,6 +84,7 @@ describe('a new profile picture in an app that is already open', () => {
   });
 
   it("replaces it on a friend's post that is open on its own", async () => {
+    await tap('Profile');
     await tap('Circle');
     await tap(/Kim/);
     await tap(/^Talk/, pushed());
@@ -104,6 +105,7 @@ describe('a new profile picture in an app that is already open', () => {
     happens('circle.disconnected', { userA: 'kim', userB: 'sam' });
     await wait(6000);
     expect(document.querySelector('img[src="/media/kim-1.jpg"]')).toBeNull();
+    await tap('Profile');
     await tap('Circle');
     expect(screen.queryByText('Kim')).toBeNull();
   });

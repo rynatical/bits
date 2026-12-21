@@ -136,7 +136,7 @@ const cases: Case[] = [
       server.prompt = { ...(server.prompt as object), secondsRemaining: 0, locked: false, responses: [kims] };
       await tap('Open Daily Prompt');
       await wait(1000);
-      await tap(/Reply with Photo/);
+      await tap(/^Reply$/);
       await tap('take photo');
     },
   },

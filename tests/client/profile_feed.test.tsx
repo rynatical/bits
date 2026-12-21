@@ -78,6 +78,7 @@ describe('Scrollable profile feed & clean feed edge (no side dots)', () => {
   });
 
   it('lets you scroll through someone else’s Bits starting from the tile you tapped', async () => {
+    await tap(button('Profile'));
     await tap(button('Circle'));
     await tap(button(/Kim/));
     await tap(button(/Morning espresso/, top()));
@@ -104,6 +105,7 @@ describe('Scrollable profile feed & clean feed edge (no side dots)', () => {
   });
 
   it('lets you tap Feed on a profile to scroll all of their Bits and Talks together', async () => {
+    await tap(button('Profile'));
     await tap(button('Circle'));
     await tap(button(/Kim/));
     await tap(button(/Scroll Kim's feed/i, top()));

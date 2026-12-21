@@ -69,7 +69,7 @@ function renderViewer(opts: { minutesLeft: number; answered?: boolean; responses
   return { onOpenVisualReply, onOpenPromptAnswer, onShowToast };
 }
 const answerButton = () => screen.queryByRole('button', { name: /capture now/i });
-const replyButton = () => screen.queryByRole('button', { name: /reply with photo \/ video/i });
+const replyButton = () => screen.queryByRole('button', { name: /^reply$/i });
 
 afterEach(() => {
   cleanup();

@@ -152,6 +152,7 @@ describe('starting the app from a notification', () => {
 describe('tapping a notification while the app is open', () => {
   it('shows it without loading the app again, and Back returns to where you were', async () => {
     await start();
+    await tap('Profile');
     await tap('Circle');
     await tap(/Kim/);
     const loads = server.calls.filter((c) => c === 'GET /api/auth/me').length;
@@ -165,7 +166,7 @@ describe('tapping a notification while the app is open', () => {
     expect(pushed()).toHaveLength(1);
     expect(address()).toBe('/friend/kim');
     await goBack();
-    expect(screen.getByRole('heading', { name: /^Circle/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Circle' })).toBeInTheDocument();
     await goBack();
     onFeed();
   });
@@ -209,7 +210,7 @@ describe('tapping a notification while the app is open', () => {
 
   it('goes to the feed for one that does not say what it is about', async () => {
     await start();
-    await tap('Circle');
+    await tap('Profile');
     await notified('/');
     onFeed();
   });
@@ -326,7 +327,7 @@ describe('going back, as with the back button of Android or a swipe from the edg
 
   it('stays in step when you switch between tabs', async () => {
     await start();
-    for (const tab of ['Circle', 'Profile', 'Circle', 'Profile']) await tap(tab);
+    for (const tab of ['Activity', 'Profile', 'Activity', 'Profile']) await tap(tab);
     expect(steps()).toBe(1);
     await tap('Feed');
     expect(steps()).toBe(0);

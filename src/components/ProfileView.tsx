@@ -38,6 +38,8 @@ interface ProfileViewProps {
   onOpenPost?: (post: FeedPost, feedContext?: ProfileFeedContext) => void;
   onSelectFriend: (friendId: string) => void;
   onOpenSettings?: () => void;
+  /** On your own profile: your Circle directory & Add Friend section inside the third segment. */
+  circleContent?: React.ReactNode;
   /** On a friend's page */
   onOpenMenu?: () => void;
   /** Loads the person again; the posts are this page's own business. */
@@ -50,7 +52,7 @@ interface ProfileViewProps {
   onScrollDirection?: (dir: 'up' | 'down', atTop: boolean) => void;
 }
 
-type ProfileSection = 'bits' | 'discussions';
+type ProfileSection = 'bits' | 'discussions' | 'circle';
 
 export const ProfileView: React.FC<ProfileViewProps> = ({
   profile,
@@ -61,6 +63,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onBack,
   onSelectFriend,
   onOpenSettings,
+  circleContent,
   onOpenMenu,
   onRefresh,
   onEditAvatar,
@@ -361,14 +364,19 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </div>
         )}
 
-        {/* Segmented Control: Bits | Talk + Scroll Feed button */}
+        {/* Segmented Control: Bits | Talk (| Circle on your own profile) + Scroll Feed button */}
         <div className="flex items-center gap-2">
-          <div className="relative flex-1 grid grid-cols-2 p-1 rounded-[16px] bg-[var(--bg-secondary)]">
+          <div
+            className={`relative flex-1 grid p-1 rounded-[16px] bg-[var(--bg-secondary)] ${
+              isOwnProfile && circleContent ? 'grid-cols-3' : 'grid-cols-2'
+            }`}
+          >
             {(
               [
-                { id: 'bits', label: counts ? `Bits (${counts.bits})` : 'Bits' },
-                { id: 'discussions', label: counts ? `Talk (${counts.talk})` : 'Talk' },
-              ] as const
+                { id: 'bits' as const, label: counts ? `Bits (${counts.bits})` : 'Bits' },
+                { id: 'discussions' as const, label: counts ? `Talk (${counts.talk})` : 'Talk' },
+                ...(isOwnProfile && circleContent ? [{ id: 'circle' as const, label: 'Circle' }] : []),
+              ]
             ).map((seg) => {
               const active = section === seg.id;
               return (
@@ -395,7 +403,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               );
             })}
           </div>
-          {onOpenPost && posts.length > 0 && (
+          {section !== 'circle' && onOpenPost && posts.length > 0 && (
             <motion.button
               type="button"
               whileTap={{ scale: 0.94 }}
@@ -476,7 +484,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           )
         )}
 
-        {status === 'loading' || keepLooking ? (
+        {section === 'circle' && circleContent}
+
+        {section !== 'circle' && (status === 'loading' || keepLooking ? (
           <div className="py-4 flex justify-center text-[var(--label-tertiary)]">
             <Loader2 className="w-5 h-5 animate-spin" aria-label="Loading posts" />
           </div>
@@ -503,7 +513,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               Show older
             </button>
           </div>
-        ) : null}
+        ) : null)}
       </div>
     </div>
   );

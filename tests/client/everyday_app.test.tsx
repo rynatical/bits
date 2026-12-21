@@ -188,7 +188,7 @@ describe('public website and sign-up routing', () => {
   });
 });
 
-describe('swiping horizontally between Feed, Circle, and Profile', () => {
+describe('swiping horizontally between Activity, Feed, and Profile', () => {
   const swipe = async (fromX: number, toX: number, fromY = 300, toY = 304) => {
     const surface = screen.getByTestId('tab-swipe-surface');
     fireEvent.pointerDown(surface, { pointerId: 21, button: 0, clientX: fromX, clientY: fromY });
@@ -198,7 +198,7 @@ describe('swiping horizontally between Feed, Circle, and Profile', () => {
     await wait(300);
   };
 
-  it('swipes Feed -> Circle -> Profile and back, ignores vertical scrolls and open sheets', async () => {
+  it('swipes Activity <-> Feed <-> Profile (with Circle) and ignores vertical scrolls and open sheets', async () => {
     await start();
     // Feed has Comments on the right and no Video Reply button on the card itself
     expect(screen.queryByRole('button', { name: 'Video Reply' })).toBeNull();
@@ -208,17 +208,18 @@ describe('swiping horizontally between Feed, Circle, and Profile', () => {
     await swipe(200, 210, 420, 180);
     expect(screen.getByRole('button', { name: 'Share a new Bit' })).toBeInTheDocument();
 
-    // Swipe left: Feed -> Circle
-    await swipe(300, 120);
-    expect(screen.getByRole('heading', { name: /^Circle/ })).toBeInTheDocument();
+    // Swipe right: Feed -> Activity (page to the left of Feed)
+    await swipe(100, 290);
+    expect(screen.getByTestId('activity-tab')).toBeInTheDocument();
 
-    // Swipe left: Circle -> Profile (You)
+    // Swipe left: Activity -> Feed -> Profile (You + Circle)
+    await swipe(300, 120);
+    expect(screen.getByRole('button', { name: 'Share a new Bit' })).toBeInTheDocument();
     await swipe(300, 120);
     expect(screen.getByRole('button', { name: 'Preferences' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Circle' })).toBeInTheDocument();
 
-    // Swipe right: Profile -> Circle -> Feed
-    await swipe(100, 290);
-    expect(screen.getByRole('heading', { name: /^Circle/ })).toBeInTheDocument();
+    // Swipe right: Profile -> Feed
     await swipe(100, 290);
     expect(screen.getByRole('button', { name: 'Share a new Bit' })).toBeInTheDocument();
 
@@ -228,7 +229,7 @@ describe('swiping horizontally between Feed, Circle, and Profile', () => {
     expect(screen.getByRole('dialog', { name: 'Comments' })).toBeInTheDocument();
     await swipe(300, 100);
     expect(screen.getByRole('dialog', { name: 'Comments' })).toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: /^Circle/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Preferences' })).toBeNull();
   });
 });
 
@@ -247,11 +248,11 @@ describe('the activity list', () => {
     expect(within(header).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual([
       'bits, refresh', 'Share a new Bit',
     ]);
-    // Activity sits as its own tab to the left of the Feed with the unread badge
+    // Activity sits to the left of Feed with the red unread badge; Circle lives inside Profile
     const navButtons = within(screen.getByRole('navigation', { name: 'Primary navigation' }))
       .getAllByRole('button')
       .map((b) => b.getAttribute('aria-label'));
-    expect(navButtons).toEqual(['Activity, 3 new', 'Feed', 'Circle', 'Profile']);
+    expect(navButtons).toEqual(['Activity, 3 new', 'Feed', 'Profile']);
 
     await tap('Activity, 3 new');
     expect(screen.getByTestId('activity-tab')).toBeInTheDocument();
@@ -295,11 +296,16 @@ describe('the activity list', () => {
 });
 
 describe('friends', () => {
+  const openCircle = async () => {
+    await tap('Profile');
+    await tap('Circle');
+  };
+
   it('can be removed from their profile, only by holding, and everything of theirs is gone at once', async () => {
     server.circle = [...server.circle, person('lea', 'Lea')];
     server.posts = [...server.posts, talk('p0', 'From Lea', { authorId: 'lea' })];
     await start();
-    await tap('Circle');
+    await openCircle();
     expect(screen.queryByRole('button', { name: /Remove/ })).toBeNull();
     await tap(/Kim/);
     await tap('Options for Kim');
@@ -308,7 +314,7 @@ describe('friends', () => {
     await wait(500);
     expect(calls('DELETE')).toEqual(['DELETE /api/circle/kim']);
     expect(pushed()).toHaveLength(0);
-    expect(screen.getByRole('heading', { name: 'Circle, refresh' })).toBeInTheDocument();
+    expect(screen.getByText(/Your Circle · 1/)).toBeInTheDocument();
     expect(screen.getByText('Kim is no longer in your circle')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Kim/ })).toBeNull();
     await tap('Feed');
@@ -320,7 +326,7 @@ describe('friends', () => {
     server.circle = [...server.circle, person('lea', 'Lea')];
     server.posts = [talk('p9', 'From Lea', { authorId: 'lea' }), ...server.posts];
     await start();
-    await tap('Circle');
+    await openCircle();
     await tap(/Kim/);
     await tap('Options for Kim');
     await tap('Remove from circle');
@@ -335,7 +341,7 @@ describe('friends', () => {
 
   it('who remove you are gone quietly, also while you look at their profile', async () => {
     await start();
-    await tap('Circle');
+    await openCircle();
     await tap(/Kim/);
     server.circle = [];
     happens('circle.disconnected', { userA: 'kim', userB: 'sam' });
@@ -347,7 +353,7 @@ describe('friends', () => {
 
   it('show a new name as soon as they change it', async () => {
     await start();
-    await tap('Circle');
+    await openCircle();
     server.circle = [{ ...person('kim', 'Kimberly') }];
     happens('profile.updated', { userId: 'kim' });
     await wait(6000);
@@ -356,7 +362,7 @@ describe('friends', () => {
 
   it('are invited with one link that is used again, and open links can be seen', async () => {
     await start();
-    await tap('Circle');
+    await openCircle();
     await tap(/Add a Friend/);
     expect(server.sent['/api/nfc/invites']).toMatchObject({ reuse: true });
     const lastDay = new Date(server.invites[0].expiresAt).toLocaleDateString('en-US', { month: 'long', day: 'numeric' });

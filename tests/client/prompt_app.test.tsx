@@ -225,7 +225,7 @@ describe('when the server refuses for good what you made', () => {
     await tap('See answers');
     await tap('Discard');
     expect(screen.getByText('1 / 1')).toBeInTheDocument();
-    await tap(/^Reply with/); // what went wrong with the answer is over
+    await tap(/^Reply$/); // what went wrong with the answer is over
     expect(screen.getByRole('button', { name: 'take photo' })).toBeInTheDocument();
   });
 
@@ -245,7 +245,7 @@ describe('when the server refuses for good what you made', () => {
   it('lets you keep a reply when the answer has been deleted', async () => {
     await start(open(0, answer('a1', 'kim')));
     await tap('Open Daily Prompt');
-    await tap(/^Reply with/);
+    await tap(/^Reply$/);
     await tap('take photo');
     refuses('/api/prompt/responses/a1/replies', 404, "This answer isn't available any more.");
     await tap('Send');

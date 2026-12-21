@@ -12,11 +12,9 @@ import {
   Eye,
   Home,
   Loader2,
-  MessagesSquare,
   Plus,
   RefreshCw,
   User,
-  Users,
 } from 'lucide-react';
 import { ApiUser, apiUserToFriend, bitsApi, BitsApiError, isPasswordChanged, onOthersSignedOut } from './api/client';
 import { UnreadDot } from './components/ActivitySheet';
@@ -50,7 +48,7 @@ import { LandingPage } from './components/LandingPage';
 import { MobileShell } from './components/MobileShell';
 import { NfcInviteView } from './components/NfcInviteView';
 import { NoticeBar } from './components/NoticeBar';
-import { PullArea, PullToRefresh, RefreshTitle } from './components/PullToRefresh';
+import { PullArea, PullToRefresh } from './components/PullToRefresh';
 import { TryAgainButton } from './components/TryAgainButton';
 import { StudioPublishPayload } from './components/VideoStudioPage';
 import type { ProfileFeedContext } from './components/ProfileFeedView';
@@ -236,7 +234,7 @@ const activePalette = getPaletteById(DEFAULT_PALETTE_ID);
 const FEED_PAGE = 15;
 const CAUGHT_UP = 'caught-up';
 const WAITING = 'waiting-for-older-posts';
-const TAB_ORDER: readonly TabId[] = ['activity', 'today', 'circle', 'you'];
+const TAB_ORDER: readonly TabId[] = ['activity', 'today', 'you'];
 
 export function App() {
   const { appearance, chooseAppearance, surfaceMode } = useAppearance();
@@ -413,7 +411,6 @@ export function App() {
   const toastTimerRef = useRef<number | null>(null);
   const feedRef = useRef<HTMLDivElement>(null);
   const wheelLockRef = useRef<number>(0);
-  const lastCircleScrollRef = useRef<number>(0);
   const prevSlideRef = useRef<number>(0);
   const liveCursorRef = useRef<{ bootId: string; seq: number; version: string } | null>(null);
   const lastRefreshRef = useRef(0);
@@ -1061,14 +1058,6 @@ export function App() {
     }
   };
 
-  const handleCircleScroll = (e: React.UIEvent<HTMLDivElement>) => {
-    const top = e.currentTarget.scrollTop;
-    if (top <= 12) setDockVisible(true);
-    else if (top > lastCircleScrollRef.current + 10) setDockVisible(false);
-    else if (top < lastCircleScrollRef.current - 10) setDockVisible(true);
-    lastCircleScrollRef.current = top;
-  };
-
   /** Up to the newest bit. From there the same tap looks for newer ones. */
   const goToTop = () => {
     if (activeSlideIndex === 0) feedRefresh.refresh();
@@ -1329,9 +1318,6 @@ export function App() {
     if (isAtTop) window.setTimeout(() => snapToSlide(0), 60); // the post in view would stay in view otherwise
   });
 
-  const circleRefresh = useRefresh(async () => currentUser && loadCircle(currentUser));
-  const circleRef = useRef<HTMLDivElement>(null);
-
   const handlePostEdited = (post: SentPost) =>
     changePost(post.id, (p) => ({
       ...post,
@@ -1347,7 +1333,7 @@ export function App() {
     setMenu(null);
     setPushedScreens([]);
     setPromptViewer(null);
-    setActiveTab('circle');
+    setActiveTab('you');
     setDockVisible(true);
     setFriends(others);
     dropStrangers(new Set(others.map((f) => f.id)));
@@ -2306,43 +2292,7 @@ export function App() {
             </div>
           )}
 
-          {/* TAB 2: CIRCLE (NFC Exclusively Here) */}
-          {activeTab === 'circle' && (
-            <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
-              <PullToRefresh
-                refresh={circleRefresh}
-                scrollRef={circleRef}
-                top="calc(env(safe-area-inset-top, 0px) + 51px)"
-              />
-              <header className="shrink-0 px-5 pt-3 pb-2 flex items-center justify-between safe-top">
-                <RefreshTitle
-                  as="h1"
-                  refresh={circleRefresh}
-                  className="font-display text-[22px] font-bold tracking-[-0.03em] text-[var(--label-primary)]"
-                >
-                  Circle
-                </RefreshTitle>
-                <span className="text-[12px] font-medium text-[var(--label-tertiary)]">
-                  {friends.length === 2 ? '1 friend' : `${Math.max(0, friends.length - 1)} friends`}
-                </span>
-              </header>
-              <div
-                ref={circleRef}
-                onScroll={handleCircleScroll}
-                className="flex-1 min-h-0 overflow-y-auto no-scrollbar px-4 pb-24"
-              >
-                <CircleTab
-                  friends={friends}
-                  friendsMap={friendsMap}
-                  onOpenNfc={() => setShowNfcSheet(true)}
-                  onOpenInvites={() => setShowInvites(true)}
-                  onSelectFriend={handleSelectFriend}
-                />
-              </div>
-            </div>
-          )}
-
-          {/* TAB 3: PERSONAL PROFILE */}
+          {/* TAB 2: PERSONAL PROFILE + CIRCLE */}
           {activeTab === 'you' && (
             <div className="flex-1 min-h-0 overflow-hidden">
               <ProfileView
@@ -2353,6 +2303,15 @@ export function App() {
                 onOpenPost={handleOpenPost}
                 onSelectFriend={handleSelectFriend}
                 onOpenSettings={() => setShowSettingsSheet(true)}
+                circleContent={
+                  <CircleTab
+                    friends={friends}
+                    friendsMap={friendsMap}
+                    onOpenNfc={() => setShowNfcSheet(true)}
+                    onOpenInvites={() => setShowInvites(true)}
+                    onSelectFriend={handleSelectFriend}
+                  />
+                }
                 onRefresh={() => loadCircle(currentUser)}
                 onEditAvatar={() => setShowAvatarSheet(true)}
                 onUpdateProfile={handleUpdateOwnProfile}
@@ -2384,9 +2343,8 @@ export function App() {
             >
               {(
                 [
-                  { id: 'activity', label: unread > 0 ? `Activity, ${unread} new` : 'Activity', icon: MessagesSquare },
+                  { id: 'activity', label: unread > 0 ? `Activity, ${unread} new` : 'Activity', icon: Bell },
                   { id: 'today', label: 'Feed', icon: Home },
-                  { id: 'circle', label: 'Circle', icon: Users },
                   { id: 'you', label: 'Profile', icon: User },
                 ] as const
               ).map(({ id, label, icon: Icon }) => {

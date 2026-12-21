@@ -1,4 +1,4 @@
-export type TabId = 'activity' | 'today' | 'circle' | 'you';
+export type TabId = 'activity' | 'today' | 'you';
 
 export interface NotificationPrefs {
   replies: boolean;

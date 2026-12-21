@@ -40,6 +40,7 @@ const pushed = () => screen.queryAllByTestId('pushed-screen');
 const top = () => pushed().at(-1)!;
 const back = () => tap(button('Back', top()));
 const openKim = async () => {
+  await tap(button('Profile'));
   await tap(button('Circle'));
   await tap(button(/Kim/));
   expect(pushed()).toHaveLength(1);

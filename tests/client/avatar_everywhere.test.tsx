@@ -45,6 +45,7 @@ const PLACES: Record<string, [times: number, go: () => Promise<HTMLElement>]> = 
   Circle: [
     1,
     async () => {
+      await tap('Profile');
       await tap('Circle');
       return screen.getByRole('button', { name: /Kim.*@kim/ });
     },
@@ -59,6 +60,7 @@ const PLACES: Record<string, [times: number, go: () => Promise<HTMLElement>]> = 
   'the friends you share with somebody': [
     1,
     async () => {
+      await tap('Profile');
       await tap('Circle');
       await tap(/Lea.*mutual/);
       return within(screen.getByTestId('pushed-screen')).getByRole('button', { name: /Kim/ });
