@@ -153,7 +153,7 @@ describe('public website and sign-up routing', () => {
     server.signedIn = false;
     window.history.replaceState(null, '', '/');
     await start();
-    expect(screen.getByRole('heading', { name: /A calm supplement to daily life/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /Only follow people you actually know/i })).toBeInTheDocument();
     expect(screen.queryByPlaceholderText('yourname')).toBeNull();
 
     // Tapping Sign In pushes /signin and shows AuthView
@@ -165,7 +165,7 @@ describe('public website and sign-up routing', () => {
     // Tapping About bits returns to / welcome website
     await tap('About bits');
     expect(window.location.pathname).toBe('/');
-    expect(screen.getByRole('heading', { name: /A calm supplement to daily life/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /Only follow people you actually know/i })).toBeInTheDocument();
   });
 
   it('opens Sign Up directly at /signup when account creation is available', async () => {
@@ -180,7 +180,7 @@ describe('public website and sign-up routing', () => {
   it('lets a signed-in user preview the welcome site at /welcome and jump back into the app', async () => {
     window.history.replaceState(null, '', '/welcome');
     await start();
-    expect(screen.getByRole('heading', { name: /A calm supplement to daily life/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /Only follow people you actually know/i })).toBeInTheDocument();
     fireEvent.click(screen.getAllByRole('button', { name: /Open bits/i })[0]);
     await wait(300);
     expect(window.location.pathname).toBe('/');

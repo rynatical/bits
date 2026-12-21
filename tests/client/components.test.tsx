@@ -457,7 +457,19 @@ describe('AuthenticityModal & LandingPage', () => {
       expect(screen.getByTestId('install-card-ios')).toHaveAttribute('data-detected', 'true');
       expect(screen.getByTestId('install-card-android')).toHaveAttribute('data-detected', 'false');
 
-      // Interactive phone mockup tabs & live controls
+      // Interactive phone mockup tabs & live controls (starts on Circle inside Profile)
+      expect(screen.getByText(/Only follow people you actually know/i)).toBeInTheDocument();
+      expect(screen.getByText(/The only way to follow someone is if you know them/i)).toBeInTheDocument();
+      expect(screen.getByTestId('mockup-circle-screen')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: /Show in-person invite code/i }));
+      expect(screen.getByText(/Rotates every 10s/i)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('tab', { name: 'Activity' }));
+      expect(await screen.findByTestId('mockup-activity-screen')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('tab', { name: 'Feed' }));
+      expect(await screen.findByTestId('mockup-feed-screen')).toBeInTheDocument();
+
       fireEvent.click(screen.getByRole('tab', { name: 'Voice Talk' }));
       const playVoiceBtn = await screen.findByRole('button', { name: /Play voice talk/i });
       fireEvent.click(playVoiceBtn);

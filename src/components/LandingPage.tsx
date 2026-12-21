@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowDown,
   ArrowRight,
+  Bell,
   BellOff,
   Camera,
   Check,
@@ -11,22 +12,30 @@ import {
   Download,
   EyeOff,
   Film,
+  Home,
   KeyRound,
   Laptop,
   Layers,
+  Link2,
   Lock,
   MessageCircle,
   Mic,
   MoreVertical,
+  Nfc,
   Pause,
   Play,
+  Plus,
   PlusSquare,
   QrCode,
+  Redo2,
+  Settings,
   Share,
   Shield,
-  Sliders,
   Smartphone,
-  Sparkles,
+  SunMedium,
+  Type,
+  Undo2,
+  User,
   Users,
   Volume2,
   VolumeX,
@@ -45,7 +54,7 @@ interface LandingPageProps {
   onSignIn: () => void;
 }
 
-type MockupScreen = 'feed' | 'prompt' | 'talk' | 'studio' | 'circle';
+type MockupScreen = 'circle' | 'feed' | 'activity' | 'prompt' | 'talk' | 'studio';
 export type InstallDevice = 'ios' | 'android' | 'desktop';
 
 export function detectInstallDevice(): InstallDevice {
@@ -64,19 +73,54 @@ function isRunningStandalone(): boolean {
 }
 
 const MOCKUP_TABS: Array<{ id: MockupScreen; label: string }> = [
+  { id: 'circle', label: 'Circle' },
   { id: 'feed', label: 'Feed' },
+  { id: 'activity', label: 'Activity' },
   { id: 'prompt', label: 'Daily Prompt' },
   { id: 'talk', label: 'Voice Talk' },
   { id: 'studio', label: 'Video Studio' },
-  { id: 'circle', label: 'Circle' },
 ];
 
 const WAVE_BARS = [24, 48, 72, 36, 86, 62, 42, 92, 54, 78, 34, 68, 84, 46, 60, 30, 52, 74, 40, 26];
 
+/** Mirrors the real 3-icon floating dock: [Activity Bell, Feed Home, Profile+Circle User]. */
+const MockupDock: React.FC<{ active: 'activity' | 'feed' | 'profile'; unread?: boolean }> = ({
+  active,
+  unread = true,
+}) => (
+  <div className="pt-1 flex justify-center">
+    <div className="p-1 rounded-full bg-[#24221E]/88 backdrop-blur-xl border border-[#F2EDE3]/12 shadow-lg flex items-center gap-1">
+      {(
+        [
+          { id: 'activity', icon: Bell },
+          { id: 'feed', icon: Home },
+          { id: 'profile', icon: User },
+        ] as const
+      ).map(({ id, icon: Icon }) => {
+        const isOn = active === id;
+        return (
+          <span
+            key={id}
+            className={`relative w-10 h-7 rounded-full flex items-center justify-center transition-colors ${
+              isOn ? 'bg-[#9AB38E] text-[#171C15]' : 'text-[#BEB6A7]'
+            }`}
+          >
+            <Icon className="w-3.5 h-3.5 stroke-[2.2]" />
+            {id === 'activity' && unread && !isOn && (
+              <span className="absolute top-1.5 right-2.5 w-1.5 h-1.5 rounded-full bg-[#ff453a] ring-1 ring-[#24221E]" />
+            )}
+          </span>
+        );
+      })}
+    </div>
+  </div>
+);
+
 /**
  * Full responsive product website for bits (/welcome).
- * Explains the concept, premise, vision, and core features with interactive phone mockups,
- * real candid photography frames, privacy principles, and iPhone/Android PWA install steps.
+ * Centers on the close-friends paradigm (you can only follow people you know) and mirrors the live
+ * Matcha Oat app UI: 3-icon dock, combined Profile + Circle, chronological group-chat Activity,
+ * prompt-first Daily Prompt, Frosted Mist video subtitles, Voice Talk, and multi-clip Video Studio.
  */
 export const LandingPage: React.FC<LandingPageProps> = ({
   accentColor,
@@ -88,8 +132,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 }) => {
   const device = detectInstallDevice();
   const installed = isRunningStandalone();
-  const [activeMockup, setActiveMockup] = useState<MockupScreen>('feed');
+  const [activeMockup, setActiveMockup] = useState<MockupScreen>('circle');
+  const [showInviteCard, setShowInviteCard] = useState(false);
   const [feedMuted, setFeedMuted] = useState(true);
+  const [promptUnlocked, setPromptUnlocked] = useState(true);
   const [talkPlaying, setTalkPlaying] = useState(false);
 
   const scrollToSection = (id: string) => {
@@ -99,7 +145,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
   return (
     <div className="min-h-full w-full bg-[var(--bg-grouped)] text-[var(--label-primary)] selection:bg-[var(--warm-accent)] selection:text-[var(--warm-accent-fg)]">
-      {/* Subtle ambient glow behind hero */}
+      {/* Subtle warm Matcha ambient glow behind hero */}
       <div
         aria-hidden="true"
         className="pointer-events-none fixed inset-x-0 top-0 h-[520px] opacity-35"
@@ -109,7 +155,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         }}
       />
 
-      {/* Sticky Apple-glass top navigation */}
+      {/* Sticky glass top navigation */}
       <header className="sticky top-0 z-40 border-b border-[var(--separator)] bg-[var(--glass-chrome)] backdrop-blur-xl safe-top">
         <div className="mx-auto max-w-6xl px-5 sm:px-8 h-16 flex items-center justify-between gap-4">
           <a
@@ -124,17 +170,36 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <BitsWordmark fontSize={26} accentColor={accentColor} />
           </a>
 
-          <nav aria-label="Page sections" className="hidden md:flex items-center gap-7 text-[13.5px] font-medium text-[var(--label-secondary)]">
-            <button type="button" onClick={() => scrollToSection('premise')} className="hover:text-[var(--label-primary)] transition-colors cursor-pointer">
-              The Idea
+          <nav
+            aria-label="Page sections"
+            className="hidden md:flex items-center gap-7 text-[13.5px] font-medium text-[var(--label-secondary)]"
+          >
+            <button
+              type="button"
+              onClick={() => scrollToSection('circle')}
+              className="hover:text-[var(--label-primary)] transition-colors cursor-pointer"
+            >
+              Close Friends
             </button>
-            <button type="button" onClick={() => scrollToSection('features')} className="hover:text-[var(--label-primary)] transition-colors cursor-pointer">
-              Features
+            <button
+              type="button"
+              onClick={() => scrollToSection('features')}
+              className="hover:text-[var(--label-primary)] transition-colors cursor-pointer"
+            >
+              Inside the App
             </button>
-            <button type="button" onClick={() => scrollToSection('privacy')} className="hover:text-[var(--label-primary)] transition-colors cursor-pointer">
+            <button
+              type="button"
+              onClick={() => scrollToSection('privacy')}
+              className="hover:text-[var(--label-primary)] transition-colors cursor-pointer"
+            >
               Privacy
             </button>
-            <button type="button" onClick={() => scrollToSection('install')} className="hover:text-[var(--label-primary)] transition-colors cursor-pointer">
+            <button
+              type="button"
+              onClick={() => scrollToSection('install')}
+              className="hover:text-[var(--label-primary)] transition-colors cursor-pointer"
+            >
               Get the App
             </button>
           </nav>
@@ -184,7 +249,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
       <main id="top" className="relative z-10">
         {/* ================================================================= */}
-        {/* 1. HERO: Editorial Premise + Interactive Live iPhone Mockup       */}
+        {/* 1. HERO: Close-Friends Paradigm + Interactive Matcha Oat Mockup   */}
         {/* ================================================================= */}
         <section className="mx-auto max-w-6xl px-5 sm:px-8 pt-10 pb-16 lg:pt-20 lg:pb-24">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-10 items-center">
@@ -192,16 +257,17 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <div className="lg:col-span-6 space-y-6 text-left">
               <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[var(--warm-tint)] border border-[var(--warm-accent)]/25 text-[var(--warm-accent)] text-[12px] font-semibold">
                 <span className="w-1.5 h-1.5 rounded-full bg-current" />
-                Close friends only · Mobile web app
+                Invite-only · Friends you actually know
               </div>
 
               <h1 className="font-display text-[36px] sm:text-[48px] lg:text-[56px] font-bold leading-[1.06] tracking-[-0.035em]">
-                A calm supplement to daily life.
+                Only follow people you actually know.
               </h1>
 
               <p className="text-[16px] sm:text-[18px] leading-relaxed text-[var(--label-secondary)] max-w-xl">
-                A small space for the friends you actually see in person. Share live photos, short
-                videos, voice notes, and one daily prompt, then put your phone back down.
+                Every friend on bits starts with a real-life invite. Scan a friend&apos;s code in
+                person or open their link to join their circle, then share daily photos, videos,
+                voice notes, and one surprise prompt with your people.
               </p>
 
               {/* Hero CTAs */}
@@ -276,30 +342,30 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 </p>
               )}
 
-              {/* Three quick proof pills */}
+              {/* Three crisp pillars */}
               <div className="grid grid-cols-3 gap-2.5 pt-2 max-w-md">
                 <div className="ios-card rounded-[18px] p-3 text-center space-y-1">
-                  <Users className="w-4 h-4 text-[var(--warm-accent)] mx-auto" />
-                  <p className="text-[12px] font-semibold">Real friends</p>
+                  <QrCode className="w-4 h-4 text-[var(--warm-accent)] mx-auto" />
+                  <p className="text-[12px] font-semibold">Know them first</p>
                 </div>
                 <div className="ios-card rounded-[18px] p-3 text-center space-y-1">
-                  <Lock className="w-4 h-4 text-[var(--warm-accent)] mx-auto" />
-                  <p className="text-[12px] font-semibold">Invite only</p>
+                  <EyeOff className="w-4 h-4 text-[var(--warm-accent)] mx-auto" />
+                  <p className="text-[12px] font-semibold">Mutual only</p>
                 </div>
                 <div className="ios-card rounded-[18px] p-3 text-center space-y-1">
-                  <Shield className="w-4 h-4 text-[var(--warm-accent)] mx-auto" />
-                  <p className="text-[12px] font-semibold">Real moments</p>
+                  <Clock className="w-4 h-4 text-[var(--warm-accent)] mx-auto" />
+                  <p className="text-[12px] font-semibold">2-min check-in</p>
                 </div>
               </div>
             </div>
 
-            {/* Right Column: Interactive iPhone Mockup Stage */}
+            {/* Right Column: Interactive iPhone Mockup Stage (Exact Matcha Oat v1 UI) */}
             <div className="lg:col-span-6 flex flex-col items-center gap-5">
               {/* Interactive Screen Switcher Pills */}
               <div
                 role="tablist"
                 aria-label="Interactive app screens"
-                className="flex flex-wrap justify-center gap-1.5 p-1.5 rounded-full bg-[var(--bg-card)] border border-[var(--separator)] shadow-sm"
+                className="flex flex-wrap justify-center gap-1 p-1.5 rounded-full bg-[var(--bg-card)] border border-[var(--separator)] shadow-sm"
               >
                 {MOCKUP_TABS.map((tab) => {
                   const selected = activeMockup === tab.id;
@@ -310,7 +376,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       role="tab"
                       aria-selected={selected}
                       onClick={() => setActiveMockup(tab.id)}
-                      className={`px-3.5 py-1.5 rounded-full text-[12px] font-semibold transition-colors cursor-pointer ${
+                      className={`px-3 py-1.5 rounded-full text-[11.5px] font-semibold transition-colors cursor-pointer ${
                         selected
                           ? 'bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] shadow-xs'
                           : 'text-[var(--label-secondary)] hover:text-[var(--label-primary)]'
@@ -331,16 +397,136 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   style={{ background: 'radial-gradient(circle, var(--warm-accent) 0%, transparent 70%)' }}
                 />
 
-                <div className="relative rounded-[48px] bg-[#24221E] p-[10px] shadow-[0_28px_80px_rgba(27,26,23,0.42)] ring-1 ring-white/15">
+                <div className="relative rounded-[48px] bg-[#24221E] p-[10px] shadow-[0_28px_80px_rgba(27,26,23,0.42)] ring-1 ring-[#F2EDE3]/14">
                   <div className="relative aspect-[9/19.2] w-full rounded-[38px] overflow-hidden bg-[#1B1A17] text-[#F2EDE3] flex flex-col">
                     {/* Dynamic Island + Status Bar */}
-                    <div className="pointer-events-none absolute inset-x-0 top-0 z-30 px-6 pt-3 flex items-center justify-between text-[11px] font-semibold text-white/95">
+                    <div className="pointer-events-none absolute inset-x-0 top-0 z-30 px-6 pt-3 flex items-center justify-between text-[11px] font-semibold text-[#F2EDE3]/95">
                       <span className="tabular-nums">9:41</span>
                       <div className="w-[82px] h-[22px] rounded-full bg-black ring-1 ring-white/10" />
                       <span className="text-[10px] tracking-tight">5G</span>
                     </div>
 
                     <AnimatePresence mode="wait">
+                      {/* 1. CIRCLE (Inside Profile: Bits | Talk | Circle) */}
+                      {activeMockup === 'circle' && (
+                        <motion.div
+                          key="screen-circle"
+                          initial={{ opacity: 0 }}
+                          animate={{ opacity: 1 }}
+                          exit={{ opacity: 0 }}
+                          transition={{ duration: 0.18 }}
+                          data-testid="mockup-circle-screen"
+                          className="relative flex-1 bg-[#1B1A17] pt-11 px-3.5 pb-3.5 flex flex-col justify-between gap-2.5"
+                        >
+                          <div className="space-y-2.5">
+                            {/* Compact Own Profile Header */}
+                            <div className="flex items-center justify-between px-0.5">
+                              <div className="flex items-center gap-2">
+                                <span className="w-8 h-8 rounded-full bg-[#57704F] text-[#FBF8F1] text-[10.5px] font-bold flex items-center justify-center ring-1 ring-[#F2EDE3]/15">
+                                  RY
+                                </span>
+                                <div className="leading-tight">
+                                  <p className="text-[12.5px] font-bold">Ryan</p>
+                                  <p className="text-[10px] text-[#BEB6A7]">@ryan · 4 close friends</p>
+                                </div>
+                              </div>
+                              <span className="w-7 h-7 rounded-full bg-[#2F2C27] text-[#BEB6A7] flex items-center justify-center">
+                                <Settings className="w-3.5 h-3.5" />
+                              </span>
+                            </div>
+
+                            {/* Real 3-Segment Profile Switcher: Bits | Talk | Circle */}
+                            <div className="grid grid-cols-3 p-0.5 rounded-[12px] bg-[#2F2C27] text-[10.5px] font-semibold">
+                              <span className="py-1 text-center text-[#BEB6A7]">Bits</span>
+                              <span className="py-1 text-center text-[#BEB6A7]">Talk</span>
+                              <span className="py-1 text-center rounded-[9px] bg-[#24221E] text-[#F2EDE3] shadow-2xs">
+                                Circle
+                              </span>
+                            </div>
+
+                            {/* Interactive Add a Friend Card <-> Live 10s QR Invite */}
+                            <button
+                              type="button"
+                              onClick={() => setShowInviteCard((v) => !v)}
+                              aria-label={showInviteCard ? 'Show circle list' : 'Show in-person invite code'}
+                              className="w-full text-left rounded-[20px] bg-gradient-to-br from-[#25231E] to-[#322E27] border border-[#F2EDE3]/12 p-3 cursor-pointer transition-transform active:scale-[0.98]"
+                            >
+                              {showInviteCard ? (
+                                <div className="flex items-center gap-3">
+                                  <div className="w-14 h-14 rounded-[12px] bg-[#FBF8F1] p-1.5 grid grid-cols-3 gap-0.5 shrink-0">
+                                    {[1, 1, 1, 1, 0, 1, 1, 1, 0].map((on, i) => (
+                                      <span
+                                        key={i}
+                                        className={`rounded-[2px] ${on ? 'bg-[#1B1A17]' : 'bg-[#9AB38E]'}`}
+                                      />
+                                    ))}
+                                  </div>
+                                  <div className="min-w-0">
+                                    <span className="inline-flex items-center gap-1 text-[9.5px] font-bold uppercase tracking-[0.07em] text-[#9AB38E]">
+                                      <Clock className="w-2.5 h-2.5" />
+                                      Rotates every 10s
+                                    </span>
+                                    <p className="font-display text-[13px] font-bold mt-0.5">
+                                      Scan in person
+                                    </p>
+                                    <p className="text-[10px] text-[#BEB6A7] leading-snug">
+                                      Or send a one-time link to someone you know. Tap to flip back.
+                                    </p>
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="flex items-center justify-between gap-2">
+                                  <div>
+                                    <span className="text-[9px] font-bold uppercase tracking-[0.08em] text-[#9AB38E]">
+                                      Close friends only
+                                    </span>
+                                    <p className="font-display text-[14px] font-bold mt-0.5">
+                                      Add a Friend
+                                    </p>
+                                    <p className="text-[10px] text-[#BEB6A7] leading-snug">
+                                      Tap to show your live QR code or personal invite link.
+                                    </p>
+                                  </div>
+                                  <span className="w-9 h-9 rounded-[12px] bg-[#9AB38E]/18 text-[#9AB38E] flex items-center justify-center shrink-0">
+                                    <Nfc className="w-4.5 h-4.5" />
+                                  </span>
+                                </div>
+                              )}
+                            </button>
+
+                            <div className="flex items-center gap-2 px-3 py-1.5 rounded-[12px] bg-[#24221E] border border-[#F2EDE3]/8 text-[10px] text-[#BEB6A7]">
+                              <EyeOff className="w-3.5 h-3.5 text-[#9AB38E] shrink-0" />
+                              <span>Only friends you share appear on profiles.</span>
+                            </div>
+
+                            {/* Inset Grouped Circle List */}
+                            <div className="rounded-[18px] bg-[#24221E] border border-[#F2EDE3]/10 divide-y divide-[#F2EDE3]/8">
+                              {[
+                                { initials: 'ML', name: 'Maya Lin', mutual: '3 mutual friends', bg: 'bg-[#57704F]' },
+                                { initials: 'ST', name: 'Sam Torres', mutual: '3 mutual friends', bg: 'bg-[#5F7480]' },
+                                { initials: 'PK', name: 'Priya Kapoor', mutual: '2 mutual friends', bg: 'bg-[#8C6D53]' },
+                                { initials: 'DR', name: 'Devon Reid', mutual: '2 mutual friends', bg: 'bg-[#9C6358]' },
+                              ].map((f) => (
+                                <div key={f.name} className="px-3 py-2 flex items-center gap-2.5">
+                                  <span
+                                    className={`w-7 h-7 rounded-full ${f.bg} text-[#FBF8F1] text-[10px] font-bold flex items-center justify-center shrink-0`}
+                                  >
+                                    {f.initials}
+                                  </span>
+                                  <div className="min-w-0">
+                                    <p className="text-[11.5px] font-semibold truncate">{f.name}</p>
+                                    <p className="text-[9.5px] text-[#9C9485]">{f.mutual}</p>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+
+                          <MockupDock active="profile" />
+                        </motion.div>
+                      )}
+
+                      {/* 2. FEED (Full-Screen Detent Feed + Frosted Mist Subtitles + 3-Icon Dock) */}
                       {activeMockup === 'feed' && (
                         <motion.div
                           key="screen-feed"
@@ -357,87 +543,175 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                             alt="Candid kitchen moment inside the bits feed"
                             className="absolute inset-0 w-full h-full object-cover"
                           />
-                          <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/60 via-transparent to-black/80" />
+                          <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/62 via-transparent to-black/84" />
 
-                          {/* Top Floating App Chrome */}
-                          <div className="relative z-10 pt-11 px-4 space-y-3">
-                            <div className="flex items-center justify-between">
-                              <BitsWordmark fontSize={20} accentColor="#9AB38E" />
-                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#9AB38E] text-[#171C15] text-[10.5px] font-bold tabular-nums shadow-sm">
+                          {/* Real Top Floating Chrome: bits 1/4 + Daily Prompt Pill + Plus */}
+                          <div className="relative z-10 pt-11 px-3.5 space-y-2.5">
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="h-7 pl-2.5 pr-2 rounded-full bg-black/45 backdrop-blur-xl border border-white/15 inline-flex items-center gap-1.5">
+                                <BitsWordmark fontSize={14} accentColor="#9AB38E" />
+                                <span className="text-[9.5px] text-white/65 tabular-nums">1/4</span>
+                              </span>
+                              <span className="h-7 px-2.5 rounded-full bg-[#9AB38E] text-[#171C15] text-[10px] font-bold tabular-nums inline-flex items-center gap-1 shadow-sm">
                                 <Camera className="w-3 h-3" />
                                 07:42
+                              </span>
+                              <span className="w-7 h-7 rounded-full bg-[#F2EDE3] text-[#1B1A17] inline-flex items-center justify-center shadow-sm">
+                                <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
                               </span>
                             </div>
 
                             <div className="flex items-center gap-2">
-                              <span className="w-8 h-8 rounded-full bg-gradient-to-br from-emerald-500 to-teal-700 text-[11px] font-bold flex items-center justify-center ring-1 ring-white/30">
+                              <span className="w-7 h-7 rounded-full bg-[#57704F] text-[#FBF8F1] text-[10px] font-bold flex items-center justify-center ring-1 ring-white/30">
                                 ML
                               </span>
                               <div className="leading-tight">
-                                <p className="text-[12.5px] font-semibold">Maya Lin</p>
-                                <p className="text-[10.5px] text-white/80">18m ago · 0:14</p>
+                                <p className="text-[12px] font-semibold">Maya Lin</p>
+                                <p className="text-[10px] text-white/75">18m ago · 0:14</p>
                               </div>
                             </div>
                           </div>
 
                           {/* Interactive Tap-to-Mute Hint Pill */}
                           <div className="relative z-10 flex justify-center">
-                            <span className="px-3 py-1.5 rounded-full bg-black/55 backdrop-blur-md border border-white/15 text-[11px] font-medium text-white/95 inline-flex items-center gap-1.5">
+                            <span className="px-3 py-1 rounded-full bg-black/52 backdrop-blur-md border border-white/15 text-[10.5px] font-medium text-white/95 inline-flex items-center gap-1.5">
                               {feedMuted ? (
                                 <>
-                                  <VolumeX className="w-3.5 h-3.5 text-[#9AB38E]" />
+                                  <VolumeX className="w-3 h-3 text-[#9AB38E]" />
                                   <span>Tap screen to unmute</span>
                                 </>
                               ) : (
                                 <>
-                                  <Volume2 className="w-3.5 h-3.5 text-[#9AB38E]" />
+                                  <Volume2 className="w-3 h-3 text-[#9AB38E]" />
                                   <span>Sound on · Hold to pause</span>
                                 </>
                               )}
                             </span>
                           </div>
 
-                          {/* Bottom Caption, Scrubber, Actions, Icon Dock */}
-                          <div className="relative z-10 px-4 pb-4 space-y-2.5">
-                            <p className="text-[12px] leading-snug text-white/95">
-                              First homemade ramen broth from scratch. Worth every hour.
+                          {/* Bottom: Always-on Faint Frosted Mist Subtitles + Caption + Scrub + Comments + 3-Icon Dock */}
+                          <div className="relative z-10 px-3.5 pb-3.5 space-y-2">
+                            {/* Frosted Mist Subtitle Pill */}
+                            <div className="flex justify-center">
+                              <p className="px-2.5 py-1 rounded-[9px] bg-[#161512]/42 backdrop-blur-md text-center text-[11px] leading-snug text-[#F5F1E9]/78">
+                                simmered the broth for four hours and it actually worked
+                              </p>
+                            </div>
+
+                            <p className="text-[11.5px] leading-snug text-white/95">
+                              First homemade ramen broth from scratch.
                             </p>
 
                             {/* Scrub bar */}
                             <div className="flex items-center gap-2">
-                              <span className="w-6 h-6 rounded-full bg-white/20 flex items-center justify-center">
-                                <Pause className="w-3 h-3 fill-current" />
+                              <span className="w-5 h-5 rounded-full bg-white/20 flex items-center justify-center">
+                                <Pause className="w-2.5 h-2.5 fill-current" />
                               </span>
                               <div className="flex-1 h-1 rounded-full bg-white/30 overflow-hidden">
                                 <div className="h-full w-[58%] rounded-full bg-white" />
                               </div>
-                              <span className="w-6 h-6 rounded-full bg-white/20 flex items-center justify-center">
-                                {feedMuted ? <VolumeX className="w-3 h-3" /> : <Volume2 className="w-3 h-3" />}
+                              <span className="w-5 h-5 rounded-full bg-white/20 flex items-center justify-center">
+                                {feedMuted ? <VolumeX className="w-2.5 h-2.5" /> : <Volume2 className="w-2.5 h-2.5" />}
                               </span>
                             </div>
 
-                            {/* Hidden Comments */}
-                            <div className="flex items-center justify-end gap-2">
-                              <span className="h-8 px-3 rounded-full bg-white/18 backdrop-blur-md border border-white/20 text-[11px] font-semibold inline-flex items-center gap-1.5">
-                                <MessageCircle className="w-3.5 h-3.5" />
+                            {/* One-handed Comments pill */}
+                            <div className="flex items-center justify-end">
+                              <span className="h-7 px-3 rounded-full bg-white/18 backdrop-blur-md border border-white/20 text-[10.5px] font-semibold inline-flex items-center gap-1.5">
+                                <MessageCircle className="w-3 h-3" />
                                 3 comments
                               </span>
                             </div>
 
-                            {/* Icon-only floating dock */}
-                            <div className="pt-1 flex justify-center">
-                              <div className="px-5 py-2 rounded-full bg-[#1B1A17]/75 backdrop-blur-xl border border-white/15 flex items-center gap-7 text-white/75">
-                                <span className="w-2 h-2 rounded-full bg-[#9AB38E]" />
-                                <Users className="w-4 h-4" />
-                                <span className="w-5 h-5 rounded-full bg-white/20 text-[9px] font-bold flex items-center justify-center text-white">
-                                  RY
-                                </span>
-                              </div>
-                            </div>
+                            <MockupDock active="feed" />
                           </div>
                         </motion.div>
                       )}
 
+                      {/* 3. ACTIVITY (Chronological iMessage-Style Group-Chat Timeline) */}
+                      {activeMockup === 'activity' && (
+                        <motion.div
+                          key="screen-activity"
+                          initial={{ opacity: 0 }}
+                          animate={{ opacity: 1 }}
+                          exit={{ opacity: 0 }}
+                          transition={{ duration: 0.18 }}
+                          data-testid="mockup-activity-screen"
+                          className="relative flex-1 bg-[#1B1A17] pt-11 px-3.5 pb-3.5 flex flex-col justify-between gap-2"
+                        >
+                          <div className="space-y-2.5">
+                            <div className="flex items-center justify-between px-0.5">
+                              <p className="font-display text-[17px] font-bold">Activity</p>
+                              <span className="text-[10px] font-semibold text-[#9AB38E]">Circle chat</span>
+                            </div>
+
+                            <p className="text-center text-[9.5px] font-medium text-[#9C9485]">
+                              Today · 6:14 PM
+                            </p>
+
+                            {/* Friend posted a bit (left side) */}
+                            <div className="flex items-end gap-1.5">
+                              <span className="w-6 h-6 rounded-full bg-[#57704F] text-[#FBF8F1] text-[9px] font-bold flex items-center justify-center shrink-0">
+                                ML
+                              </span>
+                              <div className="rounded-[16px] rounded-bl-[5px] bg-[#24221E] border border-[#F2EDE3]/10 p-2 max-w-[78%] space-y-1">
+                                <div className="flex items-center gap-2">
+                                  <img
+                                    src="/landing/feed-cooking.jpg"
+                                    alt="Maya shared a video"
+                                    className="w-9 h-11 rounded-[9px] object-cover shrink-0"
+                                  />
+                                  <div className="min-w-0">
+                                    <p className="text-[10.5px] font-semibold">Maya shared a video</p>
+                                    <p className="text-[9.5px] text-[#BEB6A7] truncate">
+                                      First homemade ramen broth...
+                                    </p>
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Your own post / reply (right side) */}
+                            <div className="flex flex-col items-end">
+                              <span className="inline-flex items-center gap-1 text-[9px] text-[#9C9485] mb-0.5 pr-1">
+                                <CornerDownRight className="w-2.5 h-2.5" />
+                                Replied to Maya&apos;s bit
+                              </span>
+                              <div className="rounded-[16px] rounded-br-[5px] bg-[#9AB38E] text-[#171C15] px-3 py-1.5 max-w-[78%] text-[10.5px] font-medium">
+                                Save me a bowl, on my way
+                              </div>
+                            </div>
+
+                            {/* Friend replied (left side with iMessage quote header) */}
+                            <div className="flex items-end gap-1.5">
+                              <span className="w-6 h-6 rounded-full bg-[#5F7480] text-[#FBF8F1] text-[9px] font-bold flex items-center justify-center shrink-0">
+                                ST
+                              </span>
+                              <div className="max-w-[78%]">
+                                <span className="inline-flex items-center gap-1 text-[9px] text-[#9C9485] mb-0.5 pl-1">
+                                  <CornerDownRight className="w-2.5 h-2.5" />
+                                  Replied to you
+                                </span>
+                                <div className="rounded-[16px] rounded-bl-[5px] bg-[#24221E] border border-[#F2EDE3]/10 px-3 py-1.5 text-[10.5px] text-[#F2EDE3]">
+                                  Bringing chili crisp too
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* System pill */}
+                            <div className="flex justify-center pt-0.5">
+                              <span className="px-2.5 py-1 rounded-full bg-[#2F2C27] text-[9.5px] text-[#BEB6A7] inline-flex items-center gap-1">
+                                <Clock className="w-2.5 h-2.5 text-[#9AB38E]" />
+                                The Daily Prompt was here
+                              </span>
+                            </div>
+                          </div>
+
+                          <MockupDock active="activity" unread={false} />
+                        </motion.div>
+                      )}
+
+                      {/* 4. DAILY PROMPT (Prompt-First Locked Gate <-> Frosted Banner Viewer + Concise Reply) */}
                       {activeMockup === 'prompt' && (
                         <motion.div
                           key="screen-prompt"
@@ -445,61 +719,90 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                           animate={{ opacity: 1 }}
                           exit={{ opacity: 0 }}
                           transition={{ duration: 0.18 }}
-                          className="relative flex-1 bg-[#1B1A17] pt-12 px-4 pb-5 flex flex-col justify-between"
+                          onClick={() => setPromptUnlocked((u) => !u)}
+                          className="relative flex-1 bg-[#1B1A17] flex flex-col justify-between cursor-pointer select-none overflow-hidden"
                         >
-                          <div className="space-y-3">
-                            <div className="flex items-center justify-between">
-                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#9AB38E]/18 text-[#9AB38E] text-[10.5px] font-bold tabular-nums">
-                                <Clock className="w-3 h-3" />
-                                08:14 remaining
-                              </span>
-                              <span className="text-[10.5px] text-white/60">10-minute window</span>
-                            </div>
+                          {promptUnlocked ? (
+                            <>
+                              <img
+                                src="/landing/prompt-coffee.jpg"
+                                alt="Sam's daily prompt photo"
+                                className="absolute inset-0 w-full h-full object-cover"
+                              />
+                              <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/82 via-transparent to-black/80" />
 
-                            <div className="rounded-[22px] bg-[#24221E] border border-white/10 p-4 space-y-2.5 text-center">
-                              <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[#9AB38E]">
-                                Today&apos;s Daily Prompt
-                              </p>
-                              <h3 className="font-display text-[17px] font-bold leading-snug">
-                                What is sitting right in front of you?
-                              </h3>
-                              <p className="text-[11px] text-white/65 leading-snug">
-                                Capture a live photo or video before time runs out to unlock your
-                                friends&apos; answers.
-                              </p>
-                              <div className="pt-1">
-                                <span className="w-full h-9 rounded-full bg-[#9AB38E] text-[#171C15] text-[12px] font-bold inline-flex items-center justify-center gap-1.5">
+                              {/* Progress + Author + Prominent Today's Prompt Frosted Banner */}
+                              <div className="relative z-10 pt-11 px-3.5 space-y-2">
+                                <div className="flex items-center gap-1">
+                                  <span className="h-[2.5px] flex-1 rounded-full bg-white" />
+                                  <span className="h-[2.5px] flex-1 rounded-full bg-white/30" />
+                                  <span className="h-[2.5px] flex-1 rounded-full bg-white/30" />
+                                  <span className="h-[2.5px] flex-1 rounded-full bg-white/30" />
+                                </div>
+
+                                <div className="flex items-center gap-2">
+                                  <span className="w-6 h-6 rounded-full bg-[#5F7480] text-[9px] font-bold flex items-center justify-center ring-1 ring-white/30">
+                                    ST
+                                  </span>
+                                  <span className="text-[11.5px] font-semibold">Sam Torres</span>
+                                  <span className="text-[10px] text-white/65">2m</span>
+                                </div>
+
+                                <div className="rounded-[16px] bg-black/50 backdrop-blur-xl border border-white/15 px-3 py-2 text-center">
+                                  <p className="text-[8.5px] font-bold uppercase tracking-[0.1em] text-[#9AB38E]">
+                                    Today&apos;s Prompt
+                                  </p>
+                                  <p className="font-display text-[14.5px] font-bold leading-snug mt-0.5">
+                                    What is sitting right in front of you?
+                                  </p>
+                                </div>
+                              </div>
+
+                              {/* Bottom Concise Camera + Reply Button */}
+                              <div className="relative z-10 px-3.5 pb-4 flex items-center justify-between gap-2">
+                                <span className="text-[10px] text-white/75">Tap to see locked gate</span>
+                                <span className="h-8 px-3.5 rounded-full bg-[#9AB38E] text-[#171C15] text-[11px] font-bold inline-flex items-center gap-1.5 shadow-md">
                                   <Camera className="w-3.5 h-3.5" />
-                                  Answer Now
+                                  Reply
                                 </span>
                               </div>
-                            </div>
-                          </div>
+                            </>
+                          ) : (
+                            <div className="flex-1 pt-12 px-4 pb-5 flex flex-col justify-between text-center">
+                              <div className="flex justify-center">
+                                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#9AB38E]/18 text-[#9AB38E] text-[10.5px] font-bold tabular-nums">
+                                  <Clock className="w-3 h-3" />
+                                  08:14 left
+                                </span>
+                              </div>
 
-                          {/* 4 Friends' Candid Moments Strip */}
-                          <div className="space-y-2">
-                            <p className="text-[10.5px] font-semibold text-white/70">
-                              4 friends answered · Clears tomorrow
-                            </p>
-                            <div className="grid grid-cols-2 gap-2">
-                              {[
-                                { img: '/landing/prompt-coffee.jpg', name: 'Sam' },
-                                { img: '/landing/prompt-walk.jpg', name: 'Priya' },
-                                { img: '/landing/prompt-dog.jpg', name: 'Devon' },
-                                { img: '/landing/prompt-desk.jpg', name: 'Maya' },
-                              ].map((item) => (
-                                <div key={item.name} className="relative aspect-[4/3] rounded-[14px] overflow-hidden border border-white/10">
-                                  <img src={item.img} alt={`${item.name}'s daily prompt answer`} className="w-full h-full object-cover" />
-                                  <span className="absolute bottom-1.5 left-1.5 px-2 py-0.5 rounded-full bg-black/60 backdrop-blur-md text-[10px] font-semibold">
-                                    {item.name}
+                              <div className="space-y-3 my-auto">
+                                <p className="text-[10px] font-bold uppercase tracking-[0.1em] text-[#9AB38E]">
+                                  Today&apos;s Prompt
+                                </p>
+                                <h3 className="font-display text-[21px] font-bold leading-tight">
+                                  What is sitting right in front of you?
+                                </h3>
+                                <p className="text-[11px] text-[#BEB6A7] leading-relaxed">
+                                  4 friends answered. Capture a live photo or video before the 10 minutes end.
+                                </p>
+                                <div className="pt-1">
+                                  <span className="w-full h-10 rounded-full bg-[#9AB38E] text-[#171C15] text-[12px] font-bold inline-flex items-center justify-center gap-1.5">
+                                    <Camera className="w-3.5 h-3.5" />
+                                    Answer now
                                   </span>
                                 </div>
-                              ))}
+                              </div>
+
+                              <p className="text-[10px] text-[#9C9485]">
+                                Tap anywhere to view friends&apos; answers
+                              </p>
                             </div>
-                          </div>
+                          )}
                         </motion.div>
                       )}
 
+                      {/* 5. VOICE TALK (Morphing Play <-> Scrubbable Waveform + Caption) */}
                       {activeMockup === 'talk' && (
                         <motion.div
                           key="screen-talk"
@@ -507,28 +810,27 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                           animate={{ opacity: 1 }}
                           exit={{ opacity: 0 }}
                           transition={{ duration: 0.18 }}
-                          className="relative flex-1 bg-[#1B1A17] pt-12 px-4 pb-5 flex flex-col justify-between"
+                          className="relative flex-1 bg-[#1B1A17] pt-11 px-3.5 pb-3.5 flex flex-col justify-between"
                         >
                           <div className="flex items-center gap-2">
-                            <span className="w-8 h-8 rounded-full bg-gradient-to-br from-amber-500 to-orange-700 text-[11px] font-bold flex items-center justify-center">
+                            <span className="w-8 h-8 rounded-full bg-[#8C6D53] text-[#FBF8F1] text-[10.5px] font-bold flex items-center justify-center">
                               PK
                             </span>
                             <div className="leading-tight">
-                              <p className="text-[12.5px] font-semibold">Priya Kapoor</p>
-                              <p className="text-[10.5px] text-white/60">32m ago · Voice Talk</p>
+                              <p className="text-[12px] font-semibold">Priya Kapoor</p>
+                              <p className="text-[10px] text-[#9C9485]">32m ago · Voice Talk</p>
                             </div>
                           </div>
 
-                          {/* Interactive Morphing Play <-> Waveform */}
-                          <div className="flex flex-col items-center gap-4 my-auto">
+                          <div className="flex flex-col items-center gap-3.5 my-auto">
                             <button
                               type="button"
                               onClick={() => setTalkPlaying((p) => !p)}
                               aria-label={talkPlaying ? 'Pause voice talk' : 'Play voice talk'}
                               className={`transition-all duration-300 cursor-pointer flex items-center justify-center ${
                                 talkPlaying
-                                  ? 'w-full h-16 px-4 rounded-[22px] bg-[#24221E] border border-[#9AB38E]/45 gap-1'
-                                  : 'w-24 h-24 rounded-full bg-[#9AB38E] text-[#171C15] shadow-[0_0_40px_rgba(154,179,142,0.28)]'
+                                  ? 'w-full h-15 px-3.5 rounded-[20px] bg-[#24221E] border border-[#9AB38E]/45 gap-1'
+                                  : 'w-22 h-22 rounded-full bg-[#9AB38E] text-[#171C15] shadow-[0_0_36px_rgba(154,179,142,0.28)]'
                               }`}
                             >
                               {talkPlaying ? (
@@ -536,33 +838,40 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                                   <span
                                     key={i}
                                     className="flex-1 rounded-full bg-[#9AB38E] transition-all"
-                                    style={{ height: `${Math.max(18, Math.round(h * 0.55))}%`, opacity: i < 11 ? 1 : 0.35 }}
+                                    style={{
+                                      height: `${Math.max(18, Math.round(h * 0.55))}%`,
+                                      opacity: i < 11 ? 1 : 0.35,
+                                    }}
                                   />
                                 ))
                               ) : (
-                                <Play className="w-9 h-9 fill-current translate-x-0.5" />
+                                <Play className="w-8 h-8 fill-current translate-x-0.5" />
                               )}
                             </button>
 
-                            <p className="text-[11px] font-semibold text-[#9AB38E]">
+                            <p className="text-[10.5px] font-semibold text-[#9AB38E]">
                               {talkPlaying ? '0:16 / 0:28 · Tap to pause' : 'Tap to hear the morphing player'}
                             </p>
 
-                            <p className="text-[12.5px] leading-relaxed text-white/75 text-center px-2">
-                              &ldquo;Quick thought on the way home: we should grab tacos by the park
-                              this Friday before the rain rolls in.&rdquo;
+                            <p className="text-[12px] leading-relaxed text-[#BEB6A7] text-center px-2">
+                              &ldquo;Quick thought on the way home: tacos by the park Friday before
+                              the rain rolls in?&rdquo;
                             </p>
                           </div>
 
-                          <div className="flex items-center justify-end pt-2 border-t border-white/10">
-                            <span className="h-8 px-3 rounded-full bg-white/10 text-[11px] font-semibold inline-flex items-center gap-1.5">
-                              <MessageCircle className="w-3.5 h-3.5" />
-                              4 comments
-                            </span>
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-end pt-2 border-t border-[#F2EDE3]/10">
+                              <span className="h-7 px-3 rounded-full bg-[#2F2C27] text-[10.5px] font-semibold inline-flex items-center gap-1.5">
+                                <MessageCircle className="w-3 h-3" />
+                                4 comments
+                              </span>
+                            </div>
+                            <MockupDock active="feed" />
                           </div>
                         </motion.div>
                       )}
 
+                      {/* 6. VIDEO STUDIO (Multi-Clip + Per-Layer Append + Tracks | Light | Text Deck) */}
                       {activeMockup === 'studio' && (
                         <motion.div
                           key="screen-studio"
@@ -570,105 +879,105 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                           animate={{ opacity: 1 }}
                           exit={{ opacity: 0 }}
                           transition={{ duration: 0.18 }}
-                          className="relative flex-1 bg-[#1B1A17] pt-11 px-3.5 pb-4 flex flex-col justify-between gap-2.5"
+                          className="relative flex-1 bg-[#1B1A17] pt-11 px-3 pb-3.5 flex flex-col justify-between gap-2"
                         >
-                          <div className="flex items-center justify-between px-0.5">
-                            <span className="text-[11px] text-white/70 font-medium">Back</span>
-                            <span className="text-[11.5px] font-bold">Video Studio</span>
-                            <span className="px-2.5 py-1 rounded-full bg-[#9AB38E] text-[#171C15] text-[10.5px] font-bold">
-                              Publish
-                            </span>
+                          {/* Real Studio Header: Back + Undo/Redo + Export + Publish */}
+                          <div className="flex items-center justify-between gap-1">
+                            <div className="flex items-center gap-1">
+                              <span className="px-2 py-0.5 rounded-full bg-white/10 text-[10px] font-semibold">
+                                Back
+                              </span>
+                              <span className="w-5 h-5 rounded-full bg-white/10 inline-flex items-center justify-center text-white/75">
+                                <Undo2 className="w-2.5 h-2.5" />
+                              </span>
+                              <span className="w-5 h-5 rounded-full bg-white/10 inline-flex items-center justify-center text-white/40">
+                                <Redo2 className="w-2.5 h-2.5" />
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1">
+                              <span className="px-2 py-0.5 rounded-full bg-white/12 text-[10px] font-semibold">
+                                Export
+                              </span>
+                              <span className="px-2.5 py-0.5 rounded-full bg-white text-[#141413] text-[10px] font-bold">
+                                Publish
+                              </span>
+                            </div>
                           </div>
 
-                          {/* Video Preview Frame */}
-                          <div className="relative flex-1 min-h-0 rounded-[18px] overflow-hidden border border-white/12">
-                            <img src="/landing/feed-vinyl.jpg" alt="Video Studio preview with text overlay" className="w-full h-full object-cover" />
+                          {/* Preview Frame */}
+                          <div className="relative flex-1 min-h-0 rounded-[16px] overflow-hidden border border-white/12">
+                            <img
+                              src="/landing/feed-vinyl.jpg"
+                              alt="Video Studio preview with text overlay"
+                              className="w-full h-full object-cover"
+                            />
                             <div className="absolute inset-x-4 top-[38%] flex justify-center">
-                              <span className="px-3 py-1 rounded-[10px] bg-black/55 backdrop-blur-md text-[12px] font-display font-semibold">
+                              <span className="px-2.5 py-1 rounded-[9px] bg-black/58 backdrop-blur-md text-[11.5px] font-display font-semibold">
                                 Sunday records
                               </span>
                             </div>
                           </div>
 
-                          {/* Multi-Track Mobile Timeline */}
-                          <div className="rounded-[18px] bg-[#24221E] border border-white/10 p-2.5 space-y-1.5">
-                            {[
-                              { tag: 'V1', label: 'Main clip · 0:12', w: '92%', color: 'bg-[#9AB38E]/90 text-[#171C15]' },
-                              { tag: 'T', label: 'Sunday records', w: '58%', color: 'bg-white/20 text-white' },
-                              { tag: 'A1', label: 'Voiceover', w: '70%', color: 'bg-[#45705b]/45 text-[#b9dfcb]' },
-                            ].map((track) => (
-                              <div key={track.tag} className="flex items-center gap-2">
-                                <span className="w-6 text-[10px] font-mono font-bold text-white/70">{track.tag}</span>
-                                <div className="flex-1 h-5 rounded-[7px] bg-white/8 overflow-hidden p-0.5">
-                                  <div
-                                    className={`h-full rounded-[5px] px-2 flex items-center text-[9.5px] font-semibold ${track.color}`}
-                                    style={{ width: track.w }}
-                                  >
-                                    {track.label}
-                                  </div>
+                          {/* Real 3-Tab Deck: Tracks | Light | Text */}
+                          <div className="grid grid-cols-3 p-0.5 rounded-[10px] bg-white/10 text-[9.5px] font-semibold">
+                            <span className="py-1 rounded-[8px] bg-white text-[#141413] inline-flex items-center justify-center gap-1">
+                              <Layers className="w-2.5 h-2.5" />
+                              Tracks
+                            </span>
+                            <span className="py-1 text-white/70 inline-flex items-center justify-center gap-1">
+                              <SunMedium className="w-2.5 h-2.5" />
+                              Light
+                            </span>
+                            <span className="py-1 text-white/70 inline-flex items-center justify-center gap-1">
+                              <Type className="w-2.5 h-2.5" />
+                              Text
+                            </span>
+                          </div>
+
+                          {/* Multi-Clip Timeline with per-layer + append */}
+                          <div className="rounded-[15px] bg-[#24221E] border border-white/10 p-2 space-y-1.5">
+                            <div className="flex items-center gap-1.5">
+                              <span className="w-10 text-[9px] font-semibold text-white/75 truncate">Clip 1</span>
+                              <div className="flex-1 h-5 rounded-[6px] bg-white/8 p-0.5 flex gap-0.5">
+                                <div className="h-full w-[58%] rounded-[4px] bg-[#9AB38E] text-[#171C15] px-1.5 flex items-center text-[8.5px] font-bold">
+                                  0:06
+                                </div>
+                                <div className="h-full w-[38%] rounded-[4px] bg-[#9AB38E]/75 text-[#171C15] px-1.5 flex items-center text-[8.5px] font-bold">
+                                  Clip 2
                                 </div>
                               </div>
-                            ))}
-                            <div className="pt-1 flex items-center justify-around text-[10px] text-white/75">
-                              <span className="inline-flex items-center gap-1"><Layers className="w-3 h-3 text-[#9AB38E]" />Overlay</span>
-                              <span className="inline-flex items-center gap-1"><Mic className="w-3 h-3 text-[#9AB38E]" />Voice</span>
-                              <span className="inline-flex items-center gap-1"><Sliders className="w-3 h-3 text-[#9AB38E]" />Light</span>
-                            </div>
-                          </div>
-                        </motion.div>
-                      )}
-
-                      {activeMockup === 'circle' && (
-                        <motion.div
-                          key="screen-circle"
-                          initial={{ opacity: 0 }}
-                          animate={{ opacity: 1 }}
-                          exit={{ opacity: 0 }}
-                          transition={{ duration: 0.18 }}
-                          className="relative flex-1 bg-[#1B1A17] pt-12 px-4 pb-5 flex flex-col justify-between gap-3"
-                        >
-                          <div className="space-y-3">
-                            <div className="rounded-[20px] bg-gradient-to-br from-[#25231E] to-[#322E27] border border-white/12 p-3.5 flex items-center justify-between gap-2">
-                              <div>
-                                <span className="text-[9.5px] font-bold uppercase tracking-[0.08em] text-[#9AB38E]">
-                                  In-Person Only
-                                </span>
-                                <p className="font-display text-[14px] font-bold mt-0.5">Add a Friend</p>
-                                <p className="text-[10.5px] text-white/65">Scan or tap in person. No search bar.</p>
-                              </div>
-                              <span className="w-9 h-9 rounded-[12px] bg-[#9AB38E]/18 text-[#9AB38E] flex items-center justify-center shrink-0">
-                                <QrCode className="w-4.5 h-4.5" />
+                              <span className="w-5 h-5 rounded-full bg-white/12 inline-flex items-center justify-center text-white/85">
+                                <Plus className="w-2.5 h-2.5" />
                               </span>
                             </div>
-
-                            <div className="flex items-center gap-2 px-3 py-2 rounded-[14px] bg-white/5 text-[10.5px] text-white/70">
-                              <EyeOff className="w-3.5 h-3.5 text-[#9AB38E] shrink-0" />
-                              <span>Follower counts hidden. Mutual friends only.</span>
-                            </div>
-
-                            <div className="rounded-[18px] bg-[#24221E] border border-white/10 divide-y divide-white/8">
-                              {[
-                                { initials: 'ML', name: 'Maya Lin', mutual: '3 mutual friends', grad: 'from-emerald-500 to-teal-700' },
-                                { initials: 'ST', name: 'Sam Torres', mutual: '3 mutual friends', grad: 'from-sky-500 to-indigo-700' },
-                                { initials: 'PK', name: 'Priya Kapoor', mutual: '2 mutual friends', grad: 'from-amber-500 to-orange-700' },
-                                { initials: 'DR', name: 'Devon Reid', mutual: '2 mutual friends', grad: 'from-rose-500 to-pink-700' },
-                              ].map((f) => (
-                                <div key={f.name} className="px-3 py-2.5 flex items-center gap-2.5">
-                                  <span className={`w-8 h-8 rounded-full bg-gradient-to-br ${f.grad} text-[10.5px] font-bold flex items-center justify-center shrink-0`}>
-                                    {f.initials}
-                                  </span>
-                                  <div className="min-w-0">
-                                    <p className="text-[12px] font-semibold truncate">{f.name}</p>
-                                    <p className="text-[10px] text-white/55">{f.mutual}</p>
-                                  </div>
+                            <div className="flex items-center gap-1.5">
+                              <span className="w-10 text-[9px] font-semibold text-white/75 truncate">Voice</span>
+                              <div className="flex-1 h-5 rounded-[6px] bg-white/8 p-0.5">
+                                <div className="h-full w-[72%] rounded-[4px] bg-[#57704F]/55 px-1.5 flex items-center gap-0.5">
+                                  {WAVE_BARS.slice(0, 12).map((h, i) => (
+                                    <span
+                                      key={i}
+                                      className="flex-1 rounded-full bg-[#9AB38E]"
+                                      style={{ height: `${Math.max(25, Math.round(h * 0.7))}%` }}
+                                    />
+                                  ))}
                                 </div>
-                              ))}
+                              </div>
+                              <span className="w-5 h-5 rounded-full bg-white/12 inline-flex items-center justify-center text-white/85">
+                                <Plus className="w-2.5 h-2.5" />
+                              </span>
+                            </div>
+                            <div className="pt-0.5 flex items-center justify-between gap-1.5 text-[9px] font-semibold">
+                              <span className="flex-1 h-6 rounded-full bg-white/12 inline-flex items-center justify-center gap-1">
+                                <Mic className="w-2.5 h-2.5 text-[#9AB38E]" />
+                                Record Voiceover
+                              </span>
+                              <span className="h-6 px-2 rounded-full bg-white/12 inline-flex items-center justify-center gap-1">
+                                <Plus className="w-2.5 h-2.5 text-[#9AB38E]" />
+                                On top
+                              </span>
                             </div>
                           </div>
-
-                          <p className="text-[10px] text-center text-white/45">
-                            Your Circle · 4 close friends
-                          </p>
                         </motion.div>
                       )}
                     </AnimatePresence>
@@ -680,83 +989,129 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </section>
 
         {/* ================================================================= */}
-        {/* 2. THE IDEA                                                       */}
+        {/* 2. THE CLOSE-FRIENDS PARADIGM (The Heart of bits)                 */}
         {/* ================================================================= */}
-        <section id="premise" className="border-t border-[var(--separator)] bg-[var(--bg-card)]/55">
+        <section id="circle" className="border-t border-[var(--separator)] bg-[var(--bg-card)]/55">
           <div className="mx-auto max-w-6xl px-5 sm:px-8 py-16 lg:py-22 space-y-10">
-            <div className="max-w-xl space-y-2.5">
+            <div className="max-w-2xl space-y-2.5">
               <p className="text-[12px] font-bold uppercase tracking-[0.09em] text-[var(--warm-accent)]">
-                The Idea
+                Close Friends Only
               </p>
               <h2 className="font-display text-[30px] sm:text-[40px] font-bold leading-[1.12] tracking-[-0.03em]">
-                Made for a two-minute check-in.
+                The only way to follow someone is if you know them.
               </h2>
               <p className="text-[15.5px] sm:text-[17px] leading-relaxed text-[var(--label-secondary)]">
-                See today&apos;s moments from your circle, leave a quick reply, and get back to your day.
+                Every connection on bits is mutual and starts person to person. Your circle stays
+                small, familiar, and built around real friendships.
               </p>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
               {[
                 {
-                  icon: Sparkles,
-                  title: 'One post at a time',
-                  body: 'Each flick snaps cleanly to the next bit and stops at today\'s caught-up screen.',
+                  step: '01',
+                  icon: QrCode,
+                  title: 'Invite in person or by link',
+                  body: 'Show your rotating 10-second QR code when you hang out, or text a one-time personal invite link directly to a friend.',
                 },
                 {
-                  icon: EyeOff,
-                  title: 'Mutual friends only',
-                  body: 'Connect in person by QR code or invite link. Profiles show only the friends you share.',
+                  step: '02',
+                  icon: Users,
+                  title: 'Both in each other\'s circle',
+                  body: 'Accepting an invite connects you mutually. Profiles only display the friends you already share.',
                 },
                 {
-                  icon: Camera,
-                  title: 'Straight from your camera',
-                  body: 'Photos and videos come live from your camera or Bits Studio, with comments tucked neatly in a drawer.',
+                  step: '03',
+                  icon: Shield,
+                  title: 'Real moments from your people',
+                  body: 'Everything in your feed comes live from your friends\' cameras, snaps one bit at a time, and stops when you are caught up.',
                 },
               ].map((card) => (
-                <div key={card.title} className="ios-card rounded-[26px] p-6 space-y-2.5">
-                  <div className="w-10 h-10 rounded-[14px] bg-[var(--warm-tint)] text-[var(--warm-accent)] flex items-center justify-center">
-                    <card.icon className="w-5 h-5" />
+                <div key={card.title} className="ios-card rounded-[26px] p-6 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div className="w-10 h-10 rounded-[14px] bg-[var(--warm-tint)] text-[var(--warm-accent)] flex items-center justify-center">
+                      <card.icon className="w-5 h-5" />
+                    </div>
+                    <span className="font-mono text-[12px] font-bold text-[var(--label-tertiary)]">
+                      {card.step}
+                    </span>
                   </div>
                   <h3 className="font-display text-[19px] font-bold tracking-[-0.02em]">{card.title}</h3>
                   <p className="text-[14px] leading-relaxed text-[var(--label-secondary)]">{card.body}</p>
                 </div>
               ))}
             </div>
+
+            {/* Compact Circle Connection Visual Strip */}
+            <div className="ios-card rounded-[28px] p-5 sm:p-7 grid grid-cols-1 md:grid-cols-3 gap-4 items-center">
+              <div className="flex items-center gap-3">
+                <span className="w-10 h-10 rounded-[14px] bg-[var(--warm-tint)] text-[var(--warm-accent)] flex items-center justify-center shrink-0">
+                  <Link2 className="w-5 h-5" />
+                </span>
+                <div>
+                  <p className="text-[13.5px] font-bold">Personal invites</p>
+                  <p className="text-[12.5px] text-[var(--label-secondary)]">
+                    Each QR code expires in 10 seconds, and open links can be revoked anytime.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-3">
+                <span className="w-10 h-10 rounded-[14px] bg-[var(--warm-tint)] text-[var(--warm-accent)] flex items-center justify-center shrink-0">
+                  <EyeOff className="w-5 h-5" />
+                </span>
+                <div>
+                  <p className="text-[13.5px] font-bold">Hidden social graph</p>
+                  <p className="text-[12.5px] text-[var(--label-secondary)]">
+                    Friends outside your own circle stay invisible across profiles, replies, and mentions.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-3">
+                <span className="w-10 h-10 rounded-[14px] bg-[var(--warm-tint)] text-[var(--warm-accent)] flex items-center justify-center shrink-0">
+                  <User className="w-5 h-5" />
+                </span>
+                <div>
+                  <p className="text-[13.5px] font-bold">Profile + Circle together</p>
+                  <p className="text-[12.5px] text-[var(--label-secondary)]">
+                    Browse a friend&apos;s Bits and Talks as a scrollable feed, and manage your circle on your profile.
+                  </p>
+                </div>
+              </div>
+            </div>
           </div>
         </section>
 
         {/* ================================================================= */}
-        {/* 3. FEATURES WITH VISUAL MOCKUPS                                   */}
+        {/* 3. INSIDE THE APP (Matching Every Shipped Feature & UI Surface)   */}
         {/* ================================================================= */}
         <section id="features" className="border-t border-[var(--separator)]">
           <div className="mx-auto max-w-6xl px-5 sm:px-8 py-16 lg:py-22 space-y-18">
             <div className="max-w-xl space-y-2.5">
               <p className="text-[12px] font-bold uppercase tracking-[0.09em] text-[var(--warm-accent)]">
-                Features
+                Inside the App
               </p>
               <h2 className="font-display text-[30px] sm:text-[40px] font-bold leading-[1.12] tracking-[-0.03em]">
-                Designed around real moments.
+                Warm, calm, and built for one thumb.
               </h2>
             </div>
 
-            {/* Feature Row 1: Full-Screen Feed, Gestures & Video Replies */}
+            {/* Feature Row 1: Full-Screen Feed, Subtitles & Video Replies */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
               <div className="lg:col-span-5 space-y-4">
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--warm-tint)] text-[var(--warm-accent)] text-[11.5px] font-bold">
                   <Play className="w-3.5 h-3.5 fill-current" />
-                  Feed &amp; Video Replies
+                  Feed &amp; Comments
                 </span>
                 <h3 className="font-display text-[26px] sm:text-[32px] font-bold leading-[1.15] tracking-[-0.025em]">
-                  Full-screen media, controlled with one thumb.
+                  Full-screen bits with faint subtitles and one-handed comments.
                 </h3>
                 <p className="text-[15px] leading-relaxed text-[var(--label-secondary)]">
-                  Photos and videos fill the screen in their natural shape. Tap to mute, press and
-                  hold to pause, and drag to scrub. Tap <strong>Video Reply</strong> to respond with
-                  a clip that shows up in the feed and inside the post&apos;s comments.
+                  Videos play with quiet Frosted Mist captions at the bottom. Tap to mute, hold to
+                  pause, and drag to scrub. Open the comments drawer for nested threads, voice
+                  notes, video replies, and Bits GIFs clipped straight from friends&apos; videos.
                 </p>
                 <div className="flex flex-wrap gap-2 pt-1">
-                  {['Tap to mute', 'Hold to pause', 'Drag to scrub', 'Video replies in comments'].map((chip) => (
+                  {['Tap to mute', 'Hold to pause', 'Faint subtitles', 'Bits GIFs & video replies'].map((chip) => (
                     <span
                       key={chip}
                       className="px-3 py-1 rounded-full bg-[var(--bg-secondary)] text-[12px] font-semibold text-[var(--label-primary)]"
@@ -769,12 +1124,16 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
               {/* Dual Phone Screenshot Visual */}
               <div className="lg:col-span-7 grid grid-cols-2 gap-4 sm:gap-6">
-                <div className="rounded-[28px] bg-[#24221E] p-2 shadow-xl ring-1 ring-white/10">
+                <div className="rounded-[28px] bg-[#24221E] p-2 shadow-xl ring-1 ring-[#F2EDE3]/10">
                   <div className="relative aspect-[9/15] rounded-[22px] overflow-hidden bg-[#1B1A17] text-[#F2EDE3]">
-                    <img src="/landing/feed-vinyl.jpg" alt="Video post with tactile scrub bar in bits" className="w-full h-full object-cover" />
-                    <div className="absolute inset-0 bg-gradient-to-b from-black/50 via-transparent to-black/80" />
+                    <img
+                      src="/landing/feed-vinyl.jpg"
+                      alt="Video post with tactile scrub bar in bits"
+                      className="w-full h-full object-cover"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-b from-black/52 via-transparent to-black/82" />
                     <div className="absolute top-3 left-3 right-3 flex items-center gap-2">
-                      <span className="w-7 h-7 rounded-full bg-gradient-to-br from-sky-500 to-indigo-700 text-[10px] font-bold flex items-center justify-center">
+                      <span className="w-7 h-7 rounded-full bg-[#5F7480] text-[10px] font-bold flex items-center justify-center">
                         ST
                       </span>
                       <div className="leading-tight">
@@ -783,6 +1142,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       </div>
                     </div>
                     <div className="absolute bottom-3 inset-x-3 space-y-2">
+                      <div className="flex justify-center">
+                        <p className="px-2 py-0.5 rounded-[8px] bg-[#161512]/42 backdrop-blur-md text-[10px] text-[#F5F1E9]/80 text-center">
+                          found this pressing at the flea market
+                        </p>
+                      </div>
                       <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-black/55 backdrop-blur-md border border-white/15 text-[10px] font-medium">
                         <CornerDownRight className="w-3 h-3 text-[#9AB38E]" />
                         Video reply to Maya
@@ -794,10 +1158,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   </div>
                 </div>
 
-                <div className="rounded-[28px] bg-[#24221E] p-2 shadow-xl ring-1 ring-white/10 translate-y-4">
+                <div className="rounded-[28px] bg-[#24221E] p-2 shadow-xl ring-1 ring-[#F2EDE3]/10 translate-y-4">
                   <div className="relative aspect-[9/15] rounded-[22px] overflow-hidden bg-[#1B1A17] text-[#F2EDE3]">
-                    <img src="/landing/feed-cooking.jpg" alt="Hold to pause view in the bits feed" className="w-full h-full object-cover" />
-                    <div className="absolute inset-0 bg-gradient-to-b from-black/55 via-transparent to-black/75" />
+                    <img
+                      src="/landing/feed-cooking.jpg"
+                      alt="Hold to pause view in the bits feed"
+                      className="w-full h-full object-cover"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-b from-black/55 via-transparent to-black/78" />
                     <div className="absolute top-3 left-1/2 -translate-x-1/2 px-2.5 py-1 rounded-full bg-black/60 backdrop-blur-md border border-white/15 text-[10px] font-semibold inline-flex items-center gap-1">
                       <Pause className="w-2.5 h-2.5 fill-current" />
                       Paused
@@ -807,7 +1175,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                         Sunday night ramen broth finally hit the spot.
                       </p>
                       <div className="flex items-center justify-end text-[10px] font-semibold">
-                        <span className="px-2.5 py-1 rounded-full bg-white/15">3 comments</span>
+                        <span className="px-2.5 py-1 rounded-full bg-white/15 inline-flex items-center gap-1">
+                          <MessageCircle className="w-3 h-3" />3 comments
+                        </span>
                       </div>
                     </div>
                   </div>
@@ -815,7 +1185,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               </div>
             </div>
 
-            {/* Feature Row 2: The Random 10-Minute Daily Prompt */}
+            {/* Feature Row 2: Prompt-First Daily Prompt */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
               <div className="lg:col-span-7 order-2 lg:order-1 grid grid-cols-2 gap-3.5 sm:gap-4">
                 {[
@@ -824,8 +1194,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   { img: '/landing/prompt-dog.jpg', name: 'Devon', time: '6m after ping' },
                   { img: '/landing/prompt-desk.jpg', name: 'Maya', time: '8m after ping' },
                 ].map((shot) => (
-                  <div key={shot.name} className="relative aspect-[4/3] rounded-[22px] overflow-hidden border border-[var(--separator)] shadow-md bg-black text-white">
-                    <img src={shot.img} alt={`${shot.name} daily prompt photo`} className="w-full h-full object-cover" />
+                  <div
+                    key={shot.name}
+                    className="relative aspect-[4/3] rounded-[22px] overflow-hidden border border-[var(--separator)] shadow-md bg-[#1B1A17] text-white"
+                  >
+                    <img
+                      src={shot.img}
+                      alt={`${shot.name} daily prompt photo`}
+                      className="w-full h-full object-cover"
+                    />
                     <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-black/80 to-transparent flex items-end justify-between">
                       <span className="text-[12.5px] font-bold">{shot.name}</span>
                       <span className="text-[10.5px] text-white/80">{shot.time}</span>
@@ -843,17 +1220,17 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   One surprise question. Ten minutes to answer.
                 </h3>
                 <p className="text-[15px] leading-relaxed text-[var(--label-secondary)]">
-                  Once a day outside work hours, bits pings your circle. Open the app to see the
-                  question and snap a live photo or video before time runs out.
+                  Once a day, bits pings your circle. Open the prompt, snap a live photo or video
+                  while the question sits front and center, and reply to friends with a quick clip.
                 </p>
                 <ul className="space-y-2 text-[14px] text-[var(--label-secondary)]">
                   <li className="flex items-start gap-2">
                     <Check className="w-4 h-4 text-[var(--warm-accent)] shrink-0 mt-0.5" />
-                    <span>Live camera photo or video, separate from your profile grid.</span>
+                    <span>Live camera photo or video, kept separate from your profile.</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <Check className="w-4 h-4 text-[var(--warm-accent)] shrink-0 mt-0.5" />
-                    <span>Missed the window? You can still view answers and react with a photo or clip.</span>
+                    <span>Missed the window? Browse your circle&apos;s answers and tap Reply with a snap.</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <Check className="w-4 h-4 text-[var(--warm-accent)] shrink-0 mt-0.5" />
@@ -863,42 +1240,43 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               </div>
             </div>
 
-            {/* Feature Row 3: Voice Talk, Comments & Mobile Video Studio */}
+            {/* Feature Row 3: Group-Chat Activity, Voice Talk & Multi-Clip Video Studio */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               <div className="ios-card rounded-[28px] p-6 sm:p-8 space-y-4 flex flex-col justify-between">
                 <div className="space-y-3">
                   <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--warm-tint)] text-[var(--warm-accent)] text-[11.5px] font-bold">
-                    <Mic className="w-3.5 h-3.5" />
-                    Talk &amp; Comments
+                    <Bell className="w-3.5 h-3.5" />
+                    Activity &amp; Voice Talk
                   </span>
                   <h3 className="font-display text-[24px] font-bold tracking-[-0.025em]">
-                    Words, 60-second voice notes, and nested threads.
+                    Chronological circle chat and 60-second voice talks.
                   </h3>
                   <p className="text-[14.5px] leading-relaxed text-[var(--label-secondary)]">
-                    Post a Talk with text, a voice memo, or both. Voice-only Talks morph into a
-                    scrubbable waveform with captions underneath. Comments live in an 80% drawer
-                    with nested replies, @mentions, voice notes, video replies, and autoplaying GIFs.
+                    Swipe left from your feed for a chronological timeline of your circle&apos;s
+                    posts and replies, styled like a group chat. Share a Talk with text, a morphing
+                    voice memo, or both.
                   </p>
                 </div>
 
-                {/* Mini Comments Preview Card */}
-                <div className="rounded-[20px] bg-[var(--bg-secondary)] p-4 space-y-2.5 text-[13px]">
-                  <div className="flex items-start gap-2.5">
-                    <span className="w-7 h-7 rounded-full bg-emerald-600 text-white text-[10px] font-bold flex items-center justify-center shrink-0">
+                {/* Mini Activity Chat Preview Card */}
+                <div className="rounded-[20px] bg-[var(--bg-secondary)] p-4 space-y-2.5 text-[12.5px]">
+                  <div className="flex items-start gap-2">
+                    <span className="w-7 h-7 rounded-full bg-[#57704F] text-[#FBF8F1] text-[10px] font-bold flex items-center justify-center shrink-0">
                       ML
                     </span>
-                    <div className="min-w-0">
-                      <p className="font-semibold text-[12.5px]">Maya Lin <span className="font-normal text-[var(--label-tertiary)]">· 6m</span></p>
+                    <div className="rounded-[15px] rounded-bl-[4px] bg-[var(--bg-card)] px-3 py-2 border border-[var(--separator)]">
+                      <p className="font-semibold text-[12px]">Maya Lin</p>
                       <p className="text-[var(--label-secondary)]">Count me in for Friday! Bringing @sam too.</p>
                     </div>
                   </div>
-                  <div className="pl-9 flex items-start gap-2">
-                    <span className="w-6 h-6 rounded-full bg-sky-600 text-white text-[9.5px] font-bold flex items-center justify-center shrink-0">
-                      ST
+                  <div className="flex flex-col items-end">
+                    <span className="inline-flex items-center gap-1 text-[10.5px] text-[var(--label-tertiary)] mb-0.5 pr-1">
+                      <CornerDownRight className="w-3 h-3" />
+                      Replied to Maya
                     </span>
-                    <p className="text-[12.5px] text-[var(--label-secondary)]">
-                      <strong className="text-[var(--label-primary)]">Sam Torres</strong> See you at 6:30!
-                    </p>
+                    <div className="rounded-[15px] rounded-br-[4px] bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] px-3 py-2 font-medium">
+                      See you at 6:30 by the park!
+                    </div>
                   </div>
                 </div>
               </div>
@@ -910,12 +1288,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     Video Studio
                   </span>
                   <h3 className="font-display text-[24px] font-bold tracking-[-0.025em]">
-                    Touch editing, right on your phone.
+                    Multi-clip touch editing, right on your phone.
                   </h3>
                   <p className="text-[14.5px] leading-relaxed text-[var(--label-secondary)]">
-                    Trim clips with your thumb, layer a second photo or video, add text, record a
-                    voiceover along the timeline, and adjust brightness and contrast directly on
-                    your device.
+                    Stitch clips together, trim with your thumb, layer a photo or video on top,
+                    record voiceovers along the timeline, add text, and tune the light completely on
+                    device.
                   </p>
                 </div>
 
@@ -926,14 +1304,19 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     <span className="text-[var(--warm-accent)]">Processed on device</span>
                   </div>
                   <div className="space-y-1.5">
-                    <div className="h-6 rounded-[8px] bg-[var(--warm-accent)]/85 text-[var(--warm-accent-fg)] px-2.5 flex items-center text-[11px] font-bold w-[90%]">
-                      V1 · Camera Clip (trimmed)
+                    <div className="flex items-center gap-1.5">
+                      <div className="h-6 rounded-[8px] bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] px-2.5 flex items-center text-[11px] font-bold w-[54%]">
+                        Clip 1 (trimmed)
+                      </div>
+                      <div className="h-6 rounded-[8px] bg-[var(--warm-accent)]/75 text-[var(--warm-accent-fg)] px-2.5 flex items-center text-[11px] font-bold w-[34%]">
+                        Clip 2
+                      </div>
                     </div>
-                    <div className="h-6 rounded-[8px] bg-[var(--bg-card)] border border-[var(--separator)] px-2.5 flex items-center text-[11px] font-semibold w-[64%]">
-                      T · Text Overlay + Brightness &amp; Contrast
+                    <div className="h-6 rounded-[8px] bg-[var(--bg-card)] border border-[var(--separator)] px-2.5 flex items-center text-[11px] font-semibold w-[68%]">
+                      Text Overlay + Brightness &amp; Contrast
                     </div>
                     <div className="h-6 rounded-[8px] bg-[var(--warm-tint)] text-[var(--warm-accent)] px-2.5 flex items-center text-[11px] font-semibold w-[74%]">
-                      A1 · Voiceover Track
+                      Voiceover Track
                     </div>
                   </div>
                 </div>
@@ -1171,7 +1554,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 <BitsWordmark fontSize={36} accentColor={accentColor} />
               </div>
               <p className="text-[15px] text-[var(--label-secondary)] max-w-md mx-auto">
-                Ready to check in with your circle?
+                Ready to check in with the friends you actually know?
               </p>
 
               <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
@@ -1233,9 +1616,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         <div className="mx-auto max-w-6xl flex flex-col sm:flex-row items-center justify-between gap-3 text-[12.5px] text-[var(--label-tertiary)]">
           <div className="flex items-center gap-3">
             <BitsWordmark fontSize={18} accentColor={accentColor} />
-            <span>A calm supplement to daily life.</span>
+            <span>Only people you actually know.</span>
           </div>
-          <span>Close friends · Mobile web app · Zero ads</span>
+          <span>Close friends · Mutual invites · Mobile web app</span>
         </div>
       </footer>
     </div>
