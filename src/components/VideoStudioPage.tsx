@@ -620,24 +620,31 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
     setVoice({ phase: 'keeping', startSec: take.startSec });
     try {
       const { sourceId, sourceSec, skipSec } = await take.finish();
-      if (engineRef.current !== engine) return;
-      edit((p) =>
-        addTrack(p, {
-          id: newId('sound'),
-          kind: 'sound',
-          label: 'Voiceover',
-          sourceId,
-          sourceSec,
-          offset: skipSec,
-          start: take.startSec,
-          end: Math.min(mainRange(p).end, take.startSec + sourceSec - skipSec),
-          hidden: false,
-          volume: 1,
-        })
-      );
-      engine.seek(take.startSec);
-      if (isLost) {
-        onShowToast(`The microphone stopped. The first ${(sourceSec - skipSec).toFixed(1)} seconds of your voice are kept.`);
+      if (engineRef.current !== engine || !projectRef.current) return;
+      const range = mainRange(projectRef.current);
+      const start = Math.min(take.startSec, range.end);
+      const end = Math.min(range.end, start + Math.max(0, sourceSec - skipSec));
+      if (end - start < 0.05) {
+        onShowToast(VOICE_PROBLEMS.silent);
+      } else {
+        edit((p) =>
+          addTrack(p, {
+            id: newId('sound'),
+            kind: 'sound',
+            label: 'Voiceover',
+            sourceId,
+            sourceSec,
+            offset: skipSec,
+            start,
+            end: Math.min(mainRange(p).end, start + Math.max(0, sourceSec - skipSec)),
+            hidden: false,
+            volume: 1,
+          })
+        );
+        engine.seek(start);
+        if (isLost) {
+          onShowToast(`The microphone stopped. The first ${(sourceSec - skipSec).toFixed(1)} seconds of your voice are kept.`);
+        }
       }
     } catch (err) {
       if (engineRef.current !== engine) return;
@@ -760,6 +767,7 @@ export const VideoStudioPage: React.FC<VideoStudioPageProps> = ({
     setExpanded(null);
     const after = removeTrack(current, track.id);
     const nextRemoved: RemovedTrack = { track, index, name: trackName(current, track), before: current, after };
+    setPanel((prev) => (prev?.kind === 'broken' && prev.broken.trackId === track.id ? null : prev));
     apply(after, { keepRemoved: true });
     removedRef.current = nextRemoved;
     setRemoved(nextRemoved);

@@ -103,8 +103,12 @@ async function openClip(blob: Blob): Promise<PictureSource> {
     if (!Number.isFinite(video.duration) || video.duration <= 0) throw new Error('clip');
     const hasSound = await clipHasSound(video);
     const { videoWidth: width, videoHeight: height, duration: durationSec } = video;
-    video.currentTime = 0;
-    if (video.error || (await landing(video, 2000)) === 'error') throw new Error('clip'); // not even its beginning
+    if (video.error) throw new Error('clip');
+    if (video.readyState < 2 || Math.abs(video.currentTime) > 0.005) {
+      const arrival = landing(video, 2000);
+      video.currentTime = 0;
+      if (video.error || (await arrival) === 'error') throw new Error('clip'); // not even its beginning
+    }
     return { width, height, durationSec, url, file: blob, hasSound, pictureAt: pictureList(blob) };
   } catch (err) {
     URL.revokeObjectURL(url);
@@ -151,7 +155,7 @@ const LOOK_AFTER_MS = 600;
 /** Large files on slow phones take their time to jump. */
 const LAND_MS = 5000;
 /** Browsers report a picture a moment after the jump has landed. */
-const REPORT_MS = 300;
+const REPORT_MS = 500;
 const SAME_PICTURE_SEC = 0.25;
 /** Clips can end a moment before the length they give. More than this is missing. */
 const ENDS_EARLY_SEC = 0.5;
@@ -184,6 +188,12 @@ export class ClipLayer {
   private examining = false;
   private activeVerdict: Promise<number | null> | null = null;
   private lastErrorAt: number | null = null;
+  private evictedWhileHidden = false;
+  private nudgedAt0 = false;
+  /** False once a clip proves its browser is not updating requestVideoFrameCallback on paused seeks. */
+  private trustFrameReport = true;
+  /** Container edit-list offset between raw packet timestamps and browser mediaTime, calibrated at t=0. */
+  private clockOffset: number | null = null;
   private disposed = false;
 
   constructor(
@@ -200,10 +210,10 @@ export class ClipLayer {
     this.video.addEventListener('seeked', this.onSeeked);
     this.video.addEventListener('loadeddata', this.onLoaded);
     this.video.addEventListener('error', this.onError);
+    document.addEventListener('visibilitychange', this.onVisibility);
     this.awaitReport();
     // Browsers may stop decoding videos that are not on the page.
     stage.appendChild(this.video);
-    this.seek(0);
   }
 
   picture(): LayerPicture | undefined {
@@ -225,6 +235,7 @@ export class ClipLayer {
       if (this.disposed) return;
       const hasJumped = this.video.paused && this.shownSec !== null && Math.abs(mediaTime - this.shownSec) > SAME_PICTURE_SEC;
       if (hasJumped) ClipLayer.tellsPictures = true;
+      if (this.shownSec !== null && Math.abs(mediaTime - this.shownSec) > 0.5) this.lastErrorAt = null;
       this.shownSec = mediaTime;
       this.lastNews = performance.now();
       this.onNewFrame(); // Safari can report a jump a moment before its picture can be drawn
@@ -246,22 +257,46 @@ export class ClipLayer {
     if (this.video.ended) return true;
     const due = await this.source.pictureAt?.(sec);
     if (due === null || due === undefined) return undefined;
-    const isDue = () => this.shownSec !== null && Math.abs(this.shownSec - due) < SAME_PICTURE_SEC;
-    for (let waited = 0; waited < REPORT_MS && !isDue(); waited += 50) await sleep(50);
-    if (isDue()) return true;
-    return ClipLayer.tellsPictures && this.shownSec !== null && !document.hidden ? false : undefined;
+    const matches = () => {
+      if (this.shownSec === null) return false;
+      if (
+        this.clockOffset === null &&
+        sec < 0.08 &&
+        Math.abs(this.video.currentTime - sec) < 0.08 &&
+        !this.video.ended
+      ) {
+        const diff = due - this.shownSec;
+        this.clockOffset = Math.abs(diff) > 0.15 && Math.abs(diff) < 2 ? diff : 0;
+      }
+      return Math.abs(this.shownSec + (this.clockOffset ?? 0) - due) < SAME_PICTURE_SEC;
+    };
+    for (let waited = 0; waited < REPORT_MS && !matches(); waited += 50) await sleep(50);
+    if (matches()) return true;
+    return this.trustFrameReport && ClipLayer.tellsPictures && this.shownSec !== null && !document.hidden ? false : undefined;
   }
 
-  /** Goes to a second and sees whether its picture comes. */
-  private async shows(sec: number): Promise<boolean> {
+  /** Goes to a second and sees whether its picture comes. 'mismatch' means decoded ok, only rVFC disagreed. */
+  private async probe(sec: number): Promise<'ok' | 'mismatch' | 'failed'> {
     const { video } = this;
+    if (this.disposed) return 'failed';
     if (video.error) video.load(); // after an error, nothing else brings it back
     if (video.readyState < 1) await Promise.race([once(video, 'loadedmetadata', LAND_MS), once(video, 'error', LAND_MS)]);
-    if (video.error) return false;
+    if (video.error || this.disposed) return 'failed';
+    // Assigning currentTime to its existing value when already decoded may not fire 'seeked' in Safari/Chrome.
+    const atTarget = Math.abs(video.currentTime - sec) < 0.005;
+    if (atTarget && !video.seeking && video.readyState >= 2) {
+      if (this.endedBefore(sec)) return 'failed';
+      return (await this.isRight(sec)) === false ? 'mismatch' : 'ok';
+    }
     const arrival = landing(video, LAND_MS);
     video.currentTime = sec;
-    if ((await arrival) !== 'landed' || video.error || video.readyState < 2) return false;
-    return (await this.isRight(sec)) !== false;
+    // On iOS Safari, setting currentTime = 0 on a freshly loaded paused video may not trigger a seek or decode.
+    if (atTarget && !video.seeking && video.readyState < 2 && this.source.durationSec > 0.05) {
+      video.currentTime = Math.min(0.001, Math.max(0, this.source.durationSec - 0.04));
+    }
+    if ((await arrival) !== 'landed' || video.error || video.readyState < 2 || this.disposed) return 'failed';
+    if (this.endedBefore(sec)) return 'failed';
+    return (await this.isRight(sec)) === false ? 'mismatch' : 'ok';
   }
 
   /** The second up to which the clip is good, when the picture for `sec` did not come; null when it comes after all. */
@@ -270,30 +305,49 @@ export class ClipLayer {
     const asked = Math.min(Math.max(sec, 0), end);
     let good = this.shownSec !== null && this.shownSec < asked - 0.05 ? this.shownSec : 0;
     let lastPicture = good;
-    const tryAt = async (at: number) => {
-      if (!(await this.shows(at))) return false;
+    const tryAt = async (at: number): Promise<'ok' | 'mismatch' | 'failed'> => {
+      const outcome = await this.probe(at);
+      if (outcome !== 'ok') return outcome;
       good = at;
       lastPicture = this.shownSec ?? at;
-      return true;
+      return 'ok';
     };
 
     // Playing stops a little before the damage, so the place itself may be fine.
     let bad = -1;
+    let badProbe: 'ok' | 'mismatch' | 'failed' = 'ok';
     for (const by of wasPlaying ? [0, 0.4, 0.8, 1.2] : [0]) {
       const at = Math.min(end, asked + by);
-      if (await tryAt(at)) continue;
+      const outcome = await tryAt(at);
+      if (outcome === 'ok') continue;
       bad = at;
+      badProbe = outcome;
       break;
     }
     if (bad < 0) {
-      const isSamePlace = wasError && this.lastErrorAt !== null && Math.abs(this.lastErrorAt - sec) < 1;
+      // Never mark a healthy clip whose beginning just decoded cleanly as unreadable (goodSec = 0)
+      // after repeated transient iOS audioSession transitions at t = 0 (e.g., recording two voiceovers).
+      const isSamePlace =
+        wasError && sec > READ_AHEAD_SEC + 0.5 && this.lastErrorAt !== null && Math.abs(this.lastErrorAt - sec) < 1;
       this.lastErrorAt = wasError ? sec : null;
       return isSamePlace ? Math.max(0, sec - READ_AHEAD_SEC) : null;
     }
-    if (!(await tryAt(good)) && (good === 0 || !(await tryAt(0)))) return 0;
+    const goodOutcome = await tryAt(good);
+    if (goodOutcome !== 'ok') {
+      const zeroOutcome = good === 0 ? goodOutcome : await tryAt(0);
+      if (zeroOutcome !== 'ok') {
+        // If both probes decoded cleanly (readyState >= 2, no error, not ended early) and only rVFC
+        // mediaTime disagreed even at t=0, Safari simply stopped reporting paused seeks for this occluded <video>.
+        if (!wasError && badProbe === 'mismatch' && zeroOutcome === 'mismatch' && this.shownSec !== null) {
+          this.trustFrameReport = false;
+          return null;
+        }
+        return 0;
+      }
+    }
     while (bad - good > 0.1 && !this.disposed) {
       const middle: number = (good + bad) / 2;
-      if (!(await tryAt(middle))) bad = middle;
+      if ((await tryAt(middle)) !== 'ok') bad = middle;
     }
     return Math.max(0, wasError ? good - READ_AHEAD_SEC : Math.min(good, lastPicture));
   }
@@ -327,8 +381,40 @@ export class ClipLayer {
     return verdict;
   }
 
+  private onVisibility = () => {
+    if (document.hidden) {
+      window.clearTimeout(this.lookTimer);
+      return;
+    }
+    this.onVisible();
+  };
+
+  /** Recovers cleanly when returning from the native camera or another app. */
+  onVisible() {
+    if (this.disposed || this.examining) return;
+    this.lastErrorAt = null;
+    this.lastNews = performance.now();
+    if (this.evictedWhileHidden || this.video.error) {
+      this.evictedWhileHidden = false;
+      this.video.load();
+      const target = this.heldAt;
+      this.heldAt = null;
+      if (target !== null) this.seek(target);
+    } else if (this.heldAt !== null && this.video.readyState < 2) {
+      const target = this.heldAt;
+      this.heldAt = null;
+      this.seek(target);
+    }
+  }
+
   private onError = () => {
-    if (!this.examining && this.video.error) this.examine(this.heldAt ?? this.video.currentTime, true);
+    if (this.disposed || this.examining || !this.video.error) return;
+    if (document.hidden) {
+      // iOS Safari routinely evicts hardware video decoders while the native camera or another app is open.
+      this.evictedWhileHidden = true;
+      return;
+    }
+    this.examine(this.heldAt ?? this.video.currentTime, true);
   };
 
   /** Looks after a while whether the still picture that was asked for has come. */
@@ -336,8 +422,19 @@ export class ClipLayer {
     window.clearTimeout(this.lookTimer);
     this.lookTimer = window.setTimeout(async () => {
       const isOld = () => this.heldAt !== sec || this.examining || this.disposed;
-      if (isOld()) return;
+      if (isOld() || document.hidden) return;
       if (this.video.seeking || this.video.readyState < 2) {
+        if (
+          !this.nudgedAt0 &&
+          patience <= LAND_MS - LOOK_AFTER_MS * 2 &&
+          !this.video.seeking &&
+          this.video.readyState === 1 &&
+          !this.video.error &&
+          this.source.durationSec > 0.05
+        ) {
+          this.nudgedAt0 = true;
+          this.video.currentTime = Math.min(Math.max(sec, 0.001), Math.max(0, this.source.durationSec - 0.04));
+        }
         if (patience > 0) this.lookLater(sec, patience - LOOK_AFTER_MS);
         else this.examine(sec);
         return;
@@ -349,9 +446,17 @@ export class ClipLayer {
   /** A playing video without anything new may just have few pictures. */
   private async askWhyQuiet(sec: number) {
     this.lastNews = performance.now();
+    if (document.hidden || this.disposed || this.examining) return;
+    if (this.video.paused && !this.video.ended && !this.video.error && !this.video.seeking) {
+      // Switching iOS audioSession for voiceover can pause <video>; retry play before suspecting corruption.
+      await this.start();
+      if (this.disposed || this.heldAt !== null || !this.video.paused) return;
+    }
     const isStuck = this.video.seeking || this.video.paused;
     const right = await this.isRight(Math.min(sec, this.source.durationSec - 0.05));
-    if (this.heldAt === null && (right === false || (isStuck && right !== true))) this.examine(sec);
+    if (this.heldAt === null && !document.hidden && (right === false || (isStuck && right !== true))) {
+      this.examine(sec);
+    }
   }
 
   // --- still pictures ----------------------------------------------------------------------------
@@ -387,7 +492,21 @@ export class ClipLayer {
   async hold(sec: number) {
     this.hush(sec);
     for (let i = 0; i < 10 && (this.video.seeking || this.video.readyState < 2); i++) {
-      await Promise.race([once(this.video, 'seeked', 400), once(this.video, 'loadeddata', 400)]);
+      // On iOS Safari, a freshly loaded paused video at t=0 can stay at readyState 1 until nudged off 0.
+      if (
+        i === 1 &&
+        !this.video.seeking &&
+        this.video.readyState === 1 &&
+        !this.video.error &&
+        this.source.durationSec > 0.05
+      ) {
+        this.video.currentTime = Math.min(Math.max(sec, 0.001), Math.max(0, this.source.durationSec - 0.04));
+      }
+      await Promise.race([
+        once(this.video, 'seeked', 400),
+        once(this.video, 'loadeddata', 400),
+        once(this.video, 'canplay', 400),
+      ]);
     }
   }
 
@@ -402,6 +521,11 @@ export class ClipLayer {
       }
     }
     await this.hold(sec);
+    if (!this.examining && !this.picture() && !this.video.error && !this.disposed) {
+      this.video.load();
+      this.heldAt = null;
+      await this.hold(sec);
+    }
     if (!this.examining && this.picture() && (await this.isRight(sec)) !== false) return;
     this.examine(sec);
     await new Promise<never>(() => {});
@@ -469,6 +593,7 @@ export class ClipLayer {
       this.video.cancelVideoFrameCallback(this.reportId);
       this.reportId = 0;
     }
+    document.removeEventListener('visibilitychange', this.onVisibility);
     this.video.removeEventListener('seeked', this.onSeeked);
     this.video.removeEventListener('loadeddata', this.onLoaded);
     this.video.removeEventListener('error', this.onError);

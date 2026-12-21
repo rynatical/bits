@@ -127,7 +127,9 @@ export class StudioEngine {
     private events: EngineEvents
   ) {
     this.ctx = canvas.getContext('2d', { alpha: false })!;
-    this.mixer = new Mixer(stage, (clip, verdict) => {
+    this.mixer = new Mixer(stage, (soundTrackId, clip, verdict) => {
+      const soundStillActive = this.project?.tracks.some((t) => t.id === soundTrackId && !t.hidden);
+      if (!soundStillActive) return;
       const track = this.project?.tracks.find((t) => t.kind !== 'sound' && t.sourceId && this.sources.get(t.sourceId) === clip);
       if (track) void this.onDoubt(track.id, verdict);
     });
@@ -171,8 +173,9 @@ export class StudioEngine {
   private async findFirstBreak(project: StudioProject, soundEndsSec: number) {
     const main = mainTrack(project);
     const goodSec = await this.layers.get(main.id)?.breaksNear(soundEndsSec);
-    const sound = project.tracks.find((t) => t.kind === 'sound')!;
-    this.broken = typeof goodSec === 'number' ? { trackId: main.id, goodSec } : { trackId: sound.id, goodSec: soundEndsSec };
+    const sound = project.tracks.find((t) => t.kind === 'sound');
+    if (typeof goodSec === 'number') this.broken = { trackId: main.id, goodSec };
+    else if (sound) this.broken = { trackId: sound.id, goodSec: soundEndsSec };
   }
 
   /** Opens a clip or photo to lay on top. */
@@ -250,7 +253,10 @@ export class StudioEngine {
         );
       }
     }
+    this.mixer.pruneTracks(new Set(project.tracks.filter((t) => t.kind === 'sound' && !t.hidden).map((t) => t.id)));
+    const prevPosition = this.position;
     this.position = clampToFinished(project, this.position);
+    if (Math.abs(this.position - prevPosition) > 0.0005) this.events.onTime(this.position);
     this.dirty = true;
     this.scheduleTick();
     if (this.origin === null || !before) return;
@@ -379,7 +385,7 @@ export class StudioEngine {
     const t = this.position;
     const main = mainAt(project, t);
     const mainLayer = this.layers.get(main.id);
-    const onNow = project.tracks.filter((track) => this.layers.has(track.id) && t >= track.start && t < track.end);
+    const onNow = project.tracks.filter((track) => this.layers.has(track.id) && !track.hidden && t >= track.start && t < track.end);
     await Promise.all(onNow.map((track) => this.layers.get(track.id)!.hold(mediaTimeAt(track, t))));
     if (turn !== this.turn || this.disposed) return false;
     this.draw(t);
@@ -566,8 +572,9 @@ export class StudioEngine {
         throw new MakeError('incomplete');
       });
       options.onProgress(1);
-      const tidied = await tidyVideoFile(recorded, length).catch(() => null);
-      if (!tidied || !(await isWhole(tidied, length).catch(() => false))) throw new MakeError('incomplete');
+      const expectSound = soundCues(project, range.start).length > 0;
+      const tidied = await tidyVideoFile(recorded, length, { expectSound }).catch(() => null);
+      if (!tidied || !(await isWhole(tidied, length, { expectSound }).catch(() => false))) throw new MakeError('incomplete');
       const file = stampBitsSignatureOnVideoBlob(tidied);
       if (options.signal.aborted) throw new MakeError('cancelled');
       return { file, posterUrl, durationSec: length };
@@ -601,7 +608,7 @@ export class StudioEngine {
     this.position = t;
     await Promise.all(
       project.tracks.map((track) =>
-        t >= track.start && t < track.end ? this.layers.get(track.id)?.holdForSure(mediaTimeAt(track, t)) : undefined
+        !track.hidden && t >= track.start && t < track.end ? this.layers.get(track.id)?.holdForSure(mediaTimeAt(track, t)) : undefined
       )
     );
     if (!this.draw(t)) throw new MakeError('failed');
@@ -611,7 +618,12 @@ export class StudioEngine {
   // --- leaving -----------------------------------------------------------------------------------
 
   private onVisibility = () => {
-    if (!document.hidden) return;
+    if (!document.hidden) {
+      for (const layer of this.layers.values()) layer.onVisible();
+      this.dirty = true;
+      this.scheduleTick();
+      return;
+    }
     if (this.making) this.making.stop('left');
     else if (this.origin !== null) this.interrupt();
   };

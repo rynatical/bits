@@ -31,4 +31,15 @@ describe('the file a browser recorded', () => {
     await expect(tidyVideoFile(junk, 1)).rejects.toThrow();
     await expect(isWhole(junk, 1)).rejects.toThrow();
   });
+
+  it('accepts a video-only file when expectSound is false, while still rejecting missing video', async () => {
+    const { recordedFile, steadily } = await import('./recordedFile.ts');
+    const videoOnly = new Blob([(await recordedFile({ frames: steadily(2, 30), soundSec: 0 })) as BlobPart], {
+      type: 'video/mp4',
+    });
+    const tidied = await tidyVideoFile(videoOnly, 1.5, { expectSound: false });
+    expect(await isWhole(tidied, 1.5, { expectSound: false })).toBe(true);
+    expect(await isWhole(tidied, 1.5, { expectSound: true })).toBe(false);
+    expect(await isWhole(tidied, 2.5, { expectSound: false })).toBe(false);
+  });
 });

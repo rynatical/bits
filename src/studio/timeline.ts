@@ -239,11 +239,12 @@ export function updateTrack(project: StudioProject, id: string, patch: Partial<S
 }
 
 /** Packs sequential main clips tightly back-to-back and keeps linked clip sounds synced to each clip. */
-function packMainClips(tracks: StudioTrack[]): StudioTrack[] {
+function packMainClips(tracks: StudioTrack[], startAt?: number): StudioTrack[] {
   const mains = tracks.filter((t) => t.kind === 'main').sort((a, b) => a.start - b.start);
-  if (mains.length <= 1) return tracks;
+  if (mains.length === 0) return tracks;
+  if (mains.length === 1 && startAt === undefined) return tracks;
   const updatedMains = new Map<string, StudioTrack>();
-  let cursor = mains[0].start;
+  let cursor = startAt ?? mains[0].start;
   for (const m of mains) {
     const dur = Math.max(Math.min(MIN_TRACK_SEC, m.sourceSec), toTenths(m.end - m.start));
     const packed: StudioTrack = { ...m, start: cursor, end: toTenths(cursor + dur) };
@@ -589,20 +590,37 @@ export function removeTrack(project: StudioProject, id: string): StudioProject {
   const target = project.tracks.find((t) => t.id === id);
   if (!target) return project;
   if (target.kind === 'main') {
-    const mains = mainTracks(project);
-    if (mains.length <= 1) return project;
+    const prevMains = mainTracks(project);
+    if (prevMains.length <= 1) return project;
     const remaining = project.tracks.filter((t) => t.id !== id && t.linkedMainId !== id);
-    const packed = packMainClips(remaining);
+    const nextMains = remaining.filter((t) => t.kind === 'main').sort((a, b) => a.start - b.start);
+    const first = nextMains[0];
+    const targetStart =
+      nextMains.length === 1
+        ? Number.isFinite(first.sourceSec)
+          ? first.offset
+          : 0
+        : first.id !== prevMains[0].id
+          ? 0
+          : first.start;
+    const shift = toTenths(first.start - targetStart);
+    const packed = packMainClips(remaining, targetStart);
     const nextProject: StudioProject = { ...project, tracks: packed };
     const lane = laneSec(nextProject);
     return {
       ...nextProject,
       tracks: packed.map((t) => {
-        if (t.kind === 'main' || t.end <= lane) return t;
-        if (t.kind === 'sound' && t.start < lane) return { ...t, end: lane };
-        const length = Math.min(t.end - t.start, lane);
-        const start = Math.max(0, Math.min(t.start, lane - length));
-        return { ...t, start, end: start + length };
+        if (t.kind === 'main' || (t.kind === 'sound' && t.linkedMainId)) return t;
+        const shiftedStart = shift !== 0 ? toTenths(t.start - shift) : t.start;
+        const shiftedEnd = shift !== 0 ? toTenths(t.end - shift) : t.end;
+        if (shiftedStart >= 0 && shiftedEnd <= lane && shiftedEnd > shiftedStart) {
+          return shift !== 0 ? { ...t, start: shiftedStart, end: shiftedEnd } : t;
+        }
+        const rawLength = Math.max(0.1, shiftedEnd - shiftedStart);
+        const length = Math.min(rawLength, lane);
+        const start = clamp(shiftedStart, 0, Math.max(0, lane - length));
+        const end = toTenths(Math.min(lane, start + length));
+        return { ...t, start, end };
       }),
     };
   }

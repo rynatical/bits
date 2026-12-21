@@ -78,7 +78,7 @@ export class Mixer {
   constructor(
     private stage: HTMLElement,
     /** A sound that plays from its file has trouble. */
-    private onDoubt: (clip: PictureSource, verdict: Promise<number | null>) => void
+    private onDoubt: (trackId: string, clip: PictureSource, verdict: Promise<number | null>) => void
   ) {
     const Ctor =
       window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -102,7 +102,14 @@ export class Mixer {
   /** Phones keep sound off until a tap; call from one. Resolves to whether sound is running. */
   async wake(): Promise<boolean> {
     if (this.ctx.state !== 'running') {
-      await Promise.race([this.ctx.resume().catch(() => {}), new Promise((r) => window.setTimeout(r, 1500))]);
+      await Promise.race([this.ctx.resume().catch(() => {}), new Promise((r) => window.setTimeout(r, 1200))]);
+      // On iOS Safari, switching audioSession (e.g. between voiceovers) can briefly leave ctx interrupted.
+      if ((this.ctx.state as string) !== 'running') {
+        await new Promise((r) => window.setTimeout(r, 150));
+        if ((this.ctx.state as string) !== 'running') {
+          await Promise.race([this.ctx.resume().catch(() => {}), new Promise((r) => window.setTimeout(r, 300))]);
+        }
+      }
     }
     return (this.ctx.state as string) === 'running';
   }
@@ -177,7 +184,8 @@ export class Mixer {
       const sound = this.sounds.get(cue.sourceId);
       if (!sound || !isUnpacked(sound)) continue;
       const late = Math.max(0, sound.startSec - cue.offset);
-      const duration = cue.duration - late;
+      const bufOffset = Math.max(0, cue.offset + late - sound.startSec);
+      const duration = Math.min(cue.duration - late, Math.max(0, sound.buffer.duration - bufOffset));
       if (duration <= 0) continue;
       const start = Math.max(0, cue.at + late);
       const end = start + duration;
@@ -192,7 +200,7 @@ export class Mixer {
       const volume = offline.createGain();
       volume.gain.value = cue.volume;
       node.connect(edge).connect(volume).connect(limit.input);
-      node.start(start, Math.max(0, cue.offset + late - sound.startSec), duration);
+      node.start(start, bufOffset, duration);
     }
     return offline.startRendering();
   }
@@ -237,7 +245,7 @@ export class Mixer {
   private fileVoice(trackId: string, clip: PictureSource, volume: number): FileVoice {
     let voice = this.fileVoices.get(trackId);
     if (!voice) {
-      const layer = new ClipLayer(clip, this.stage, () => {}, (verdict) => this.onDoubt(clip, verdict));
+      const layer = new ClipLayer(clip, this.stage, () => {}, (verdict) => this.onDoubt(trackId, clip, verdict));
       layer.video.muted = false;
       const gain = this.ctx.createGain();
       gain.gain.value = volume;
@@ -247,6 +255,20 @@ export class Mixer {
       this.fileVoices.set(trackId, voice);
     }
     return voice;
+  }
+
+  /** Disposes file-backed sound decoders for tracks that were removed or hidden. */
+  pruneTracks(activeTrackIds: Set<string>) {
+    for (const [trackId, { layer, volume }] of this.fileVoices) {
+      if (activeTrackIds.has(trackId)) continue;
+      layer.dispose();
+      try {
+        volume.disconnect();
+      } catch {
+        // already disconnected
+      }
+      this.fileVoices.delete(trackId);
+    }
   }
 
   /** Gets sounds that play from their file ready, inside a tap where phones require it. */
@@ -267,7 +289,8 @@ export class Mixer {
       if (!sound || !isUnpacked(sound)) continue;
       // The sound may begin later than the picture.
       const late = Math.max(0, sound.startSec - cue.offset);
-      const duration = cue.duration - late;
+      const bufOffset = Math.max(0, cue.offset + late - sound.startSec);
+      const duration = Math.min(cue.duration - late, Math.max(0, sound.buffer.duration - bufOffset));
       if (duration <= 0) continue;
       const start = when + cue.at + late;
       const end = start + duration;
@@ -282,7 +305,7 @@ export class Mixer {
       const volume = this.ctx.createGain();
       volume.gain.value = cue.volume;
       node.connect(edge).connect(volume).connect(this.mix);
-      node.start(start, Math.max(0, cue.offset + late - sound.startSec), duration);
+      node.start(start, bufOffset, duration);
       this.voices.push({ trackId: cue.trackId, node, volume });
     }
   }

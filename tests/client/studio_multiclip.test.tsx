@@ -182,6 +182,27 @@ describe('Multi-clip Studio timeline math', () => {
     expect(mainTracks(onlyLeft)).toHaveLength(1);
     expect(removeTrack(onlyLeft, mainTracks(onlyLeft)[0].id)).toBe(onlyLeft);
   });
+
+  it('rebases Clip 2 (including trimmed offset) and non-main tracks cleanly when Clip 1 is removed', () => {
+    let p = createProject({ sourceId: 'a', durationSec: 6, soundSec: 6 });
+    p = appendMainClip(p, { sourceId: 'b', durationSec: 5, soundSec: 5 }).project;
+    // Trim Clip 2's start by +1.5s -> offset 1.5, duration 3.5, occupies [6..9.5]
+    const [m1, m2] = mainTracks(p);
+    p = trimTrack(p, m2.id, 'start', 7.5);
+    expect(mainTracks(p)[1]).toMatchObject({ start: 6, end: 9.5, offset: 1.5 });
+
+    // Remove Clip 1 -> Clip 2 rebases to [1.5..5] (matching its offset!) so single-clip trimming stays valid
+    const after = removeTrack(p, m1.id);
+    expect(mainTracks(after)).toHaveLength(1);
+    expect(mainTracks(after)[0]).toMatchObject({ start: 1.5, end: 5, offset: 1.5 });
+    expect(laneSec(after)).toBe(5);
+    expect(soundCues(after, 1.5)).toHaveLength(1);
+    expect(soundCues(after, 1.5)[0]).toMatchObject({ sourceId: 'b', at: 0, offset: 1.5, duration: 3.5 });
+
+    // Can now drag Clip 2's left trim handle back to 0 cleanly
+    const expanded = trimTrack(after, mainTracks(after)[0].id, 'start', 0);
+    expect(mainTracks(expanded)[0]).toMatchObject({ start: 0, end: 5, offset: 0 });
+  });
 });
 
 describe('Multi-clip offline WebCodecs fastExport', () => {
