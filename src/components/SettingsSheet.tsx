@@ -38,6 +38,7 @@ interface SettingsSheetProps {
   friendsMap: Record<string, Friend>;
   onUpdateNotifPrefs: (patch: Partial<NotificationPrefs>) => void;
   onOpenAccount: () => void;
+  onPushDevicesChanged?: () => void;
   onClose: () => void;
   onChooseAppearance: (next: Appearance) => void;
   onExportAllData: () => void;
@@ -97,6 +98,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   friendsMap,
   onUpdateNotifPrefs,
   onOpenAccount,
+  onPushDevicesChanged,
   onClose,
   onChooseAppearance,
   onExportAllData,
@@ -168,6 +170,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
       if (res === 'enabled') {
         clearRegistrationNeedsPush();
         await refreshPushDevices();
+        onPushDevicesChanged?.();
         onShowToast('Push notifications enabled on this device');
       } else if (res === 'denied') {
         onShowToast('Notification permission was not granted');
@@ -186,6 +189,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
     try {
       await bitsApi.unsubscribePush({ id });
       await refreshPushDevices();
+      onPushDevicesChanged?.();
       onShowToast('Device removed');
     } catch {
       onShowToast('Could not remove device');

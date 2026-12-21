@@ -7,13 +7,19 @@ import { bitsApi } from '../../src/api/client.ts';
 import { App } from '../../src/App.tsx';
 import { AuthView } from '../../src/components/AuthView.tsx';
 import {
+  clearNotificationPromptDismissed,
   clearRegistrationNeedsPush,
+  hasDismissedNotificationPrompt,
   markRegistrationNeedsPush,
   registrationNeedsPushFor,
 } from '../../src/utils/pushClient.ts';
+import { NotificationGate } from '../../src/components/NotificationGate.tsx';
 import { installServer, person, server } from './appServer.ts';
 
-function stubPushSupport(permissionResult: NotificationPermission = 'granted') {
+function stubPushSupport(
+  permissionResult: NotificationPermission = 'granted',
+  initialPermission: NotificationPermission = 'default'
+) {
   Object.defineProperty(window, 'isSecureContext', { value: true, configurable: true });
   const subObj = {
     endpoint: 'https://push.example.com/sub/new-user',
@@ -42,15 +48,19 @@ function stubPushSupport(permissionResult: NotificationPermission = 'granted') {
   });
 
   const callOrder: string[] = [];
-  const requestPermission = vi.fn(async () => {
-    callOrder.push('requestPermission');
-    return permissionResult;
-  });
+  const notificationMock = {
+    permission: initialPermission,
+    requestPermission: vi.fn(async () => {
+      callOrder.push('requestPermission');
+      notificationMock.permission = permissionResult;
+      return permissionResult;
+    }),
+  };
   Object.defineProperty(window, 'Notification', {
-    value: { permission: 'default', requestPermission },
+    value: notificationMock,
     configurable: true,
   });
-  return { requestPermission, pushManager, callOrder, subObj };
+  return { requestPermission: notificationMock.requestPermission, pushManager, callOrder, subObj };
 }
 
 beforeEach(() => {
@@ -223,5 +233,127 @@ describe('immediate notification signup on registration', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Turn on notifications' })).toBeNull());
     expect(server.calls).toContain('POST /api/push/subscribe');
     expect(registrationNeedsPushFor(server.me.id)).toBe(false);
+  });
+});
+
+describe('dismissible notification and OS-aware install popup on update and sign-up', () => {
+  it('shows the popup to existing signed-in users without notifications, remembers Not now dismissal across reload, and lets them enable later', async () => {
+    installServer();
+    server.signedIn = true;
+    server.me = person('existing', 'Existing User');
+    clearNotificationPromptDismissed(server.me.id);
+    stubPushSupport('granted', 'default');
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(
+      'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36'
+    );
+
+    render(<App />);
+    const popup = await screen.findByTestId('notification-prompt-popup');
+    expect(popup).toBeInTheDocument();
+    const guide = screen.getByTestId('popup-install-guide');
+    expect(guide).toHaveAttribute('data-os', 'android');
+    expect(screen.getByText(/How to install on Android \(Chrome\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/Install app/i)).toBeInTheDocument();
+
+    // User can dismiss with Not now without being locked out
+    fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
+    await waitFor(() => expect(screen.queryByTestId('notification-prompt-popup')).toBeNull());
+    expect(hasDismissedNotificationPrompt(server.me.id)).toBe(true);
+    cleanup();
+
+    // Next reload does not nag the user again
+    render(<App />);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Share a new Bit' })).toBeInTheDocument());
+    expect(screen.queryByTestId('notification-prompt-popup')).toBeNull();
+  });
+
+  it('shows iPhone Safari Home Screen install steps to existing iPhone browser users when update pushes', async () => {
+    installServer();
+    server.signedIn = true;
+    server.me = person('iosfriend', 'iOS Friend');
+    Object.defineProperty(window, 'isSecureContext', { value: true, configurable: true });
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1'
+    );
+    Reflect.deleteProperty(window, 'PushManager');
+
+    render(<App />);
+    expect(await screen.findByTestId('notification-prompt-popup')).toBeInTheDocument();
+    expect(screen.getByText(/Install bits & get notifications/i)).toBeInTheDocument();
+    const guide = screen.getByTestId('popup-install-guide');
+    expect(guide).toHaveAttribute('data-os', 'ios');
+    expect(screen.getByText(/How to install on iPhone \(Safari\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/Add to Home Screen/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Got it' }));
+    await waitFor(() => expect(screen.queryByTestId('notification-prompt-popup')).toBeNull());
+  });
+
+  it('does not interrupt existing users who already have notifications enabled', async () => {
+    installServer();
+    server.signedIn = true;
+    server.me = person('alreadyon', 'Already On');
+    const { pushManager, subObj } = stubPushSupport('granted', 'granted');
+    pushManager.getSubscription.mockResolvedValue(subObj);
+    server.instead['/api/push/devices'] = {
+      status: 200,
+      body: {
+        devices: [{ id: 'd1', label: 'Phone', createdAt: new Date().toISOString() }],
+        here: { on: true, mine: true, id: 'd1', label: 'Phone' },
+      },
+    };
+
+    render(<App />);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Share a new Bit' })).toBeInTheDocument());
+    expect(screen.queryByTestId('notification-prompt-popup')).toBeNull();
+  });
+
+  it('shows desktop install guidance, standalone Home Screen badge, and install-only mode cleanly', () => {
+    stubPushSupport('granted', 'default');
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36'
+    );
+
+    const onClose = vi.fn();
+    const { rerender } = render(<NotificationGate onEnabled={vi.fn()} onClose={onClose} />);
+    expect(screen.getByTestId('popup-install-guide')).toHaveAttribute('data-os', 'desktop');
+    expect(screen.getByText(/Safari/i)).toBeInTheDocument();
+    expect(screen.getByText(/Chrome/i)).toBeInTheDocument();
+
+    // Escape closes the popup cleanly
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledOnce();
+
+    // Standalone PWA shows installed pill instead of browser install steps
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn().mockReturnValue({
+        matches: true,
+        media: '(display-mode: standalone)',
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })
+    );
+    rerender(<NotificationGate onEnabled={vi.fn()} onClose={onClose} />);
+    expect(screen.getByText('Installed on your Home Screen')).toBeInTheDocument();
+
+    // Install-only mode (after Android Chrome registration already granted push) shows Done, no duplicate enable button
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn().mockReturnValue({
+        matches: false,
+        media: '(display-mode: standalone)',
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })
+    );
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(
+      'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36'
+    );
+    rerender(<NotificationGate notificationsEnabled onEnabled={vi.fn()} onClose={onClose} />);
+    expect(screen.getByText('Add bits to your Home Screen')).toBeInTheDocument();
+    expect(screen.getByText('Notifications are on for this device')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Turn on notifications' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument();
   });
 });

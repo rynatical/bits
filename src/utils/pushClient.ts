@@ -17,6 +17,14 @@ export function isIosDevice(): boolean {
   );
 }
 
+export type DeviceOs = 'ios' | 'android' | 'desktop';
+
+export function detectDeviceOs(): DeviceOs {
+  if (isIosDevice()) return 'ios';
+  if (typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '')) return 'android';
+  return 'desktop';
+}
+
 export function isStandalonePwa(): boolean {
   if (typeof window === 'undefined') return false;
   return (
@@ -160,6 +168,49 @@ export async function enablePushOnThisDevice(
 }
 
 export type RegistrationPushResult = 'enabled' | 'denied' | 'unavailable';
+export type PushEnforcementStatus = 'active' | 'needs-action' | 'not-applicable';
+
+/** True on phones/browsers where Web Push is supported (or unlocked via iPhone Home Screen). */
+export function requiresNotificationGate(gate: PushGateState = checkPushGate()): boolean {
+  return gate.status === 'ready' || gate.status === 'denied' || gate.status === 'ios-needs-homescreen';
+}
+
+/**
+ * Verifies whether this device has active push notifications for the signed-in user.
+ * When browser permission is already 'granted', silently subscribes/links with the server
+ * without bothering the user. Returns 'needs-action' when the mandatory gate must be shown.
+ */
+export async function verifyOrAutoEnablePush(
+  getDevices: (
+    hereKey: string | null
+  ) => Promise<{ here: { on: boolean; mine: boolean; id: string | null; label: string | null } | null }>,
+  fetchKey: () => Promise<string>,
+  saveSubscription: (sub: {
+    endpoint: string;
+    keys: { p256dh: string; auth: string };
+    label?: string;
+  }) => Promise<unknown>
+): Promise<PushEnforcementStatus> {
+  const gate = checkPushGate();
+  if (!requiresNotificationGate(gate)) return 'not-applicable';
+  if (gate.status === 'denied' || gate.status === 'ios-needs-homescreen') return 'needs-action';
+  if (Notification.permission !== 'granted') return 'needs-action';
+
+  const existingEndpoint = await getCurrentEndpoint();
+  try {
+    const hereKey = existingEndpoint ? await sha256Hex16(existingEndpoint) : null;
+    const { here } = await getDevices(hereKey);
+    if (here?.mine) return 'active';
+    const publicKey = await fetchKey();
+    if (!publicKey) return 'needs-action';
+    const sub = await subscribeAfterPermission(publicKey, false);
+    await saveSubscription({ ...sub, label: here?.label ?? undefined });
+    return 'active';
+  } catch {
+    // Do not lock out an offline user who already granted permission and holds a valid local subscription.
+    return existingEndpoint ? 'active' : 'needs-action';
+  }
+}
 
 /**
  * Requests notification permission SYNCHRONOUSLY inside a user tap gesture (required on iOS Safari PWA)
@@ -206,5 +257,31 @@ export function registrationNeedsPushFor(userId: string): boolean {
     return localStorage.getItem(PENDING_REG_PUSH_KEY) === userId;
   } catch {
     return false;
+  }
+}
+
+const NOTIF_PROMPT_SEEN_PREFIX = 'bits_notif_prompt_v1_seen_';
+
+export function hasDismissedNotificationPrompt(userId: string): boolean {
+  try {
+    return localStorage.getItem(`${NOTIF_PROMPT_SEEN_PREFIX}${userId}`) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function markNotificationPromptDismissed(userId: string): void {
+  try {
+    localStorage.setItem(`${NOTIF_PROMPT_SEEN_PREFIX}${userId}`, '1');
+  } catch {
+    // private mode
+  }
+}
+
+export function clearNotificationPromptDismissed(userId: string): void {
+  try {
+    localStorage.removeItem(`${NOTIF_PROMPT_SEEN_PREFIX}${userId}`);
+  } catch {
+    // private mode
   }
 }

@@ -36,6 +36,7 @@ import {
   FriendMenu,
   GifMakerSheet,
   NfcConnectSheet,
+  NotificationGate,
   OpenInvitesSheet,
   PostMenu,
   ProfileFeedView,
@@ -76,12 +77,15 @@ import { scrollMotion } from './utils/motion';
 import { LostPosts, mayBePosted, sendOnce, Settled } from './utils/lostPosts';
 import { listenForOpenRequests, OpenRequest, requestFromAddress } from './utils/openRequests';
 import {
-  checkPushGate,
   clearRegistrationNeedsPush,
-  enablePushWithGesture,
+  detectDeviceOs,
   getCurrentEndpoint,
+  hasDismissedNotificationPrompt,
+  isStandalonePwa,
+  markNotificationPromptDismissed,
   registerBitsServiceWorker,
   registrationNeedsPushFor,
+  verifyOrAutoEnablePush,
 } from './utils/pushClient';
 import { linkPushToSignIn, rememberPushBeforeSignOut } from './utils/pushLink';
 import { playDetentClick, playSoftTap } from './utils/sound';
@@ -314,42 +318,54 @@ export function App() {
   const [promptExpiresAt, setPromptExpiresAt] = useState(0);
   const [updateReady, setUpdateReady] = useState(false);
   const [newBitsReady, setNewBitsReady] = useState(false);
-  const [needsRegPush, setNeedsRegPush] = useState(false);
+  const [notifPopup, setNotifPopup] = useState<{ notificationsEnabled: boolean } | null>(null);
 
-  useEffect(() => {
-    if (!currentUser) {
-      setNeedsRegPush(false);
-      return;
-    }
-    setNeedsRegPush(registrationNeedsPushFor(currentUser.id) && checkPushGate().status === 'ready');
-  }, [currentUser]);
+  const checkNotifPopup = useCallback(
+    async (
+      userId: string,
+      opts: { justRegistered?: boolean; pushResult?: 'enabled' | 'denied' | 'unavailable' } = {}
+    ) => {
+      const os = detectDeviceOs();
+      const onMobileBrowser = (os === 'ios' || os === 'android') && !isStandalonePwa();
 
-  const handleTurnOnRegPush = () => {
-    playSoftTap();
-    // Call synchronously in the tap handler to preserve iOS Safari PWA user activation.
-    const promise = enablePushWithGesture(
-      () => bitsApi.getPushKey().then((r) => r.publicKey),
-      (sub) => bitsApi.subscribePush(sub),
-      false
-    );
-    void promise
-      .then((res) => {
-        if (res === 'enabled') {
-          clearRegistrationNeedsPush();
-          setNeedsRegPush(false);
-          showToast('Notifications are on');
-        } else if (res === 'denied') {
-          clearRegistrationNeedsPush();
-          setNeedsRegPush(false);
-          showToast('Notifications were blocked. You can turn them on in settings.');
+      if (opts.pushResult === 'enabled') {
+        clearRegistrationNeedsPush();
+        if (opts.justRegistered && onMobileBrowser) {
+          setNotifPopup({ notificationsEnabled: true });
         } else {
-          showToast('Could not turn on notifications right now.');
+          markNotificationPromptDismissed(userId);
+          setNotifPopup(null);
         }
-      })
-      .catch(() => {
-        showToast('Could not turn on notifications right now.');
-      });
-  };
+        return;
+      }
+
+      const status = await verifyOrAutoEnablePush(
+        (hereKey) => bitsApi.getPushDevices(hereKey),
+        () => bitsApi.getPushKey().then((r) => r.publicKey),
+        (sub) => bitsApi.subscribePush(sub)
+      );
+
+      if (status === 'active') {
+        clearRegistrationNeedsPush();
+        if (opts.justRegistered && onMobileBrowser && !hasDismissedNotificationPrompt(userId)) {
+          setNotifPopup({ notificationsEnabled: true });
+        } else {
+          setNotifPopup(null);
+        }
+        return;
+      }
+
+      if (status === 'needs-action') {
+        if (opts.justRegistered || registrationNeedsPushFor(userId) || !hasDismissedNotificationPrompt(userId)) {
+          setNotifPopup({ notificationsEnabled: false });
+        }
+        return;
+      }
+
+      setNotifPopup(null);
+    },
+    []
+  );
 
   // 120Hz Virtualized Detent Feed & Strategic Media Cache (lazy-initialized once!)
   const [activeSlideIndex, setActiveSlideIndex] = useState(0);
@@ -689,6 +705,7 @@ export function App() {
     setPromptExpiresAt(0);
     setUpdateReady(false);
     setNewBitsReady(false);
+    setNotifPopup(null);
     setStudioSession(null);
     setViewingWelcome(false);
     setUnauthedScreen('auth');
@@ -721,8 +738,12 @@ export function App() {
               throw err;
             }),
         ]);
-        if (user) await hydrateUserData(user);
-        else clearDrafts(); // signed out while the app was closed
+        if (user) {
+          await Promise.all([hydrateUserData(user), checkNotifPopup(user.id)]);
+        } else {
+          clearDrafts(); // signed out while the app was closed
+          setNotifPopup(null);
+        }
         if (!active) return;
         setFirstAccount(health?.firstAccount === true);
         setWritesCaptions(health?.writesCaptions === true);
@@ -747,7 +768,7 @@ export function App() {
       active = false;
       trying.stop();
     };
-  }, [booting, hydrateUserData, askForNewPassword]);
+  }, [booting, hydrateUserData, checkNotifPopup, askForNewPassword]);
 
   // "Just now" stops being true while the app stays open
   useEffect(() => {
@@ -1810,6 +1831,7 @@ export function App() {
     composeContext !== null ||
     gifMakerPost !== null ||
     showSettingsSheet ||
+    notifPopup !== null ||
     showAvatarSheet ||
     promptCaptureCtx !== null ||
     commentsPostId !== null;
@@ -2016,6 +2038,10 @@ export function App() {
           onAuthComplete={async (user, connectedWith, pushResult) => {
             // Hydrate User B's data BEFORE rendering authenticated shell (zero cross-user flash! Fixes H-P2-5)
             await hydrateUserData(user);
+            await checkNotifPopup(user.id, {
+              justRegistered: pushResult !== undefined || registrationNeedsPushFor(user.id),
+              pushResult,
+            });
             setCurrentUser(user);
             setSignInNote(null);
             setPendingSignupInvite(null);
@@ -2152,36 +2178,18 @@ export function App() {
 
               {/* Non-blocking graceful update reload pill (GC Hub live version_changed pattern) */}
               <AnimatePresence>
-                {(updateReady || newBitsReady || needsRegPush) && (
+                {(updateReady || newBitsReady) && (
                   <motion.button
-                    key={updateReady ? 'update' : newBitsReady ? 'new-bits' : 'reg-push'}
+                    key={updateReady ? 'update' : 'new-bits'}
                     type="button"
                     initial={{ opacity: 0, y: -16 }}
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: -16 }}
-                    onClick={() =>
-                      updateReady
-                        ? loadNewVersion()
-                        : newBitsReady
-                          ? void showNewBits()
-                          : handleTurnOnRegPush()
-                    }
+                    onClick={() => (updateReady ? loadNewVersion() : void showNewBits())}
                     className="absolute top-14 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-[var(--warm-accent)] text-[var(--warm-accent-fg)] text-[12px] font-bold flex items-center gap-1.5 shadow-lg cursor-pointer whitespace-nowrap"
                   >
-                    {updateReady ? (
-                      <RefreshCw className="w-3.5 h-3.5" />
-                    ) : newBitsReady ? (
-                      <ArrowUp className="w-3.5 h-3.5" />
-                    ) : (
-                      <Bell className="w-3.5 h-3.5" />
-                    )}
-                    <span>
-                      {updateReady
-                        ? 'New version · Tap to reload'
-                        : newBitsReady
-                          ? 'New bits'
-                          : 'Turn on notifications'}
-                    </span>
+                    {updateReady ? <RefreshCw className="w-3.5 h-3.5" /> : <ArrowUp className="w-3.5 h-3.5" />}
+                    <span>{updateReady ? 'New version · Tap to reload' : 'New bits'}</span>
                   </motion.button>
                 )}
               </AnimatePresence>
@@ -2618,6 +2626,27 @@ export function App() {
           )}
         </AnimatePresence>
 
+        {/* Dismissible Notification & OS-Aware Home Screen Install Popup */}
+        <AnimatePresence>
+          {notifPopup && currentUser && (
+            <NotificationGate
+              key="notif-popup"
+              notificationsEnabled={notifPopup.notificationsEnabled}
+              onEnabled={() => {
+                clearRegistrationNeedsPush();
+                markNotificationPromptDismissed(currentUser.id);
+                setNotifPopup(null);
+                showToast('Notifications are on');
+              }}
+              onClose={() => {
+                clearRegistrationNeedsPush();
+                markNotificationPromptDismissed(currentUser.id);
+                setNotifPopup(null);
+              }}
+            />
+          )}
+        </AnimatePresence>
+
         {/* Settings Sheet (Notification Management, Push, PQC, Theme, Graceful Git Updates) */}
         <AnimatePresence>
           {showSettingsSheet && (
@@ -2627,6 +2656,10 @@ export function App() {
               notifPrefs={notifPrefs}
               friendsMap={friendsMap}
               onOpenAccount={() => setShowAccount('home')}
+              onPushDevicesChanged={() => {
+                if (!currentUser) return;
+                void checkNotifPopup(currentUser.id);
+              }}
               onUpdateNotifPrefs={(p) => void handleUpdateNotifPrefs(p)}
               onClose={() => setShowSettingsSheet(false)}
               onChooseAppearance={chooseAppearance}

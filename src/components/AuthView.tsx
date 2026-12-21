@@ -19,6 +19,7 @@ import { useBackLayer } from '../utils/backStack';
 import { plainError } from '../utils/plainError';
 import {
   checkPushGate,
+  clearNotificationPromptDismissed,
   clearRegistrationNeedsPush,
   enablePushWithGesture,
   markRegistrationNeedsPush,
@@ -194,19 +195,22 @@ export const AuthView: React.FC<AuthViewProps> = ({
     const pushGate = !pendingRecovery.isRotated ? checkPushGate() : null;
     const handleContinue = () => {
       codeIsSaved();
-      // For newly registered accounts, request notification permission SYNCHRONOUSLY inside the user tap
-      // gesture (required on iOS Safari PWA) and subscribe immediately before entering the feed.
+      // For newly registered accounts, clear any previous popup dismissal and request notification
+      // permission synchronously inside the tap gesture (required on iOS Safari PWA).
       let pushPromise: Promise<RegistrationPushResult> | null = null;
-      if (!pendingRecovery.isRotated && !pushAttemptedRef.current) {
-        if (pushGate?.status === 'ready') {
-          pushAttemptedRef.current = true;
-          pushPromise = enablePushWithGesture(
-            () => bitsApi.getPushKey().then((r) => r.publicKey),
-            (sub) => bitsApi.subscribePush(sub),
-            false
-          ).catch(() => 'unavailable' as const);
-        } else if (pushGate?.status === 'ios-needs-homescreen') {
-          markRegistrationNeedsPush(pendingRecovery.user.id);
+      if (!pendingRecovery.isRotated) {
+        clearNotificationPromptDismissed(pendingRecovery.user.id);
+        if (!pushAttemptedRef.current) {
+          if (pushGate?.status === 'ready') {
+            pushAttemptedRef.current = true;
+            pushPromise = enablePushWithGesture(
+              () => bitsApi.getPushKey().then((r) => r.publicKey),
+              (sub) => bitsApi.subscribePush(sub),
+              false
+            ).catch(() => 'unavailable' as const);
+          } else if (pushGate?.status === 'ios-needs-homescreen' || pushGate?.status === 'denied') {
+            markRegistrationNeedsPush(pendingRecovery.user.id);
+          }
         }
       }
       void run(async () => {
@@ -214,7 +218,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         if (pushPromise) {
           pushResult = await pushPromise;
           if (pushResult === 'enabled') clearRegistrationNeedsPush();
-          else if (pushResult === 'unavailable') markRegistrationNeedsPush(pendingRecovery.user.id);
+          else markRegistrationNeedsPush(pendingRecovery.user.id);
         }
         return enter(pendingRecovery.user, pendingRecovery.connectedWith, pushResult);
       });
@@ -291,13 +295,15 @@ export const AuthView: React.FC<AuthViewProps> = ({
             <span>I saved this recovery code somewhere safe (like Apple Notes or Google Keep).</span>
           </label>
 
-          {pushGate && (pushGate.status === 'ready' || pushGate.status === 'ios-needs-homescreen') && (
+          {pushGate && (pushGate.status === 'ready' || pushGate.status === 'ios-needs-homescreen' || pushGate.status === 'denied') && (
             <div className="rounded-[18px] bg-[var(--bg-card)] border border-[var(--separator)] p-3.5 flex items-start gap-2.5 text-[12.5px] leading-snug text-[var(--label-secondary)]">
               <Bell className="w-4 h-4 text-[var(--warm-accent)] shrink-0 mt-0.5" />
               <span>
                 {pushGate.status === 'ready'
                   ? "Allow notifications next so you don't miss the 10-minute Daily Prompt or replies."
-                  : 'On iPhone, add bits to your Home Screen from Share to get Daily Prompt notifications.'}
+                  : pushGate.status === 'denied'
+                    ? 'Notifications are currently blocked in your settings. We will show you how to turn them back on next.'
+                    : 'On iPhone, add bits to your Home Screen from Share to get Daily Prompt notifications.'}
               </span>
             </div>
           )}
