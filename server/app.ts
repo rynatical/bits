@@ -64,7 +64,7 @@ import { mountGifRoutes, resolveSavedGifForComment } from './gifs.ts';
 import { validateOfficialGifPayload } from './gifValidator.ts';
 import { asTyped, circleWithSelf, isHandleTaken, readerFor, readJson, type Reader } from './handles.ts';
 import { currentPrompt, DailyPromptScheduler, isOnlyInPrompt, isPromptLockedFor } from './promptScheduler.ts';
-import { CaptionWriter } from './captions.ts';
+import { CaptionWriter, type SubtitleCue } from './captions.ts';
 import { computeEndpointKey, WebPushManager } from './push.ts';
 import { latestOf } from './replacedTokens.ts';
 import { MediaStorageManager, verifyUploadedBufferAuthenticity } from './storage.ts';
@@ -79,8 +79,12 @@ export interface BitsServerOptions {
   pushOffline?: boolean;
   atRestPqc?: boolean;
   enablePromptScheduler?: boolean;
-  /** Speech-to-text service for voice-only Talk posts. Without one there are no captions. */
+  /** Speech-to-text service for voice-only Talk posts and video subtitles. Without one there are none. */
   captionsUrl?: string;
+  /** Override idle delay (ms) before lazy background video subtitles start (for testing / tuning). */
+  captionsVideoIdleDelayMs?: number;
+  /** Override gap (ms) between consecutive background video subtitle jobs. */
+  captionsVideoGapMs?: number;
   version?: string;
   onGracefulRestart?: () => Promise<void>;
 }
@@ -282,11 +286,15 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   const clearingEarlierAnswers = promptScheduler.deleteEarlierAnswers().catch((err) => console.error('[prompt]', kindAndPlace(err)));
   promptScheduler.start();
 
+  let activeApiRequests = 0;
   const captions = new CaptionWriter({
     db,
     storage,
     bus,
     url: options.captionsUrl ?? (process.env.VITEST ? undefined : process.env.BITS_CAPTIONS_URL),
+    isBusy: () => activeApiRequests > 0 || storage.getActiveUploadCount() > 0,
+    videoIdleDelayMs: options.captionsVideoIdleDelayMs,
+    videoGapMs: options.captionsVideoGapMs,
   });
   captions.sweep();
 
@@ -417,6 +425,24 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   };
 
   app.use('/api', (req, res, next) => {
+    // Track interactive traffic (ignoring long-lived SSE and passive live polls) so video subtitles
+    // wait lazily until server resources open up.
+    const countsAsLoad = req.path !== '/events' && req.path !== '/live';
+    if (countsAsLoad) {
+      activeApiRequests++;
+      const isMutation = req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS';
+      if (isMutation) captions.noteActivity();
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        activeApiRequests = Math.max(0, activeApiRequests - 1);
+        if (isMutation) captions.noteActivity();
+      };
+      res.once('finish', finish);
+      res.once('close', finish);
+    }
+
     // Never cache private API JSON, viewer-dependent previews, or recovery-code payloads
     res.setHeader('Cache-Control', 'no-store');
     if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
@@ -1596,6 +1622,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       proxyDataUrl: (row.proxy_data_url as string | null) ?? undefined,
       videoUrl: (row.video_url as string | null) ?? (row.video_key ? `/media/${row.video_key}` : undefined),
       durationSec: (row.duration_sec as number | null) ?? undefined,
+      subtitles: row.subtitles_json ? readSubtitles(row.subtitles_json as string, read) : undefined,
       voiceMemo: row.voice_memo_json ? readVoiceMemo(row.voice_memo_json as string, row.text, read) : undefined,
       videoEdit: row.video_edit_json ? readJson(row.video_edit_json as string, read) : undefined,
       replyingTo,
@@ -1611,6 +1638,25 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
   function readVoiceMemo(json: string, text: unknown, read: Reader) {
     const { autoCaption: _invented, caption, ...memo } = readJson(json, read);
     return caption && !text ? { ...memo, autoCaption: caption } : memo; // next to words of their own it says nothing new
+  }
+
+  /** Timed subtitles for video posts, with any stranger handles redacted for the viewer. */
+  function readSubtitles(json: string, read: Reader): SubtitleCue[] | undefined {
+    try {
+      const parsed = JSON.parse(json) as unknown;
+      if (!Array.isArray(parsed) || parsed.length === 0) return undefined;
+      const cues: SubtitleCue[] = [];
+      for (const item of parsed) {
+        if (!item || typeof item !== 'object') continue;
+        const { start, end, text } = item as { start?: unknown; end?: unknown; text?: unknown };
+        if (typeof start !== 'number' || typeof end !== 'number' || typeof text !== 'string') continue;
+        const visibleText = read(text).trim();
+        if (visibleText) cues.push({ start, end, text: visibleText });
+      }
+      return cues.length > 0 ? cues : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   /** The id a phone made up for this send. It repeats the id when it got no answer and sends again. */
@@ -1855,6 +1901,7 @@ export function createBitsServer(options: BitsServerOptions = {}): BitsServerIns
       bus.publish('post.comments', { postId: replyingToPostId, authorId: replyingToAuthorId }, [req.user!.id]);
     }
     if (voiceMemoJson && !text) captions.sweep();
+    if (videoRef.url) res.once('finish', () => captions.sweep());
 
     const created = db.prepare('SELECT * FROM posts WHERE id = ?').get(id) as Record<string, unknown>;
     const circleSet = new Set(getCircleIds(db, req.user!.id));

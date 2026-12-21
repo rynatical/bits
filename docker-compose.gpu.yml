@@ -1,0 +1,19 @@
+# NVIDIA GPU acceleration for `bits-captions` (voice-only Talk captions + background video subtitles).
+# Requires Docker Desktop on Windows (WSL2) with NVIDIA GPU support enabled.
+#
+# Start with:
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
+#
+# Or set in `.env`:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml
+services:
+  captions:
+    image: ghcr.io/ggml-org/whisper.cpp:main-cuda
+    mem_limit: 2g
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

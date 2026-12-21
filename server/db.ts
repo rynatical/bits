@@ -374,6 +374,8 @@ function addNewColumns(db: DatabaseSync) {
     ['users', 'avatar_key', 'TEXT'],
     ['media_objects', 'client_id', 'TEXT'],
     ['posts', 'edited_at', 'INTEGER'],
+    // Timed video subtitles generated lazily in the background: NULL = waiting, '[]' = no speech
+    ['posts', 'subtitles_json', 'TEXT'],
     // Made up by the phone for one send, so that repeating the send does not post twice
     ['posts', 'client_id', 'TEXT'],
     ['comments', 'client_id', 'TEXT'],

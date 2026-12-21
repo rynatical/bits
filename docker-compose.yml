@@ -32,7 +32,8 @@ services:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
 
-  # Speech to text for voice-only Talk posts. Recordings stay on this PC; only `bits` can reach it.
+  # Speech to text for voice-only Talk posts & background video subtitles. Media stays on this PC; only `bits` can reach it.
+  # For NVIDIA GPU acceleration, layer `docker-compose.gpu.yml` (see docker/README.md).
   captions:
     image: ghcr.io/ggml-org/whisper.cpp@sha256:d00759d2a7165f09ecee614bcf48f91262bfb3da323d4f4dbe90fa9568015a3a
     container_name: bits-captions

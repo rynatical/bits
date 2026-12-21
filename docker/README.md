@@ -6,7 +6,7 @@
 | `bits_app` volume → `/app` | The git checkout. Cloned from `BITS_REPO_URL` on first boot, then updated in place |
 | `bits_data` volume → `/data` | SQLite database and media. Never bind-mount this to a Windows folder |
 | `bits-backup` container | Daily verified database snapshot + media copy to `BITS_BACKUP_DIR`. No network access |
-| `bits-captions` container | Speech to text for voice-only Talk posts (whisper.cpp). Recordings never leave this PC. Optional: without it, posts simply have no caption |
+| `bits-captions` container | Speech to text for voice-only Talk posts and background video subtitles (whisper.cpp). Media never leaves this PC. Optional: without it, posts simply have no captions or subtitles |
 | HTTPS | Cloudflare Tunnel (`cloudflared` Windows service) for everyone, plus `tailscale serve` for Ryan's own devices. Both forward to the local port over plain HTTP |
 
 ## Set up from scratch
@@ -15,6 +15,20 @@
 cp .env.example .env        # fill in BITS_PUBLIC_ORIGIN, BITS_DEPLOY_TOKEN, BITS_BACKUP_DIR
 docker compose up -d --build
 tailscale serve --bg --https=443 http://127.0.0.1:3010
+```
+
+## NVIDIA GPU acceleration for subtitles (optional, recommended)
+
+If your Windows PC has an NVIDIA GPU exposed to Docker Desktop (WSL2), use the GPU overlay so `whisper.cpp` runs on CUDA (roughly < 1s per 60s video instead of ~20s on CPU):
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
+```
+
+To make it permanent for every `docker compose` command, add this line to `.env`:
+
+```env
+COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml
 ```
 
 ## Updates

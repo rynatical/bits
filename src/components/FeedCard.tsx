@@ -18,6 +18,7 @@ import { Caption } from './Caption';
 import { isVideoFile, useFramedMedia } from './framedMedia';
 import { FullScreenMedia, StoppedVideoButton, VideoControls } from './FullScreenMedia';
 import { SaveButton } from './SaveButton';
+import { VideoSubtitles } from './VideoSubtitles';
 import type { MediaTrouble } from '../utils/mediaFile';
 import { playSoftTap } from '../utils/sound';
 import { useBitVideo } from '../utils/useBitVideo';
@@ -463,6 +464,13 @@ export const FeedCard: React.FC<FeedCardProps> = React.memo(({
         ) : (
           // Down to the lower edge of the screen, also while the dock lifts this block
           <div className="foot-fade pointer-events-none absolute inset-x-0 -top-24 -bottom-[calc(env(safe-area-inset-bottom,0px)+90px)] -z-10 m-0" />
+        )}
+        {isVideo && (
+          <VideoSubtitles
+            cues={post.subtitles}
+            currentTime={video.currentTime}
+            hidden={captionOpen || video.failed}
+          />
         )}
         {post.replyingTo && (() => {
           if (post.replyingTo.originalDeleted) {

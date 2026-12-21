@@ -138,6 +138,12 @@ export interface DailyPrompt {
   responses: PromptResponse[];
 }
 
+export interface SubtitleCue {
+  start: number;
+  end: number;
+  text: string;
+}
+
 export type PostType = 'photo' | 'video' | 'discussion' | 'video-reply';
 
 export interface FeedPost {
@@ -156,6 +162,8 @@ export interface FeedPost {
   /** The video */
   videoUrl?: string;
   durationSec?: number;
+  /** Always-on faint timed subtitles generated lazily in the background on the server. */
+  subtitles?: SubtitleCue[];
   text?: string;
   /** Optional voice memo attached to a Talk (discussion) post (capped at 60s) */
   voiceMemo?: {

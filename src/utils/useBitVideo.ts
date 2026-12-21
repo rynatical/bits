@@ -47,6 +47,8 @@ export interface BitVideo {
   failed: boolean;
   /** 0..1, where the video really is. */
   progress: number;
+  /** Current playback position in seconds (used for synced subtitles). */
+  currentTime: number;
   /** Known duration in seconds (from video metadata or post durationSec); 0 if unknown. */
   duration: number;
   /** There is nothing to hear, so there is nothing to turn on. Only true when that is certain. */
@@ -88,6 +90,7 @@ export function useBitVideo({
   /** There is nothing (more) to play: the data is still on its way, or the line has broken. */
   const [starved, setStarved] = useState(true);
   const [progress, setProgress] = useState(0);
+  const [currentTime, setCurrentTime] = useState(0);
   const [knownDuration, setKnownDuration] = useState<number>(durationSec ?? 0);
   const [soundBlocked, setSoundBlocked] = useState(false);
   const [foundSilent, setFoundSilent] = useState(false);
@@ -134,10 +137,12 @@ export function useBitVideo({
       syncTime();
     };
     const readProgress = () => {
+      const time = Number.isFinite(video.currentTime) ? Math.max(0, video.currentTime) : 0;
+      if (!scrubbingRef.current) setCurrentTime(time);
       const total = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : durationRef.current;
       if (total) {
         setKnownDuration(total);
-        if (!scrubbingRef.current) setProgress(Math.min(1, video.currentTime / total));
+        if (!scrubbingRef.current) setProgress(Math.min(1, time / total));
       }
     };
     // The browser can pause or resume on its own: a phone call, headphones, the lock screen.
@@ -217,6 +222,7 @@ export function useBitVideo({
       setStarved(true);
       setFoundSilent(false);
       setProgress(0);
+      setCurrentTime(0);
       setKnownDuration(durationRef.current ?? 0);
     };
   }, [src, host, loaded, reportFailure, alive]);
@@ -336,6 +342,7 @@ export function useBitVideo({
         el.currentTime = target;
         lastTimeRef.current = target;
         goOnAtRef.current = target;
+        setCurrentTime(target);
       }
     },
     [el]
@@ -397,6 +404,7 @@ export function useBitVideo({
     trouble,
     failed,
     progress,
+    currentTime,
     duration,
     silent: silent || foundSilent,
     soundOn,

@@ -2,13 +2,13 @@
 
 > **2026-12-20: the big update is merged, verified (2,273/2,273 tests green), and pushed to `main` by Antigravity.** See [`KNOWN_ISSUES.md`](./KNOWN_ISSUES.md) for the real-phone checklist and prioritized follow-up roadmap.
 
-Last updated: `2026-12-20` by **Antigravity (Mac)**
+Last updated: `2026-12-21` by **Antigravity (Mac)**
 
 ---
 
 ## Current Build & Test Health
-- **App Version:** `1.0.11` (pushed to `main` for `https://bits.gripe`)
-- **Test Suite:** `2,352/2,352` passing (`npm test` — 120 test files: server + client)
+- **App Version:** `1.0.12` (pushed to `main` for `https://bits.gripe`)
+- **Test Suite:** `2,362/2,362` passing (`npm test` — 121 test files: server + client)
 - **Database Schema:** `v6` (`node:sqlite` WAL — verified `main` v4 → v6 → `main` rollback → v6 re-upgrade with zero data loss; one-time `VACUUM` sets `old_deletions_cleared=1`)
 - **Typecheck:** `tsc --noEmit` & `tsc -p tsconfig.server.json` clean (0 errors)
 - **Production Bundle:** `npm run build` clean (`dist/`)
@@ -22,7 +22,7 @@ Last updated: `2026-12-20` by **Antigravity (Mac)**
 | Public HTTPS Reverse Proxy (Cloudflare / Tailscale / Caddy) | **Claude (PC)** | `LIVE, PUBLIC` | Cloudflare Tunnel. Signup is invite-only. Phone push/camera check pending |
 | GitHub Repo + `BITS_DEPLOY_TOKEN` Remote Deploy Hook | **Claude (PC) + Ryan** | `LIVE` | Mac still needs a fresh clone + `.env.deploy` (Ryan has the file) |
 | Native iOS Capacitor + Swift Plugins + TestFlight | **Antigravity (Mac)** | `WAITING ON TESTFLIGHT + HTTPS URL` | Will build `ios/` (Screenshot Blackout, UWB Nearby Tap, CoreNFC, Native Haptics, APNs) once Ryan has TestFlight ready & Claude shares live HTTPS origin |
-| Android Web PWA + Shared React UI | **Antigravity (Mac)** | `SHIPPED v1.0.11` | Scrollable account/profile feed, save friends' Bits GIFs from comments, cleaner dot-free feed edge, custom GIF clipper, multi-clip extendable Video Studio with per-layer `+`, Matcha Oat theme |
+| Android Web PWA + Shared React UI | **Antigravity (Mac)** | `SHIPPED v1.0.12` | Always-on faint Frosted Mist video subtitles (lazy idle-aware whisper.cpp worker + NVIDIA CUDA `docker-compose.gpu.yml`), scrollable profile feed, save friends' Bits GIFs, custom GIF clipper, multi-clip Video Studio, Matcha Oat theme |
 | The big update: real content, camera, studio, profile pictures, comments, deleting, privacy | **Antigravity** (from Claude, 2026-12-20) | `MERGED & PUSHED (2,273/2,273)` | All 4 branches merged into `main`, all HANDOVER 3.1 blockers & privacy audit fixes landed; see [`KNOWN_ISSUES.md`](./KNOWN_ISSUES.md) for real-phone checks & roadmap |
 | Backend demand handling (future) | **Open: Claude or Antigravity** | `DESIGNED, NOT STARTED` | Ryan wants this as a later update. Design, stages and load test: [`FUTURE_LOAD_HANDLING.md`](./FUTURE_LOAD_HANDLING.md) |
 
