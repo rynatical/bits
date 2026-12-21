@@ -7,7 +7,6 @@ import {
   Clock,
   Eye,
   Loader2,
-  Lock,
   MoreHorizontal,
   Play,
   Trash2,
@@ -239,10 +238,10 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
       transition={{ type: 'spring', stiffness: 400, damping: 34 }}
       className="absolute inset-0 z-50 bg-[#1b1a17] flex flex-col overflow-hidden outline-none"
     >
-      {/* Top Progress + Revealed Prompt */}
-      <div className="relative z-20 pt-3 px-3.5 pb-2 bg-gradient-to-b from-black/82 via-black/40 to-transparent safe-top">
+      {/* Top Progress + Prominent Prompt Headline + Author Row */}
+      <div className="relative z-20 pt-3 px-3.5 pb-3 bg-gradient-to-b from-black/88 via-black/58 to-transparent safe-top space-y-2.5">
         {hasVisibleResponse && (
-          <div className="flex items-center gap-1.5 mb-3">
+          <div className="flex items-center gap-1.5">
             {prompt.responses.map((r, i) => (
               <button
                 key={r.id}
@@ -271,7 +270,7 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
           </div>
         )}
 
-        <div className="flex items-start justify-between gap-2">
+        <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             {!isLocked && author && (
               <Avatar
@@ -284,34 +283,29 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
                 }}
               />
             )}
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                {isLocked ? (
-                  <span className="text-[12px] font-semibold text-[var(--warm-accent-dark)] tabular-nums inline-flex items-center gap-1">
-                    <Clock className="w-3.5 h-3.5" />
-                    {formatCountdown(secondsRemaining)} left
-                  </span>
-                ) : author && current ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClose();
-                        onSelectFriend(author.id);
-                      }}
-                      className="text-[14px] font-semibold text-white truncate cursor-pointer"
-                    >
-                      {author.isYou ? 'You' : author.name}
-                    </button>
-                    <span className="text-[11.5px] text-white/65">{current.timestamp}</span>
-                  </>
-                ) : (
-                  <span className="text-[12.5px] font-semibold text-white/80">Daily Prompt</span>
-                )}
-              </div>
-              <RefreshTitle refresh={refresh} className="text-[12px] leading-snug text-white/85 mt-0.5">
-                {prompt.question}
-              </RefreshTitle>
+            <div className="min-w-0 flex items-center gap-1.5">
+              {isLocked ? (
+                <span className="text-[12px] font-semibold text-[var(--warm-accent-dark)] tabular-nums inline-flex items-center gap-1">
+                  <Clock className="w-3.5 h-3.5" />
+                  {formatCountdown(secondsRemaining)} left
+                </span>
+              ) : author && current ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onSelectFriend(author.id);
+                    }}
+                    className="text-[14px] font-semibold text-white truncate cursor-pointer"
+                  >
+                    {author.isYou ? 'You' : author.name}
+                  </button>
+                  <span className="text-[11.5px] text-white/65 shrink-0">{current.timestamp}</span>
+                </>
+              ) : (
+                <span className="text-[12.5px] font-semibold text-white/80">Daily Prompt</span>
+              )}
             </div>
           </div>
 
@@ -340,6 +334,21 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
             </motion.button>
           </div>
         </div>
+
+        {/* Large, unmistakable prompt banner while scrolling through answers */}
+        {!isLocked && (
+          <div className="rounded-[18px] bg-black/48 backdrop-blur-xl border border-white/14 px-3.5 py-2.5 text-center shadow-md">
+            <p className="text-[10px] font-bold uppercase tracking-[0.1em] text-[var(--warm-accent-dark)] mb-0.5">
+              Today&apos;s Prompt
+            </p>
+            <RefreshTitle
+              refresh={refresh}
+              className="font-display text-[19px] font-bold leading-[1.22] tracking-[-0.015em] text-white"
+            >
+              {prompt.question}
+            </RefreshTitle>
+          </div>
+        )}
       </div>
 
       {/* Main Photo/Video Stage */}
@@ -409,66 +418,73 @@ export const DailyPromptViewer: React.FC<DailyPromptViewerProps> = ({
           )
         )}
 
-        {/* Active 10-Min Window Lock Card */}
+        {/* Active 10-Min Window: Full-Stage Center-Focused Prompt Hero */}
         {isLocked && (
           <motion.div
-            initial={{ opacity: 0, scale: 0.95 }}
+            initial={{ opacity: 0, scale: 0.96 }}
             animate={{ opacity: 1, scale: 1 }}
-            className="relative z-20 mx-5 rounded-[28px] bg-[#24221e]/88 backdrop-blur-2xl border border-white/15 p-6 text-center text-white max-w-[330px] shadow-2xl"
+            className="relative z-20 w-full h-full px-7 pb-10 flex flex-col items-center justify-center text-center text-white"
           >
-            <div className="w-12 h-12 rounded-full bg-[var(--warm-accent)]/20 text-[var(--warm-accent-dark)] flex items-center justify-center mx-auto mb-3">
-              <Lock className="w-5 h-5" />
-            </div>
+            {/* Subtle warm sage ambient glow directly behind the centered prompt */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute w-[320px] h-[320px] rounded-full bg-[var(--warm-accent)]/14 blur-[90px]"
+            />
 
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 text-[11.5px] font-semibold text-[var(--warm-accent-dark)] mb-3 tabular-nums">
-              <Clock className="w-3.5 h-3.5" />
-              {windowOpen ? `${formatCountdown(secondsRemaining)} remaining` : 'The 10 minutes are up'}
-            </div>
+            <div className="relative z-10 w-full max-w-[340px] flex flex-col items-center">
+              <div className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[var(--warm-accent)]/18 border border-[var(--warm-accent)]/28 text-[12px] font-bold text-[var(--warm-accent-dark)] mb-5 tabular-nums">
+                <Clock className="w-3.5 h-3.5" />
+                {windowOpen ? `${formatCountdown(secondsRemaining)} remaining` : 'The 10 minutes are up'}
+              </div>
 
-            <p className="text-[11px] uppercase tracking-[0.08em] text-white/55 mb-1">
-              Today&apos;s Prompt
-            </p>
-            <h3 className="font-display text-[22px] font-bold leading-snug">
-              {prompt.question}
-            </h3>
-
-            {answered.length > 0 && (
-              <p className="text-[13.5px] font-semibold leading-relaxed mt-2.5">
-                {`${listNames(answered)} ${answered.length === 1 ? 'has' : 'have'} answered.`}
+              <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-white/55 mb-3">
+                Today&apos;s Prompt
               </p>
-            )}
 
-            {windowOpen ? (
-              <>
-                <p className="text-[13px] text-white/75 leading-relaxed mt-2.5">
-                  Snap a live photo or video right now. No notes, no edits, no late posts. Won&apos;t show up on your
-                  profile.
+              <RefreshTitle
+                refresh={refresh}
+                className="font-display text-[32px] font-bold leading-[1.14] tracking-[-0.028em] text-[#f2ede3]"
+              >
+                {prompt.question}
+              </RefreshTitle>
+
+              {answered.length > 0 && (
+                <p className="text-[14px] font-semibold text-[var(--warm-accent-dark)] leading-relaxed mt-5">
+                  {`${listNames(answered)} ${answered.length === 1 ? 'has' : 'have'} answered.`}
                 </p>
-                {answered.length > 0 && (
-                  <p className="text-[13px] text-white/75 leading-relaxed mt-1.5">
-                    Answers open once you have answered, or when the time is up.
+              )}
+
+              {windowOpen ? (
+                <>
+                  <p className="text-[13.5px] text-white/68 leading-relaxed mt-3 max-w-[290px]">
+                    Answer this prompt with a live photo or video. Won&apos;t show up on your profile.
                   </p>
-                )}
-                <motion.button
-                  type="button"
-                  whileTap={{ scale: 0.96 }}
-                  onClick={() => {
-                    playSoftTap();
-                    onClose();
-                    onOpenPromptAnswer();
-                  }}
-                  className="mt-5 w-full h-11 rounded-full bg-white text-[#141413] text-[14.5px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer shadow-md"
-                >
-                  <Camera className="w-4 h-4" />
-                  Capture Now
-                </motion.button>
-              </>
-            ) : (
-              <p className="text-[13px] text-white/75 mt-2.5 flex items-center justify-center gap-2">
-                <Loader2 className="w-4 h-4 animate-spin" />
-                Opening the answers…
-              </p>
-            )}
+                  {answered.length > 0 && (
+                    <p className="text-[12.5px] text-white/55 leading-relaxed mt-1.5 max-w-[280px]">
+                      Answers unlock as soon as you share yours, or when the timer ends.
+                    </p>
+                  )}
+                  <motion.button
+                    type="button"
+                    whileTap={{ scale: 0.96 }}
+                    onClick={() => {
+                      playSoftTap();
+                      onClose();
+                      onOpenPromptAnswer();
+                    }}
+                    className="mt-8 w-full h-13 rounded-full bg-[var(--warm-accent-dark)] text-[var(--warm-accent-dark-fg)] text-[15.5px] font-bold flex items-center justify-center gap-2 cursor-pointer shadow-lg"
+                  >
+                    <Camera className="w-4.5 h-4.5" />
+                    Capture Now
+                  </motion.button>
+                </>
+              ) : (
+                <p className="text-[13.5px] text-white/75 mt-5 flex items-center justify-center gap-2">
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  Opening the answers…
+                </p>
+              )}
+            </div>
           </motion.div>
         )}
 

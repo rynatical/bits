@@ -289,6 +289,7 @@ describe('People outside your circle', () => {
       await ask(person, 'DELETE /api/prompt/replies/:replyId', { replyId: quillsReply.id });
       await ask(person, 'POST /api/prompt/:promptId/responses', { promptId }, { mediaType: 'photo', mediaKey: photo });
       await ask(person, 'GET /api/notifications');
+      await ask(person, 'GET /api/notifications', {}, undefined, '?timeline=1');
       await ask(person, 'GET /api/live', {}, undefined, `?since=${since}`);
       return body.prompt;
     };

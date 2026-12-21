@@ -1,5 +1,6 @@
 import {
   ActivityItem,
+  ActivityTimelineEntry,
   CommentGif,
   Friend,
   NotificationPrefs,
@@ -664,9 +665,12 @@ export const bitsApi = {
   deleteAccount: (password: string) =>
     apiFetch<{ ok: true }>('/api/account/delete', { method: 'POST', body: JSON.stringify({ password }) }),
 
-  // Activity list
-  getActivity: () =>
-    apiFetch<{ unread: number; notifications: ActivityItem[] }>('/api/notifications', { cache: 'no-store' }),
+  // Activity list + optional chronological group-chat timeline
+  getActivity: (opts?: { timeline?: boolean }) =>
+    apiFetch<{ unread: number; notifications: ActivityItem[]; timeline?: ActivityTimelineEntry[] }>(
+      opts?.timeline ? '/api/notifications?timeline=1' : '/api/notifications',
+      { cache: 'no-store' }
+    ),
   markActivityRead: (what: { ids: string[] } | { postId: string } | { all: true }) =>
     apiFetch<{ unread: number }>('/api/notifications/read', { method: 'POST', body: JSON.stringify(what) }),
 

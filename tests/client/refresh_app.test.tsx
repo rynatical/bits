@@ -75,9 +75,9 @@ const pages: Page[] = [
     without: 'Circle, refresh',
   },
   {
-    page: 'your own profile', open: async () => (await tap('Profile'), await tap(/^Talk/)), grab: () => screen.getByText('Activity'),
+    page: 'your own profile', open: async () => (await tap('Profile'), await tap(/^Talk/)), grab: () => screen.getByText('Sam'),
     change: () => (server.posts = [talk('p8', 'From my other phone', { authorId: 'sam' }), ...server.posts]),
-    shows: 'From my other phone', stays: 'Activity', without: 'Sam, refresh',
+    shows: 'From my other phone', stays: 'Sam', without: 'Sam, refresh',
   },
   {
     page: "a friend's profile", open: async () => (await tap('Circle'), await tap(/Kim/), await tap(/^Talk/)),
@@ -104,9 +104,9 @@ const pages: Page[] = [
     shows: '1 / 2', stays: 'What is in front of you?', without: 'What is in front of you?, refresh',
   },
   {
-    page: 'the activity list', open: async () => (await tap('Profile'), await tap('Activity')), grab: () => screen.getByText(/Nothing here yet|Kim commented/),
+    page: 'the activity list', open: () => tap('Activity'), grab: () => screen.getByText(/Nothing here yet|Kim commented/),
     change: () => (server.activity = [{ id: 'n1', kind: 'comment_reply', actorId: 'kim', body: 'Kim commented', url: '/post/p3', readAt: null, createdAt: 1 }]),
-    shows: 'Kim commented', stays: 'Activity',
+    shows: 'Kim commented', stays: 'Activity', without: 'Activity, refresh',
   },
 ];
 
@@ -222,11 +222,11 @@ describe('what is new', () => {
   it('is no longer new once it was opened from a notification, or the comments were', async () => {
     server.unread = 2;
     await start();
-    expect(screen.getByRole('button', { name: 'Profile, 2 new' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Activity, 2 new' })).toBeInTheDocument();
     await openComments();
     expect(server.sent['/api/notifications/read']).toEqual({ postId: 'p3' });
     await tap('Close comments');
-    expect(screen.getByRole('button', { name: 'Profile' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Activity' })).toBeInTheDocument();
   });
 });
 

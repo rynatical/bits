@@ -15,7 +15,9 @@ export const CaptureTop: React.FC<{
   children?: React.ReactNode;
   /** Under the row. */
   below?: React.ReactNode;
-}> = ({ leaveLabel, leave, onLeave, disabled, children, below }) => (
+  /** Skip the default dark pill box around `below` when the child draws its own card. */
+  plainBelow?: boolean;
+}> = ({ leaveLabel, leave, onLeave, disabled, children, below, plainBelow }) => (
   <div className="pointer-events-none absolute inset-x-0 top-0 z-20 safe-top">
     <div className="h-11 px-2 grid grid-cols-[1fr_auto_minmax(44px,1fr)] items-center gap-2 [&>*]:pointer-events-auto">
       <button
@@ -31,7 +33,11 @@ export const CaptureTop: React.FC<{
       </button>
       {children}
     </div>
-    {below && <div className="mt-2.5 mx-4 px-3.5 py-2.5 rounded-[18px] bg-black/45 backdrop-blur-md">{below}</div>}
+    {below && (
+      <div className={plainBelow ? 'mt-2.5 mx-3' : 'mt-2.5 mx-4 px-3.5 py-2.5 rounded-[18px] bg-black/45 backdrop-blur-md'}>
+        {below}
+      </div>
+    )}
   </div>
 );
 

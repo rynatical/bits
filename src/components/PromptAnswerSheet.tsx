@@ -151,17 +151,26 @@ export const PromptAnswerSheet: React.FC<PromptAnswerSheetProps> = ({
   const closedTitle = replaced ? 'The next prompt has started' : timeIsUp ? 'The 10 minutes are up' : refusal;
   const goOn = replaced ? 'See the next prompt' : 'See answers';
   const heading = (
-    <>
-      {mode === 'answer' && (
-        <p className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[var(--warm-accent-dark)] tabular-nums">
-          <Clock className="w-3.5 h-3.5" />
-          {formatCountdown(secondsRemaining)} left
+    <div className="mx-auto max-w-[336px] rounded-[22px] bg-black/56 backdrop-blur-xl border border-white/16 px-4 py-3 text-center shadow-[0_10px_28px_rgba(0,0,0,0.45)] space-y-1.5">
+      {mode === 'answer' ? (
+        <div className="flex items-center justify-center gap-2">
+          <span className="text-[10.5px] font-bold uppercase tracking-[0.1em] text-white/60">
+            Today&apos;s Prompt
+          </span>
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--warm-accent)]/22 text-[12px] font-bold text-[var(--warm-accent-dark)] tabular-nums">
+            <Clock className="w-3 h-3" />
+            {formatCountdown(secondsRemaining)} left
+          </span>
+        </div>
+      ) : (
+        <p className="text-[10.5px] font-bold uppercase tracking-[0.1em] text-[var(--warm-accent-dark)]">
+          Visual Reply
         </p>
       )}
-      <h3 className="font-display text-[20px] font-bold leading-snug">
+      <h3 className="font-display text-[24px] font-bold leading-[1.18] tracking-[-0.02em] text-white">
         {mode === 'answer' ? question : `Reply to ${targetFriendName} with a photo or video`}
       </h3>
-    </>
+    </div>
   );
 
   return (
@@ -286,8 +295,9 @@ export const PromptAnswerSheet: React.FC<PromptAnswerSheetProps> = ({
           leave={<X className="w-5 h-5" />}
           onLeave={() => leave(onClose)}
           disabled={submitting}
+          plainBelow
           below={
-            captured && !tooLate && <div className="text-center">{heading}</div>
+            captured && !tooLate && heading
           }
         >
           {!captured && !tooLate && <Segments options={MEDIA_TYPES} value={mediaType} onChoose={setMediaType} overPicture />}

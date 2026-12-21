@@ -14,7 +14,6 @@ import {
   Users,
 } from 'lucide-react';
 import { FeedPost, Friend } from '../types';
-import { ActivityRow } from './ActivitySheet';
 import { Avatar, EditableAvatar } from './Avatar';
 import { useAskBeforeLeaving } from './DiscardDialog';
 import { CharactersLeft } from './FormParts';
@@ -39,9 +38,6 @@ interface ProfileViewProps {
   onOpenPost?: (post: FeedPost, feedContext?: ProfileFeedContext) => void;
   onSelectFriend: (friendId: string) => void;
   onOpenSettings?: () => void;
-  /** On your own page: the list of what friends did, and how much of it is new. */
-  onOpenActivity?: () => void;
-  unread?: number;
   /** On a friend's page */
   onOpenMenu?: () => void;
   /** Loads the person again; the posts are this page's own business. */
@@ -65,8 +61,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onBack,
   onSelectFriend,
   onOpenSettings,
-  onOpenActivity,
-  unread = 0,
   onOpenMenu,
   onRefresh,
   onEditAvatar,
@@ -209,8 +203,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         onScroll={handleScroll}
         className="flex-1 min-h-0 overflow-y-auto no-scrollbar px-4 pb-24 space-y-4"
       >
-        {onOpenActivity && <ActivityRow unread={unread} onClick={onOpenActivity} />}
-
         {/* Personal Profile Hero Card */}
         <div className="ios-card rounded-[28px] p-5 space-y-4">
           <div className="flex items-start gap-3.5">

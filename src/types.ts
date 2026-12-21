@@ -1,4 +1,4 @@
-export type TabId = 'today' | 'circle' | 'you';
+export type TabId = 'activity' | 'today' | 'circle' | 'you';
 
 export interface NotificationPrefs {
   replies: boolean;
@@ -239,6 +239,79 @@ export interface ActivityItem {
   readAt: number | null;
   createdAt: number;
 }
+
+export interface ActivityReplyTarget {
+  postId: string;
+  postAuthorId?: string;
+  postType: PostType;
+  thumbUrl?: string;
+  proxyDataUrl?: string;
+  snippet: string;
+  parentAuthorId?: string;
+  parentSnippet?: string;
+  hidden?: boolean;
+}
+
+export type ActivityTimelineEntry =
+  | {
+      kind: 'post';
+      id: string;
+      postId: string;
+      authorId: string;
+      isYou: boolean;
+      postType: PostType;
+      mediaUrl?: string;
+      proxyDataUrl?: string;
+      videoUrl?: string;
+      durationSec?: number;
+      text?: string;
+      caption?: string;
+      hasVoiceMemo?: boolean;
+      voiceDurationSec?: number;
+      replyTo?: ActivityReplyTarget;
+      commentCount: number;
+      url: string;
+      createdAt: number;
+      isUnread: boolean;
+    }
+  | {
+      kind: 'comment';
+      id: string;
+      commentId: string;
+      postId: string;
+      authorId: string;
+      isYou: boolean;
+      commentType: ReplyType;
+      text?: string;
+      audioDurationSec?: number;
+      gif?: CommentGif;
+      target: ActivityReplyTarget;
+      url: string;
+      createdAt: number;
+      isUnread: boolean;
+    }
+  | {
+      kind: 'prompt_reply';
+      id: string;
+      actorId: string;
+      isYou: boolean;
+      mediaType: 'photo' | 'video';
+      thumbUrl?: string;
+      body: string;
+      url: string;
+      createdAt: number;
+      isUnread: boolean;
+    }
+  | {
+      kind: 'system';
+      id: string;
+      eventKind: 'nfc_connect' | 'daily_prompt';
+      actorId?: string | null;
+      body: string;
+      url: string;
+      createdAt: number;
+      isUnread: boolean;
+    };
 
 export interface SignedInDevice {
   id: string;

@@ -2,6 +2,7 @@ import React from 'react';
 import { PageGuard, PostGuard, SheetGuard } from './Guard';
 import * as account from './AccountSheet';
 import * as activity from './ActivitySheet';
+import * as activityTab from './ActivityTab';
 import * as avatar from './EditAvatarSheet';
 import * as circle from './CircleTab';
 import * as comments from './CommentsSheet';
@@ -36,6 +37,9 @@ const guardedSheet = <P extends { onClose: () => void }>(Inner: React.ComponentT
   ));
 
 export const FeedCard = guarded(feed.FeedCard, (props, card) => <PostGuard post={props.post}>{card}</PostGuard>);
+export const ActivityTab = guarded(activityTab.ActivityTab, (props, tab) => (
+  <PageGuard of={props.friendsMap}>{tab}</PageGuard>
+));
 export const CircleTab = guarded(circle.CircleTab, (props, tab) => <PageGuard of={props.friends}>{tab}</PageGuard>);
 export const ProfileView = guarded(profile.ProfileView, (props, page) => (
   <PageGuard of={props.profile} onBack={props.onBack}>

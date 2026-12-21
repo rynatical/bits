@@ -92,9 +92,8 @@ const PLACES: Record<string, [times: number, go: () => Promise<HTMLElement>]> = 
   'the activity list': [
     1,
     async () => {
-      await tap(/^Profile/);
       await tap(/^Activity/);
-      return sheet('Activity');
+      return screen.getByTestId('activity-tab');
     },
   ],
   'an answer to the Daily Prompt': [

@@ -247,29 +247,27 @@ describe('the activity list', () => {
     expect(within(header).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual([
       'bits, refresh', 'Share a new Bit',
     ]);
-    await tap('Profile, 3 new');
-    const row = screen.getByRole('button', { name: 'Activity, 3 new' });
-    // Above everything else in the profile
-    expect(row.compareDocumentPosition(screen.getByRole('heading', { name: 'Sam, refresh' })) & 4).toBeTruthy();
+    // Activity sits as its own tab to the left of the Feed with the unread badge
+    const navButtons = within(screen.getByRole('navigation', { name: 'Primary navigation' }))
+      .getAllByRole('button')
+      .map((b) => b.getAttribute('aria-label'));
+    expect(navButtons).toEqual(['Activity, 3 new', 'Feed', 'Circle', 'Profile']);
+
     await tap('Activity, 3 new');
+    expect(screen.getByTestId('activity-tab')).toBeInTheDocument();
     expect(screen.getByText('Kim commented')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Profile' })).toBeInTheDocument(); // read now
+    expect(screen.getByRole('button', { name: 'Activity' })).toBeInTheDocument(); // read now
   });
 
-  it('opens what it is about, and Back leads to the list again, and from there to the profile', async () => {
+  it('opens what it is about, and Back leads straight back to the Activity page', async () => {
     await start();
-    await tap('Profile, 3 new');
     await tap('Activity, 3 new');
     await tap(/Kim commented/);
     expect(within(pushed()[0]).getByText('An older thought')).toBeInTheDocument();
-    expect(screen.queryByRole('dialog', { name: 'Activity' })).toBeNull();
     await tap('Back');
     expect(pushed()).toHaveLength(0);
-    const list = screen.getByRole('dialog', { name: 'Activity' });
-    expect(within(list).getByText(/Kim commented/)).toBeInTheDocument();
-    await tap('Close');
-    expect(screen.queryByRole('dialog', { name: 'Activity' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Activity' })).toBeInTheDocument();
+    const page = screen.getByTestId('activity-tab');
+    expect(within(page).getByText(/Kim commented/)).toBeInTheDocument();
   });
 
   it.each([
@@ -282,19 +280,17 @@ describe('the activity list', () => {
     };
     server.activity = [{ ...server.activity[0], body: 'Look at this', url }];
     await start();
-    await tap('Profile, 3 new');
     await tap('Activity, 3 new');
     await tap(/Look at this/);
-    expect(screen.queryByRole('dialog', { name: 'Activity' })).toBeNull();
     await goBack();
-    expect(screen.getByRole('dialog', { name: 'Activity' })).toBeInTheDocument();
+    expect(screen.getByTestId('activity-tab')).toBeInTheDocument();
   });
 
   it('keeps its number up to date while the app is open', async () => {
     await start();
     server.unread = 4;
     await wait(6000);
-    expect(screen.getByRole('button', { name: 'Profile, 4 new' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Activity, 4 new' })).toBeInTheDocument();
   });
 });
 

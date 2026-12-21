@@ -12,6 +12,7 @@ import {
   Eye,
   Home,
   Loader2,
+  MessagesSquare,
   Plus,
   RefreshCw,
   User,
@@ -27,7 +28,7 @@ import { DiscardDialog, Question } from './components/DiscardDialog';
 import { FeedEnd } from './components/FeedEnd';
 import {
   AccountSheet,
-  ActivitySheet,
+  ActivityTab,
   CircleTab,
   CommentsSheet,
   ComposeSheet,
@@ -235,7 +236,7 @@ const activePalette = getPaletteById(DEFAULT_PALETTE_ID);
 const FEED_PAGE = 15;
 const CAUGHT_UP = 'caught-up';
 const WAITING = 'waiting-for-older-posts';
-const TAB_ORDER: readonly TabId[] = ['today', 'circle', 'you'];
+const TAB_ORDER: readonly TabId[] = ['activity', 'today', 'circle', 'you'];
 
 export function App() {
   const { appearance, chooseAppearance, surfaceMode } = useAppearance();
@@ -383,7 +384,7 @@ export function App() {
   const [wanted, setWanted] = useState<OpenRequest | null>(requestFromAddress);
   const [showNfcSheet, setShowNfcSheet] = useState(false);
   const [showInvites, setShowInvites] = useState(false);
-  const [showActivity, setShowActivity] = useState(false);
+  const [activityVersion, setActivityVersion] = useState(0);
   const [showAccount, setShowAccount] = useState<AccountPage | null>(null);
   const [signInNote, setSignInNote] = useState<string | null>(null);
   const [codeTrouble, setCodeTrouble] = useState<CodeTrouble | null>(null);
@@ -676,7 +677,6 @@ export function App() {
     setPromptCaptureCtx(null);
     setShowNfcSheet(false);
     setShowInvites(false);
-    setShowActivity(false);
     setShowAccount(null);
     setShowSettingsSheet(false);
     setShowAvatarSheet(false);
@@ -791,6 +791,13 @@ export function App() {
         const happened = new Set(res.events.map((e) => e.type));
         const newFriend = happened.has('circle.connected');
         setUnread(res.unread);
+        if (
+          res.events.some((e) =>
+            ['feed.new_post', 'post.comments', 'post.updated', 'post.deleted', 'circle.connected', 'circle.disconnected', 'prompt.triggered', 'prompt.answers'].includes(e.type)
+          )
+        ) {
+          setActivityVersion((v) => v + 1);
+        }
         const changed = new Set<string>();
         for (const { type, payload } of res.events) {
           const postId = String(payload?.postId);
@@ -1361,9 +1368,8 @@ export function App() {
     loadPrompt().catch(() => {});
   };
 
-  const closeScreen = ({ key, fromActivity }: PushedScreen) => {
+  const closeScreen = ({ key }: PushedScreen) => {
     setPushedScreens((prev) => prev.filter((s) => s.key !== key));
-    if (fromActivity) setShowActivity(true);
   };
 
   /** Opens one post (or a scrollable profile feed starting on it) over whatever is on the screen; Back returns there. */
@@ -1813,7 +1819,6 @@ export function App() {
   const hasSheetOpen =
     showNfcSheet ||
     showInvites ||
-    showActivity ||
     showAccount !== null ||
     Boolean(menuPost ?? menuFriend) ||
     composeContext !== null ||
@@ -2080,6 +2085,22 @@ export function App() {
             transition={tabDragX !== 0 ? { duration: 0 } : { type: 'spring', stiffness: 460, damping: 36 }}
             className="relative flex-1 min-h-0 flex flex-col overflow-hidden"
           >
+          {/* TAB 0: ACTIVITY — Chronological Group-Chat Timeline (to the left of Feed) */}
+          {activeTab === 'activity' && (
+            <div className="flex-1 min-h-0 overflow-hidden">
+              <ActivityTab
+                friendsMap={friendsMap}
+                liveVersion={activityVersion}
+                onOpen={(link) => setWanted({ link, fromActivity: true })}
+                onUnreadChange={setUnread}
+                onScrollDirection={(dir, atTop) => {
+                  if (atTop || dir === 'up') setDockVisible(true);
+                  else setDockVisible(false);
+                }}
+              />
+            </div>
+          )}
+
           {/* TAB 1: TODAY — 120Hz Virtualized Full-Screen Detent Feed */}
           {activeTab === 'today' && (
             <div className="relative flex-1 min-h-0 w-full overflow-hidden">
@@ -2332,8 +2353,6 @@ export function App() {
                 onOpenPost={handleOpenPost}
                 onSelectFriend={handleSelectFriend}
                 onOpenSettings={() => setShowSettingsSheet(true)}
-                onOpenActivity={() => setShowActivity(true)}
-                unread={unread}
                 onRefresh={() => loadCircle(currentUser)}
                 onEditAvatar={() => setShowAvatarSheet(true)}
                 onUpdateProfile={handleUpdateOwnProfile}
@@ -2365,9 +2384,10 @@ export function App() {
             >
               {(
                 [
+                  { id: 'activity', label: unread > 0 ? `Activity, ${unread} new` : 'Activity', icon: MessagesSquare },
                   { id: 'today', label: 'Feed', icon: Home },
                   { id: 'circle', label: 'Circle', icon: Users },
-                  { id: 'you', label: unread > 0 ? `Profile, ${unread} new` : 'Profile', icon: User },
+                  { id: 'you', label: 'Profile', icon: User },
                 ] as const
               ).map(({ id, label, icon: Icon }) => {
                 const active = activeTab === id;
@@ -2390,7 +2410,7 @@ export function App() {
                       />
                     )}
                     <Icon className="relative z-10 w-[20px] h-[20px] stroke-[2.15]" />
-                    {id === 'you' && <UnreadDot unread={unread} />}
+                    {id === 'activity' && <UnreadDot unread={unread} />}
                   </motion.button>
                 );
               })}
@@ -2522,7 +2542,6 @@ export function App() {
               covered={promptCaptureCtx !== null}
               onClose={() => {
                 setPromptViewer(null);
-                if (promptViewer.fromActivity) setShowActivity(true);
               }}
               onSelectFriend={handleSelectFriend}
               onOpenPromptAnswer={() =>
@@ -2560,7 +2579,6 @@ export function App() {
               sendStatus={sendStatus}
               onClose={() => {
                 setPromptCaptureCtx(null);
-                if (promptCaptureCtx.fromActivity) setShowActivity(true);
                 forget();
               }}
               onSeeAnswers={() => {
@@ -2687,15 +2705,6 @@ export function App() {
             />
           )}
           {showInvites && <OpenInvitesSheet key="invites" onClose={() => setShowInvites(false)} />}
-          {showActivity && (
-            <ActivitySheet
-              key="activity"
-              friendsMap={friendsMap}
-              onClose={() => setShowActivity(false)}
-              onOpen={(link) => setWanted({ link, fromActivity: true })}
-              onUnreadChange={setUnread}
-            />
-          )}
           {showAccount && (
             <AccountSheet
               key="account"
