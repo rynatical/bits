@@ -460,6 +460,9 @@ describe('AuthenticityModal & LandingPage', () => {
       // Interactive phone mockup tabs & live controls (starts on Circle inside Profile)
       expect(screen.getByText(/Only follow people you actually know/i)).toBeInTheDocument();
       expect(screen.getByText(/The only way to follow someone is if you know them/i)).toBeInTheDocument();
+      expect(screen.getByText(/Ten minutes\. One question\. Everyone at once\./i)).toBeInTheDocument();
+      expect(screen.getByText(/Small slices of your day, straight from your pocket\./i)).toBeInTheDocument();
+      expect(screen.queryByText(/built for one thumb|Frosted Mist/i)).toBeNull();
       expect(screen.getByTestId('mockup-circle-screen')).toBeInTheDocument();
       fireEvent.click(screen.getByRole('button', { name: /Show in-person invite code/i }));
       expect(screen.getByText(/Rotates every 10s/i)).toBeInTheDocument();

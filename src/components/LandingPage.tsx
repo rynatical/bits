@@ -118,9 +118,8 @@ const MockupDock: React.FC<{ active: 'activity' | 'feed' | 'profile'; unread?: b
 
 /**
  * Full responsive product website for bits (/welcome).
- * Centers on the close-friends paradigm (you can only follow people you know) and mirrors the live
- * Matcha Oat app UI: 3-icon dock, combined Profile + Circle, chronological group-chat Activity,
- * prompt-first Daily Prompt, Frosted Mist video subtitles, Voice Talk, and multi-clip Video Studio.
+ * Positioned around close-friends intimacy (you only follow people you know), the shared
+ * 10-minute Daily Prompt ritual, and low-pressure slices of everyday life.
  */
 export const LandingPage: React.FC<LandingPageProps> = ({
   accentColor,
@@ -145,7 +144,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
   return (
     <div className="min-h-full w-full bg-[var(--bg-grouped)] text-[var(--label-primary)] selection:bg-[var(--warm-accent)] selection:text-[var(--warm-accent-fg)]">
-      {/* Subtle warm Matcha ambient glow behind hero */}
+      {/* Subtle warm ambient glow behind hero */}
       <div
         aria-hidden="true"
         className="pointer-events-none fixed inset-x-0 top-0 h-[520px] opacity-35"
@@ -179,14 +178,21 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               onClick={() => scrollToSection('circle')}
               className="hover:text-[var(--label-primary)] transition-colors cursor-pointer"
             >
-              Close Friends
+              The Idea
+            </button>
+            <button
+              type="button"
+              onClick={() => scrollToSection('prompt')}
+              className="hover:text-[var(--label-primary)] transition-colors cursor-pointer"
+            >
+              Daily Prompt
             </button>
             <button
               type="button"
               onClick={() => scrollToSection('features')}
               className="hover:text-[var(--label-primary)] transition-colors cursor-pointer"
             >
-              Inside the App
+              Everyday Life
             </button>
             <button
               type="button"
@@ -249,7 +255,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
       <main id="top" className="relative z-10">
         {/* ================================================================= */}
-        {/* 1. HERO: Close-Friends Paradigm + Interactive Matcha Oat Mockup   */}
+        {/* 1. HERO: Close-Friends Positioning + Interactive Phone Stage      */}
         {/* ================================================================= */}
         <section className="mx-auto max-w-6xl px-5 sm:px-8 pt-10 pb-16 lg:pt-20 lg:pb-24">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-10 items-center">
@@ -257,7 +263,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <div className="lg:col-span-6 space-y-6 text-left">
               <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[var(--warm-tint)] border border-[var(--warm-accent)]/25 text-[var(--warm-accent)] text-[12px] font-semibold">
                 <span className="w-1.5 h-1.5 rounded-full bg-current" />
-                Invite-only · Friends you actually know
+                Invite-only · Real friends
               </div>
 
               <h1 className="font-display text-[36px] sm:text-[48px] lg:text-[56px] font-bold leading-[1.06] tracking-[-0.035em]">
@@ -265,9 +271,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               </h1>
 
               <p className="text-[16px] sm:text-[18px] leading-relaxed text-[var(--label-secondary)] max-w-xl">
-                Every friend on bits starts with a real-life invite. Scan a friend&apos;s code in
-                person or open their link to join their circle, then share daily photos, videos,
-                voice notes, and one surprise prompt with your people.
+                A small private place for the friends you actually text back. Connect through a
+                real-life invite, trade unscripted slices of your day, and catch up in two minutes
+                flat.
               </p>
 
               {/* Hero CTAs */}
@@ -342,24 +348,24 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 </p>
               )}
 
-              {/* Three crisp pillars */}
+              {/* Three crisp proof pills */}
               <div className="grid grid-cols-3 gap-2.5 pt-2 max-w-md">
                 <div className="ios-card rounded-[18px] p-3 text-center space-y-1">
                   <QrCode className="w-4 h-4 text-[var(--warm-accent)] mx-auto" />
-                  <p className="text-[12px] font-semibold">Know them first</p>
-                </div>
-                <div className="ios-card rounded-[18px] p-3 text-center space-y-1">
-                  <EyeOff className="w-4 h-4 text-[var(--warm-accent)] mx-auto" />
-                  <p className="text-[12px] font-semibold">Mutual only</p>
+                  <p className="text-[12px] font-semibold">Meet to connect</p>
                 </div>
                 <div className="ios-card rounded-[18px] p-3 text-center space-y-1">
                   <Clock className="w-4 h-4 text-[var(--warm-accent)] mx-auto" />
-                  <p className="text-[12px] font-semibold">2-min check-in</p>
+                  <p className="text-[12px] font-semibold">One daily prompt</p>
+                </div>
+                <div className="ios-card rounded-[18px] p-3 text-center space-y-1">
+                  <Camera className="w-4 h-4 text-[var(--warm-accent)] mx-auto" />
+                  <p className="text-[12px] font-semibold">Camera only</p>
                 </div>
               </div>
             </div>
 
-            {/* Right Column: Interactive iPhone Mockup Stage (Exact Matcha Oat v1 UI) */}
+            {/* Right Column: Interactive iPhone Mockup Stage (Live App UI) */}
             <div className="lg:col-span-6 flex flex-col items-center gap-5">
               {/* Interactive Screen Switcher Pills */}
               <div
@@ -526,7 +532,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                         </motion.div>
                       )}
 
-                      {/* 2. FEED (Full-Screen Detent Feed + Frosted Mist Subtitles + 3-Icon Dock) */}
+                      {/* 2. FEED (Full-Screen Feed + Soft Subtitles + 3-Icon Dock) */}
                       {activeMockup === 'feed' && (
                         <motion.div
                           key="screen-feed"
@@ -545,7 +551,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                           />
                           <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/62 via-transparent to-black/84" />
 
-                          {/* Real Top Floating Chrome: bits 1/4 + Daily Prompt Pill + Plus */}
+                          {/* Top Floating Header: bits 1/4 + Daily Prompt Pill + Plus */}
                           <div className="relative z-10 pt-11 px-3.5 space-y-2.5">
                             <div className="flex items-center justify-between gap-1.5">
                               <span className="h-7 pl-2.5 pr-2 rounded-full bg-black/45 backdrop-blur-xl border border-white/15 inline-flex items-center gap-1.5">
@@ -578,7 +584,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                               {feedMuted ? (
                                 <>
                                   <VolumeX className="w-3 h-3 text-[#9AB38E]" />
-                                  <span>Tap screen to unmute</span>
+                                  <span>Tap to unmute</span>
                                 </>
                               ) : (
                                 <>
@@ -589,9 +595,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                             </span>
                           </div>
 
-                          {/* Bottom: Always-on Faint Frosted Mist Subtitles + Caption + Scrub + Comments + 3-Icon Dock */}
+                          {/* Bottom: Soft Subtitles + Caption + Scrub + Comments + 3-Icon Dock */}
                           <div className="relative z-10 px-3.5 pb-3.5 space-y-2">
-                            {/* Frosted Mist Subtitle Pill */}
                             <div className="flex justify-center">
                               <p className="px-2.5 py-1 rounded-[9px] bg-[#161512]/42 backdrop-blur-md text-center text-[11px] leading-snug text-[#F5F1E9]/78">
                                 simmered the broth for four hours and it actually worked
@@ -602,7 +607,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                               First homemade ramen broth from scratch.
                             </p>
 
-                            {/* Scrub bar */}
                             <div className="flex items-center gap-2">
                               <span className="w-5 h-5 rounded-full bg-white/20 flex items-center justify-center">
                                 <Pause className="w-2.5 h-2.5 fill-current" />
@@ -615,7 +619,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                               </span>
                             </div>
 
-                            {/* One-handed Comments pill */}
                             <div className="flex items-center justify-end">
                               <span className="h-7 px-3 rounded-full bg-white/18 backdrop-blur-md border border-white/20 text-[10.5px] font-semibold inline-flex items-center gap-1.5">
                                 <MessageCircle className="w-3 h-3" />
@@ -628,7 +631,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                         </motion.div>
                       )}
 
-                      {/* 3. ACTIVITY (Chronological iMessage-Style Group-Chat Timeline) */}
+                      {/* 3. ACTIVITY (Chronological Group-Chat Timeline) */}
                       {activeMockup === 'activity' && (
                         <motion.div
                           key="screen-activity"
@@ -671,7 +674,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                               </div>
                             </div>
 
-                            {/* Your own post / reply (right side) */}
+                            {/* Your own reply (right side) */}
                             <div className="flex flex-col items-end">
                               <span className="inline-flex items-center gap-1 text-[9px] text-[#9C9485] mb-0.5 pr-1">
                                 <CornerDownRight className="w-2.5 h-2.5" />
@@ -682,7 +685,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                               </div>
                             </div>
 
-                            {/* Friend replied (left side with iMessage quote header) */}
+                            {/* Friend replied (left side with quote header) */}
                             <div className="flex items-end gap-1.5">
                               <span className="w-6 h-6 rounded-full bg-[#5F7480] text-[#FBF8F1] text-[9px] font-bold flex items-center justify-center shrink-0">
                                 ST
@@ -711,7 +714,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                         </motion.div>
                       )}
 
-                      {/* 4. DAILY PROMPT (Prompt-First Locked Gate <-> Frosted Banner Viewer + Concise Reply) */}
+                      {/* 4. DAILY PROMPT (Locked Gate <-> Live Answers with Concise Reply) */}
                       {activeMockup === 'prompt' && (
                         <motion.div
                           key="screen-prompt"
@@ -731,7 +734,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                               />
                               <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/82 via-transparent to-black/80" />
 
-                              {/* Progress + Author + Prominent Today's Prompt Frosted Banner */}
                               <div className="relative z-10 pt-11 px-3.5 space-y-2">
                                 <div className="flex items-center gap-1">
                                   <span className="h-[2.5px] flex-1 rounded-full bg-white" />
@@ -758,9 +760,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                                 </div>
                               </div>
 
-                              {/* Bottom Concise Camera + Reply Button */}
                               <div className="relative z-10 px-3.5 pb-4 flex items-center justify-between gap-2">
-                                <span className="text-[10px] text-white/75">Tap to see locked gate</span>
+                                <span className="text-[10px] text-white/75">Tap to see countdown</span>
                                 <span className="h-8 px-3.5 rounded-full bg-[#9AB38E] text-[#171C15] text-[11px] font-bold inline-flex items-center gap-1.5 shadow-md">
                                   <Camera className="w-3.5 h-3.5" />
                                   Reply
@@ -784,7 +785,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                                   What is sitting right in front of you?
                                 </h3>
                                 <p className="text-[11px] text-[#BEB6A7] leading-relaxed">
-                                  4 friends answered. Capture a live photo or video before the 10 minutes end.
+                                  4 friends answered. Snap a live photo or video before the 10 minutes end.
                                 </p>
                                 <div className="pt-1">
                                   <span className="w-full h-10 rounded-full bg-[#9AB38E] text-[#171C15] text-[12px] font-bold inline-flex items-center justify-center gap-1.5">
@@ -802,7 +803,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                         </motion.div>
                       )}
 
-                      {/* 5. VOICE TALK (Morphing Play <-> Scrubbable Waveform + Caption) */}
+                      {/* 5. VOICE TALK (Morphing Play <-> Waveform + Caption) */}
                       {activeMockup === 'talk' && (
                         <motion.div
                           key="screen-talk"
@@ -850,7 +851,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                             </button>
 
                             <p className="text-[10.5px] font-semibold text-[#9AB38E]">
-                              {talkPlaying ? '0:16 / 0:28 · Tap to pause' : 'Tap to hear the morphing player'}
+                              {talkPlaying ? '0:16 / 0:28 · Tap to pause' : 'Tap to listen'}
                             </p>
 
                             <p className="text-[12px] leading-relaxed text-[#BEB6A7] text-center px-2">
@@ -871,7 +872,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                         </motion.div>
                       )}
 
-                      {/* 6. VIDEO STUDIO (Multi-Clip + Per-Layer Append + Tracks | Light | Text Deck) */}
+                      {/* 6. VIDEO STUDIO (Multi-Clip + Append + Tracks | Light | Text Deck) */}
                       {activeMockup === 'studio' && (
                         <motion.div
                           key="screen-studio"
@@ -881,7 +882,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                           transition={{ duration: 0.18 }}
                           className="relative flex-1 bg-[#1B1A17] pt-11 px-3 pb-3.5 flex flex-col justify-between gap-2"
                         >
-                          {/* Real Studio Header: Back + Undo/Redo + Export + Publish */}
                           <div className="flex items-center justify-between gap-1">
                             <div className="flex items-center gap-1">
                               <span className="px-2 py-0.5 rounded-full bg-white/10 text-[10px] font-semibold">
@@ -904,7 +904,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                             </div>
                           </div>
 
-                          {/* Preview Frame */}
                           <div className="relative flex-1 min-h-0 rounded-[16px] overflow-hidden border border-white/12">
                             <img
                               src="/landing/feed-vinyl.jpg"
@@ -918,7 +917,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                             </div>
                           </div>
 
-                          {/* Real 3-Tab Deck: Tracks | Light | Text */}
                           <div className="grid grid-cols-3 p-0.5 rounded-[10px] bg-white/10 text-[9.5px] font-semibold">
                             <span className="py-1 rounded-[8px] bg-white text-[#141413] inline-flex items-center justify-center gap-1">
                               <Layers className="w-2.5 h-2.5" />
@@ -934,7 +932,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                             </span>
                           </div>
 
-                          {/* Multi-Clip Timeline with per-layer + append */}
                           <div className="rounded-[15px] bg-[#24221E] border border-white/10 p-2 space-y-1.5">
                             <div className="flex items-center gap-1.5">
                               <span className="w-10 text-[9px] font-semibold text-white/75 truncate">Clip 1</span>
@@ -989,20 +986,21 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </section>
 
         {/* ================================================================= */}
-        {/* 2. THE CLOSE-FRIENDS PARADIGM (The Heart of bits)                 */}
+        {/* 2. THE IDEA: The Close-Friends Paradigm                           */}
         {/* ================================================================= */}
         <section id="circle" className="border-t border-[var(--separator)] bg-[var(--bg-card)]/55">
           <div className="mx-auto max-w-6xl px-5 sm:px-8 py-16 lg:py-22 space-y-10">
             <div className="max-w-2xl space-y-2.5">
               <p className="text-[12px] font-bold uppercase tracking-[0.09em] text-[var(--warm-accent)]">
-                Close Friends Only
+                The Idea
               </p>
               <h2 className="font-display text-[30px] sm:text-[40px] font-bold leading-[1.12] tracking-[-0.03em]">
                 The only way to follow someone is if you know them.
               </h2>
               <p className="text-[15.5px] sm:text-[17px] leading-relaxed text-[var(--label-secondary)]">
-                Every connection on bits is mutual and starts person to person. Your circle stays
-                small, familiar, and built around real friendships.
+                When everyone in your feed is a real friend, sharing feels easy again. Drop in for
+                the moments that actually happened today, see who is around, and get back to your
+                day.
               </p>
             </div>
 
@@ -1011,20 +1009,20 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 {
                   step: '01',
                   icon: QrCode,
-                  title: 'Invite in person or by link',
-                  body: 'Show your rotating 10-second QR code when you hang out, or text a one-time personal invite link directly to a friend.',
+                  title: 'Connect person to person',
+                  body: 'Scan a friend\'s 10-second QR code across the table, or open a personal invite link they sent you directly.',
                 },
                 {
                   step: '02',
                   icon: Users,
-                  title: 'Both in each other\'s circle',
-                  body: 'Accepting an invite connects you mutually. Profiles only display the friends you already share.',
+                  title: 'Mutual circles, shared friends',
+                  body: 'Accepting an invite adds you to each other\'s circle. Profiles show only the friends you already share.',
                 },
                 {
                   step: '03',
                   icon: Shield,
-                  title: 'Real moments from your people',
-                  body: 'Everything in your feed comes live from your friends\' cameras, snaps one bit at a time, and stops when you are caught up.',
+                  title: 'A feed with a finish line',
+                  body: 'Every post comes straight from a friend\'s camera. Catch up on today\'s posts, reach the end, and put your phone down.',
                 },
               ].map((card) => (
                 <div key={card.title} className="ios-card rounded-[26px] p-6 space-y-3">
@@ -1042,16 +1040,16 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               ))}
             </div>
 
-            {/* Compact Circle Connection Visual Strip */}
+            {/* Compact Circle Guarantees Strip */}
             <div className="ios-card rounded-[28px] p-5 sm:p-7 grid grid-cols-1 md:grid-cols-3 gap-4 items-center">
               <div className="flex items-center gap-3">
                 <span className="w-10 h-10 rounded-[14px] bg-[var(--warm-tint)] text-[var(--warm-accent)] flex items-center justify-center shrink-0">
                   <Link2 className="w-5 h-5" />
                 </span>
                 <div>
-                  <p className="text-[13.5px] font-bold">Personal invites</p>
+                  <p className="text-[13.5px] font-bold">Expiring invites</p>
                   <p className="text-[12.5px] text-[var(--label-secondary)]">
-                    Each QR code expires in 10 seconds, and open links can be revoked anytime.
+                    QR codes rotate every 10 seconds, and personal links can be closed anytime.
                   </p>
                 </div>
               </div>
@@ -1060,9 +1058,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   <EyeOff className="w-5 h-5" />
                 </span>
                 <div>
-                  <p className="text-[13.5px] font-bold">Hidden social graph</p>
+                  <p className="text-[13.5px] font-bold">Private friend lists</p>
                   <p className="text-[12.5px] text-[var(--label-secondary)]">
-                    Friends outside your own circle stay invisible across profiles, replies, and mentions.
+                    Friends outside your own circle stay invisible across profiles, replies, and @mentions.
                   </p>
                 </div>
               </div>
@@ -1071,9 +1069,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   <User className="w-5 h-5" />
                 </span>
                 <div>
-                  <p className="text-[13.5px] font-bold">Profile + Circle together</p>
+                  <p className="text-[13.5px] font-bold">Living photo journals</p>
                   <p className="text-[12.5px] text-[var(--label-secondary)]">
-                    Browse a friend&apos;s Bits and Talks as a scrollable feed, and manage your circle on your profile.
+                    Scroll through a friend&apos;s Bits and Talks on their profile, and keep your circle in one tab.
                   </p>
                 </div>
               </div>
@@ -1082,36 +1080,121 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </section>
 
         {/* ================================================================= */}
-        {/* 3. INSIDE THE APP (Matching Every Shipped Feature & UI Surface)   */}
+        {/* 3. THE DAILY PROMPT SPOTLIGHT (Shared 10-Minute Daily Ritual)     */}
         {/* ================================================================= */}
-        <section id="features" className="border-t border-[var(--separator)]">
-          <div className="mx-auto max-w-6xl px-5 sm:px-8 py-16 lg:py-22 space-y-18">
-            <div className="max-w-xl space-y-2.5">
+        <section id="prompt" className="border-t border-[var(--separator)]">
+          <div className="mx-auto max-w-6xl px-5 sm:px-8 py-16 lg:py-22">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
+              <div className="lg:col-span-5 space-y-4">
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--warm-tint)] text-[var(--warm-accent)] text-[11.5px] font-bold">
+                  <Clock className="w-3.5 h-3.5" />
+                  Daily Prompt
+                </span>
+                <h2 className="font-display text-[30px] sm:text-[40px] font-bold leading-[1.1] tracking-[-0.03em]">
+                  Ten minutes. One question. Everyone at once.
+                </h2>
+                <p className="text-[15.5px] leading-relaxed text-[var(--label-secondary)]">
+                  Once a day, your whole circle gets the same surprise ping with ten minutes on the
+                  clock. Open the prompt, snap whatever is happening right then, and see what your
+                  friends were up to at the exact same moment.
+                </p>
+                <ul className="space-y-2.5 text-[14px] text-[var(--label-secondary)] pt-1">
+                  <li className="flex items-start gap-2">
+                    <Check className="w-4 h-4 text-[var(--warm-accent)] shrink-0 mt-0.5" />
+                    <span>The question reveals itself when you open the app.</span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <Check className="w-4 h-4 text-[var(--warm-accent)] shrink-0 mt-0.5" />
+                    <span>Live photo or video only, kept separate from your profile.</span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <Check className="w-4 h-4 text-[var(--warm-accent)] shrink-0 mt-0.5" />
+                    <span>Reply to a friend&apos;s answer with a quick snap before tomorrow wipes the slate.</span>
+                  </li>
+                </ul>
+              </div>
+
+              {/* Prompt Question Banner + 4 Candid Friend Shots */}
+              <div className="lg:col-span-7 space-y-3.5">
+                <div className="ios-card rounded-[22px] px-5 py-3.5 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-[10.5px] font-bold uppercase tracking-[0.09em] text-[var(--warm-accent)]">
+                      Today&apos;s Prompt
+                    </p>
+                    <p className="font-display text-[17px] sm:text-[19px] font-bold tracking-[-0.02em]">
+                      What is sitting right in front of you?
+                    </p>
+                  </div>
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--warm-tint)] text-[var(--warm-accent)] text-[11.5px] font-bold tabular-nums">
+                    <Camera className="w-3.5 h-3.5" />
+                    10 min window
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3.5 sm:gap-4">
+                  {[
+                    { img: '/landing/prompt-coffee.jpg', name: 'Sam', time: '2m after ping' },
+                    { img: '/landing/prompt-walk.jpg', name: 'Priya', time: '4m after ping' },
+                    { img: '/landing/prompt-dog.jpg', name: 'Devon', time: '6m after ping' },
+                    { img: '/landing/prompt-desk.jpg', name: 'Maya', time: '8m after ping' },
+                  ].map((shot) => (
+                    <div
+                      key={shot.name}
+                      className="relative aspect-[4/3] rounded-[22px] overflow-hidden border border-[var(--separator)] shadow-md bg-[#1B1A17] text-white"
+                    >
+                      <img
+                        src={shot.img}
+                        alt={`${shot.name} daily prompt photo`}
+                        className="w-full h-full object-cover"
+                      />
+                      <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-black/80 to-transparent flex items-end justify-between">
+                        <span className="text-[12.5px] font-bold">{shot.name}</span>
+                        <span className="text-[10.5px] text-white/80">{shot.time}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* ================================================================= */}
+        {/* 4. EVERYDAY LIFE: Slices of Your Day, Casual & Unscripted         */}
+        {/* ================================================================= */}
+        <section id="features" className="border-t border-[var(--separator)] bg-[var(--bg-card)]/40">
+          <div className="mx-auto max-w-6xl px-5 sm:px-8 py-16 lg:py-22 space-y-16">
+            <div className="max-w-2xl space-y-2.5">
               <p className="text-[12px] font-bold uppercase tracking-[0.09em] text-[var(--warm-accent)]">
-                Inside the App
+                Everyday Life
               </p>
               <h2 className="font-display text-[30px] sm:text-[40px] font-bold leading-[1.12] tracking-[-0.03em]">
-                Warm, calm, and built for one thumb.
+                Small slices of your day, straight from your pocket.
               </h2>
+              <p className="text-[15.5px] sm:text-[17px] leading-relaxed text-[var(--label-secondary)]">
+                Dinner on the stove, a funny thought on the walk home, an inside joke turned into a
+                GIF, or a weekend clip put together on the couch. Everything stays casual when it is
+                just for your people.
+              </p>
             </div>
 
-            {/* Feature Row 1: Full-Screen Feed, Subtitles & Video Replies */}
+            {/* Feature Row 1: Daily Feed, Quiet Captions & Inside-Joke Replies */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
               <div className="lg:col-span-5 space-y-4">
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--warm-tint)] text-[var(--warm-accent)] text-[11.5px] font-bold">
                   <Play className="w-3.5 h-3.5 fill-current" />
-                  Feed &amp; Comments
+                  Daily Feed &amp; Replies
                 </span>
                 <h3 className="font-display text-[26px] sm:text-[32px] font-bold leading-[1.15] tracking-[-0.025em]">
-                  Full-screen bits with faint subtitles and one-handed comments.
+                  Real clips, quiet captions, and inside jokes in the replies.
                 </h3>
                 <p className="text-[15px] leading-relaxed text-[var(--label-secondary)]">
-                  Videos play with quiet Frosted Mist captions at the bottom. Tap to mute, hold to
-                  pause, and drag to scrub. Open the comments drawer for nested threads, voice
-                  notes, video replies, and Bits GIFs clipped straight from friends&apos; videos.
+                  Videos play full-screen with soft captions ready whenever you are watching
+                  silently. Tap to toggle sound, hold to pause, or jump into the replies with a
+                  voice note, a video reply, or a GIF clipped straight from a friend&apos;s video.
                 </p>
                 <div className="flex flex-wrap gap-2 pt-1">
-                  {['Tap to mute', 'Hold to pause', 'Faint subtitles', 'Bits GIFs & video replies'].map((chip) => (
+                  {['Live camera', 'Auto captions', 'Video replies', 'Friend GIFs'].map((chip) => (
                     <span
                       key={chip}
                       className="px-3 py-1 rounded-full bg-[var(--bg-secondary)] text-[12px] font-semibold text-[var(--label-primary)]"
@@ -1185,62 +1268,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               </div>
             </div>
 
-            {/* Feature Row 2: Prompt-First Daily Prompt */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
-              <div className="lg:col-span-7 order-2 lg:order-1 grid grid-cols-2 gap-3.5 sm:gap-4">
-                {[
-                  { img: '/landing/prompt-coffee.jpg', name: 'Sam', time: '2m after ping' },
-                  { img: '/landing/prompt-walk.jpg', name: 'Priya', time: '4m after ping' },
-                  { img: '/landing/prompt-dog.jpg', name: 'Devon', time: '6m after ping' },
-                  { img: '/landing/prompt-desk.jpg', name: 'Maya', time: '8m after ping' },
-                ].map((shot) => (
-                  <div
-                    key={shot.name}
-                    className="relative aspect-[4/3] rounded-[22px] overflow-hidden border border-[var(--separator)] shadow-md bg-[#1B1A17] text-white"
-                  >
-                    <img
-                      src={shot.img}
-                      alt={`${shot.name} daily prompt photo`}
-                      className="w-full h-full object-cover"
-                    />
-                    <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-black/80 to-transparent flex items-end justify-between">
-                      <span className="text-[12.5px] font-bold">{shot.name}</span>
-                      <span className="text-[10.5px] text-white/80">{shot.time}</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              <div className="lg:col-span-5 order-1 lg:order-2 space-y-4">
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--warm-tint)] text-[var(--warm-accent)] text-[11.5px] font-bold">
-                  <Clock className="w-3.5 h-3.5" />
-                  Daily Prompt
-                </span>
-                <h3 className="font-display text-[26px] sm:text-[32px] font-bold leading-[1.15] tracking-[-0.025em]">
-                  One surprise question. Ten minutes to answer.
-                </h3>
-                <p className="text-[15px] leading-relaxed text-[var(--label-secondary)]">
-                  Once a day, bits pings your circle. Open the prompt, snap a live photo or video
-                  while the question sits front and center, and reply to friends with a quick clip.
-                </p>
-                <ul className="space-y-2 text-[14px] text-[var(--label-secondary)]">
-                  <li className="flex items-start gap-2">
-                    <Check className="w-4 h-4 text-[var(--warm-accent)] shrink-0 mt-0.5" />
-                    <span>Live camera photo or video, kept separate from your profile.</span>
-                  </li>
-                  <li className="flex items-start gap-2">
-                    <Check className="w-4 h-4 text-[var(--warm-accent)] shrink-0 mt-0.5" />
-                    <span>Missed the window? Browse your circle&apos;s answers and tap Reply with a snap.</span>
-                  </li>
-                  <li className="flex items-start gap-2">
-                    <Check className="w-4 h-4 text-[var(--warm-accent)] shrink-0 mt-0.5" />
-                    <span>Clears automatically when the next prompt arrives.</span>
-                  </li>
-                </ul>
-              </div>
-            </div>
-
-            {/* Feature Row 3: Group-Chat Activity, Voice Talk & Multi-Clip Video Studio */}
+            {/* Feature Row 2: Circle Chat + Voice Notes & Quick Phone Edits */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               <div className="ios-card rounded-[28px] p-6 sm:p-8 space-y-4 flex flex-col justify-between">
                 <div className="space-y-3">
@@ -1249,12 +1277,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     Activity &amp; Voice Talk
                   </span>
                   <h3 className="font-display text-[24px] font-bold tracking-[-0.025em]">
-                    Chronological circle chat and 60-second voice talks.
+                    Follow along like a group chat, or drop a quick voice note.
                   </h3>
                   <p className="text-[14.5px] leading-relaxed text-[var(--label-secondary)]">
-                    Swipe left from your feed for a chronological timeline of your circle&apos;s
-                    posts and replies, styled like a group chat. Share a Talk with text, a morphing
-                    voice memo, or both.
+                    Swipe left from your feed to watch your circle&apos;s posts and replies unfold
+                    in order like a thread. When you have more to say than a text, record a
+                    60-second voice note with captions underneath.
                   </p>
                 </div>
 
@@ -1288,20 +1316,20 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     Video Studio
                   </span>
                   <h3 className="font-display text-[24px] font-bold tracking-[-0.025em]">
-                    Multi-clip touch editing, right on your phone.
+                    Quick edits for the clips worth keeping.
                   </h3>
                   <p className="text-[14.5px] leading-relaxed text-[var(--label-secondary)]">
-                    Stitch clips together, trim with your thumb, layer a photo or video on top,
-                    record voiceovers along the timeline, add text, and tune the light completely on
-                    device.
+                    Stitch a few moments from your weekend together, trim the edges, layer a photo
+                    or second clip on top, record a voiceover as it plays, and tweak the lighting
+                    before you share.
                   </p>
                 </div>
 
                 {/* Mini Timeline Visual */}
                 <div className="rounded-[20px] bg-[var(--bg-secondary)] p-4 space-y-2">
                   <div className="flex items-center justify-between text-[11.5px] font-semibold text-[var(--label-secondary)]">
-                    <span>Multi-track mobile timeline</span>
-                    <span className="text-[var(--warm-accent)]">Processed on device</span>
+                    <span>Right inside bits</span>
+                    <span className="text-[var(--warm-accent)]">Post or save to camera roll</span>
                   </div>
                   <div className="space-y-1.5">
                     <div className="flex items-center gap-1.5">
@@ -1326,16 +1354,16 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </section>
 
         {/* ================================================================= */}
-        {/* 4. PRIVACY BENTO                                                  */}
+        {/* 5. PRIVACY BENTO                                                  */}
         {/* ================================================================= */}
-        <section id="privacy" className="border-t border-[var(--separator)] bg-[var(--bg-card)]/55">
+        <section id="privacy" className="border-t border-[var(--separator)]">
           <div className="mx-auto max-w-6xl px-5 sm:px-8 py-16 lg:py-22 space-y-10">
             <div className="max-w-xl space-y-2.5">
               <p className="text-[12px] font-bold uppercase tracking-[0.09em] text-[var(--warm-accent)]">
                 Privacy
               </p>
               <h2 className="font-display text-[30px] sm:text-[40px] font-bold leading-[1.12] tracking-[-0.03em]">
-                Private down to the database.
+                Kept strictly inside your circle.
               </h2>
             </div>
 
@@ -1344,22 +1372,22 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 {
                   icon: KeyRound,
                   title: 'Handle & password only',
-                  text: 'Save a one-time Recovery Code in Notes to reset your password anytime.',
+                  text: 'Sign up with just a handle and password, and keep a one-time Recovery Code in Notes.',
                 },
                 {
                   icon: Shield,
                   title: 'Circle-locked media',
-                  text: 'Every photo, video, and voice note is authenticated strictly for your mutual friends.',
+                  text: 'Every photo, video, and voice note is accessible strictly to your mutual friends.',
                 },
                 {
                   icon: BellOff,
                   title: 'Quiet notifications',
-                  text: 'Alerts for replies, @mentions, video replies, new friends, and the Daily Prompt.',
+                  text: 'Pings for replies, @mentions, video replies, new friends, and the Daily Prompt.',
                 },
                 {
                   icon: Lock,
-                  title: 'Clean deletions',
-                  text: 'Delete a post, comment, or your account and its files and text are scrubbed right away.',
+                  title: 'Delete means gone',
+                  text: 'Remove a post, comment, or your account and its files and text are wiped right away.',
                 },
               ].map((item) => (
                 <div key={item.title} className="ios-card rounded-[24px] p-5 space-y-2.5">
@@ -1375,9 +1403,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </section>
 
         {/* ================================================================= */}
-        {/* 5. HOW TO GET BITS ON YOUR PHONE (Auto-Detected iPhone / Android) */}
+        {/* 6. HOW TO GET BITS ON YOUR PHONE (Auto-Detected iPhone / Android) */}
         {/* ================================================================= */}
-        <section id="install" className="border-t border-[var(--separator)]">
+        <section id="install" className="border-t border-[var(--separator)] bg-[var(--bg-card)]/40">
           <div className="mx-auto max-w-4xl px-5 sm:px-8 py-16 lg:py-24 space-y-8">
             <div className="text-center space-y-2.5 max-w-xl mx-auto">
               <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--warm-tint)] text-[var(--warm-accent)] text-[12px] font-bold">
